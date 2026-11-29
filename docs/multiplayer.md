@@ -920,7 +920,8 @@ when the room is E2E.
 | `profile_update` | `enc` (sealed+signed profile record, §14.5 type 2, carrying `{nick, color?}`) | Cosmetic nick change. The director replaces the author field from the connection, rate-limits it, and relays `member_updated`; it never sees the nick. In Phase 1 this is the only way a name changes after joining. |
 | `ping` | `t0` (client monotonic µs, opaque to the server) | Clock sampling (§8.2). |
 | `eval_req` | `slot`, `q?` (`[n,d]`, defaults to the room quantum, which defaults to `live`), `enc` (sealed, signed eval record, §14.5) | The director assigns `at_cycle` and `eval_seq`, then fans out `eval`. The sealed record carries the body and the author's per-slot monotonic `seq`. |
-| `tempo_req` | `cps` (finite, 0 < cps ≤ 4), `q?` | Needs the `tempo` permission. Uses the same activation rule as an eval (§8.7). |
+| `tempo_req` | `cps` (finite, 0 < cps ≤ 4), `q?` | Needs the `tempo` permission (owner, or a grantee below). Uses the same activation rule as an eval (§8.7). |
+| `tempo_grant` | `members:[pk_b64…]` (≤16 member keys), `osig` | Owner only. Replaces the whole tempo holder list; an empty list revokes everyone. `osig = Ed25519_sign(osk, "tpc-tempo-v1" ‖ room(16) ‖ n(u16BE) ‖ pk…)` verified against the room `opk`. |
 | `transport_req` | `action:"start"|"stop"` | Owner only. `start` creates a clock epoch with `c_e = 0` at the activation instant. |
 | `slot_create` | `slot`, `slot_name` (sealed type-3 blob, base64url), `owner?` (defaults to self), `acl?` | Editor or owner. |
 | `slot_update` | `slot`, `slot_name?` (`enc`), `acl?`, `muted?` | Slot owner or room owner. `muted` here is room-wide, for moderation; set it with `/collab slot mute|unmute` (owner only). It composes with, and is distinct from, the local-only `/collab mute` monitor mute. |
@@ -2252,7 +2253,8 @@ to the director. The director verifies `osig` against the room's `opk` and
 stores the invite. **It never receives `isk`.**
 
 **Redeeming.** The invitee derives their per-room key `pk`, then sends `auth`
-with `invite:{id, ipk, msig}` where
+with `invite:{id, ipk, msig}` where (all ids raw 16 bytes, base32 on the
+wire; `pk` raw 32 bytes):
 
 ```text
 msig = Ed25519_sign(isk, "tpc-member-v1" ‖ room_id ‖ invite_id ‖ pk)

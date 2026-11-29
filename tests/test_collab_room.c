@@ -4,12 +4,16 @@
    silent clock: no audio device, no UI, no threads, no network. */
 #include <assert.h>
 #include <math.h>
+#include <sodium.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "../src/audio.c"
 #include "../src/scheduler.c"
 #include "collab.h"
 #include "track.h"
+#define TEST_OWNER_ROOM "mfrggzdfmztwq2lknnwg23tpoo"
 static void run_gen(double now) {
     pthread_mutex_lock(&tracks_lock);
     assert(schedule_live_javascript(now));
@@ -213,6 +217,26 @@ static void test_room_reject(void) {
     assert(!collab_room_slot_body(3));
     collab_room_note_author(0,7);
     assert(collab_slot_owner(0)==7);
+    /* Owner keys persist per room with owner-only permissions. */
+    {
+        char path[1024], e2[256]="";
+        uint8_t osk[64], opk[32], osk2[64], opk2[32];
+        struct stat st;
+        assert(collab_owner_keypair(TEST_OWNER_ROOM,osk,opk,err,
+            sizeof(err)));
+        assert(collab_owner_keypair(TEST_OWNER_ROOM,osk2,opk2,e2,
+            sizeof(e2)));
+        assert(!memcmp(osk,osk2,sizeof(osk)) &&
+            !memcmp(opk,opk2,sizeof(opk)));
+        snprintf(path,sizeof(path),"%s/tompouce/collab/rooms/%s.json",
+            getenv("XDG_CONFIG_HOME"),TEST_OWNER_ROOM);
+        assert(stat(path,&st)==0 && (st.st_mode&0777)==0600);
+        assert(!collab_owner_keypair("short",osk2,opk2,e2,sizeof(e2)));
+        assert(!collab_owner_keypair(TEST_OWNER_ROOM,NULL,opk2,e2,
+            sizeof(e2)));
+        sodium_memzero(osk,sizeof(osk));
+        sodium_memzero(osk2,sizeof(osk2));
+    }
     puts("room reject ok");
 }
 int main(void) {

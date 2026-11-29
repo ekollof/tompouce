@@ -833,6 +833,74 @@ int main(void) {
         }
         cJSON_Delete(msg);
     }
+    /* Tempo grants: the owner lists Bob, Bob's tempo_req then takes
+       effect; unknown members cannot be granted. */
+    {
+        uint32_t holders[1]={2};
+        CHECK(!collab_send_tempo_grant((uint32_t[]){99},1,err,sizeof(err)),
+            "grant unknown fails");
+        CHECK(collab_send_tempo_grant(holders,1,err,sizeof(err)),
+            "grant send");
+        {
+            int tries;
+            fprintf(stderr,"flow: grant sent, draining:\n");
+            for (tries=0;tries<5;tries++) {
+                int rc=collab_poll(1000);
+                fprintf(stderr,"flow: poll=%d\n",rc);
+                if (rc<=0) break;
+            }
+        }
+    }
+    {
+        cJSON *req=cJSON_CreateObject();
+        cJSON_AddStringToObject(req,"t","tempo_req");
+        cJSON_AddNumberToObject(req,"cps",0.7);
+        raw_send_json(&bob,req);
+        cJSON_Delete(req);
+        msg=RAW_EXPECT(&bob,"clock",10000);
+    }
+    {
+        const cJSON *clock=cJSON_GetObjectItemCaseSensitive(msg,"clock");
+        const cJSON *next=cJSON_IsObject(clock)?
+            cJSON_GetObjectItemCaseSensitive(clock,"next"):NULL;
+        const cJSON *cps=cJSON_IsObject(next)?
+            cJSON_GetObjectItemCaseSensitive(next,"cps"):NULL;
+        CHECK(cJSON_IsNumber(cps) && cps->valuedouble==0.7,
+            "granted tempo applies");
+    }
+    cJSON_Delete(msg);
+    /* An empty holder list revokes everyone: Bob is refused again. */
+    CHECK(collab_send_tempo_grant(NULL,0,err,sizeof(err)),"grant revoke");
+    {
+        cJSON *req=cJSON_CreateObject();
+        cJSON_AddStringToObject(req,"t","tempo_req");
+        cJSON_AddNumberToObject(req,"cps",0.8);
+        raw_send_json(&bob,req);
+        cJSON_Delete(req);
+        msg=RAW_EXPECT(&bob,"error",10000);
+        {
+            const cJSON *code=cJSON_GetObjectItemCaseSensitive(msg,"code");
+            CHECK(cJSON_IsString(code) &&
+                !strcmp(code->valuestring,"perm"),"revoked tempo denied");
+        }
+        cJSON_Delete(msg);
+    }
+    /* Non-owners cannot grant: Bob's attempt is refused. */
+    {
+        cJSON *req=cJSON_CreateObject();
+        cJSON_AddStringToObject(req,"t","tempo_grant");
+        cJSON_AddItemToObject(req,"members",cJSON_CreateArray());
+        cJSON_AddStringToObject(req,"osig","e30");
+        raw_send_json(&bob,req);
+        cJSON_Delete(req);
+        msg=RAW_EXPECT(&bob,"error",10000);
+        {
+            const cJSON *code=cJSON_GetObjectItemCaseSensitive(msg,"code");
+            CHECK(cJSON_IsString(code) &&
+                !strcmp(code->valuestring,"perm"),"grant owner-only");
+        }
+        cJSON_Delete(msg);
+    }
     /* Plaintext bodies are rejected on the wire: eval code only travels
        sealed in enc (E2E by default). */
     {

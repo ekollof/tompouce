@@ -637,3 +637,207 @@ void ccr_fingerprint(const uint8_t pk[CCR_PK_BYTES], char out[17]) {
     out[at]=0;
     sodium_memzero(digest,sizeof(digest));
 }
+/* --- owner keys and invite certificates (section 14.2) --- */
+int ccr_owner_generate(uint8_t osk[CCR_SK_BYTES], uint8_t opk[CCR_PK_BYTES]) {
+    uint8_t seed[CCR_SEED_BYTES];
+    int ok;
+    if (!osk || !opk) return 0;
+    randombytes_buf(seed,sizeof(seed));
+    ok=crypto_sign_seed_keypair(opk,osk,seed)==0;
+    sodium_memzero(seed,sizeof(seed));
+    return ok;
+}
+static int ccr_room_bytes(const char *room_id, uint8_t out[16]) {
+    size_t outlen=0;
+    if (!ccr_room_ok(room_id)) return 0;
+    return cp_b32_decode(room_id,out,16,&outlen) && outlen==16;
+}
+int ccr_icert_body(const char *room_id, const uint8_t invite_id[16],
+    const uint8_t ipk[CCR_PK_BYTES], int role, uint16_t epoch,
+    uint64_t expires, uint16_t max_uses, uint8_t body[CCR_ICERT_BODY_BYTES]) {
+    uint8_t room[16];
+    static const char context[]="tpc-invite-v1";
+    if (!invite_id || !ipk || !body) return 0;
+    if (!ccr_room_bytes(room_id,room)) return 0;
+    if (role!=CCR_ROLE_EDITOR && role!=CCR_ROLE_LISTENER) return 0;
+    if (expires==0 || max_uses==0) return 0;
+    memcpy(body,context,sizeof(context)-1);
+    memcpy(body+sizeof(context)-1,room,sizeof(room));
+    memcpy(body+sizeof(context)-1+sizeof(room),invite_id,
+        CCR_INVITE_ID_BYTES);
+    memcpy(body+sizeof(context)-1+sizeof(room)+CCR_INVITE_ID_BYTES,ipk,
+        CCR_PK_BYTES);
+    body[sizeof(context)-1+16+16+32]=(uint8_t)role;
+    put_u16be(body+sizeof(context)-1+16+16+32+1,epoch);
+    {
+        int i;
+        for (i=0;i<8;i++)
+            body[sizeof(context)-1+16+16+32+1+2+i]=
+                (uint8_t)(expires>>(56-8*i));
+    }
+    put_u16be(body+sizeof(context)-1+16+16+32+1+2+8,max_uses);
+    sodium_memzero(room,sizeof(room));
+    return 1;
+}
+int ccr_invite_create(const uint8_t osk[CCR_SK_BYTES], const char *room_id,
+    int role, uint16_t epoch, uint64_t expires, uint16_t max_uses,
+    CollabInvite *out, uint8_t isk_out[CCR_SK_BYTES]) {
+    uint8_t body[CCR_ICERT_BODY_BYTES];
+    uint8_t new_id[CCR_INVITE_ID_BYTES], new_ipk[CCR_PK_BYTES];
+    uint8_t new_isk[CCR_SK_BYTES], new_osig[CCR_SIG_BYTES];
+    unsigned long long siglen=0;
+    int ok=0;
+    if (!osk || !out || !isk_out) return 0;
+    randombytes_buf(new_id,sizeof(new_id));
+    {
+        uint8_t seed[CCR_SEED_BYTES];
+        randombytes_buf(seed,sizeof(seed));
+        /* The invite secret leaves with the link: the caller embeds it
+           and wipes it. The director and the room never see it. */
+        if (crypto_sign_seed_keypair(new_ipk,new_isk,seed)!=0) {
+            sodium_memzero(seed,sizeof(seed));
+            goto done;
+        }
+        sodium_memzero(seed,sizeof(seed));
+    }
+    if (!ccr_icert_body(room_id,new_id,new_ipk,role,epoch,expires,
+            max_uses,body)) {
+        goto done;
+    }
+    if (crypto_sign_detached(new_osig,&siglen,body,sizeof(body),osk)!=0 ||
+        siglen!=CCR_SIG_BYTES) {
+        goto done;
+    }
+    memcpy(out->invite_id,new_id,sizeof(new_id));
+    memcpy(out->ipk,new_ipk,sizeof(new_ipk));
+    memcpy(out->osig,new_osig,sizeof(new_osig));
+    memcpy(isk_out,new_isk,sizeof(new_isk));
+    out->role=role;
+    out->epoch=epoch;
+    out->expires=expires;
+    out->max_uses=max_uses;
+    ok=1;
+done:
+    sodium_memzero(body,sizeof(body));
+    sodium_memzero(new_id,sizeof(new_id));
+    sodium_memzero(new_ipk,sizeof(new_ipk));
+    sodium_memzero(new_isk,sizeof(new_isk));
+    sodium_memzero(new_osig,sizeof(new_osig));
+    return ok;
+}
+int ccr_invite_member_sign(const uint8_t isk[CCR_SK_BYTES],
+    const char *room_id, const uint8_t invite_id[16],
+    const uint8_t pk[CCR_PK_BYTES], uint8_t msig[CCR_SIG_BYTES]) {
+    static const char context[]="tpc-member-v1";
+    uint8_t room[16], msg[13+16+16+CCR_PK_BYTES];
+    unsigned long long siglen=0;
+    int ok;
+    if (!isk || !invite_id || !pk || !msig) return 0;
+    if (!ccr_room_bytes(room_id,room)) return 0;
+    memcpy(msg,context,sizeof(context)-1);
+    memcpy(msg+sizeof(context)-1,room,sizeof(room));
+    memcpy(msg+sizeof(context)-1+sizeof(room),invite_id,
+        CCR_INVITE_ID_BYTES);
+    memcpy(msg+sizeof(context)-1+sizeof(room)+CCR_INVITE_ID_BYTES,pk,
+        CCR_PK_BYTES);
+    ok=crypto_sign_detached(msig,&siglen,msg,sizeof(msg),isk)==0 &&
+        siglen==CCR_SIG_BYTES;
+    sodium_memzero(msg,sizeof(msg));
+    sodium_memzero(room,sizeof(room));
+    return ok;
+}
+int ccr_invite_verify(const uint8_t opk[CCR_PK_BYTES], const char *room_id,
+    const CollabInvite *invite, const uint8_t msig[CCR_SIG_BYTES],
+    const uint8_t pk[CCR_PK_BYTES], uint64_t now, unsigned uses) {
+    uint8_t body[CCR_ICERT_BODY_BYTES];
+    uint8_t room[16], msg[13+16+16+CCR_PK_BYTES];
+    static const char mcontext[]="tpc-member-v1";
+    int ok=0;
+    if (!opk || !invite || !msig || !pk) return 0;
+    if (!ccr_room_bytes(room_id,room)) return 0;
+    if (!ccr_icert_body(room_id,invite->invite_id,invite->ipk,invite->role,
+            invite->epoch,invite->expires,invite->max_uses,body)) {
+        sodium_memzero(room,sizeof(room));
+        return 0;
+    }
+    if (crypto_sign_verify_detached(invite->osig,body,sizeof(body),opk)
+        !=0) {
+        goto done;
+    }
+    memcpy(msg,mcontext,sizeof(mcontext)-1);
+    memcpy(msg+sizeof(mcontext)-1,room,sizeof(room));
+    memcpy(msg+sizeof(mcontext)-1+sizeof(room),invite->invite_id,
+        CCR_INVITE_ID_BYTES);
+    memcpy(msg+sizeof(mcontext)-1+sizeof(room)+CCR_INVITE_ID_BYTES,pk,
+        CCR_PK_BYTES);
+    if (crypto_sign_verify_detached(msig,msg,sizeof(msg),invite->ipk)!=0)
+        goto done;
+    if (invite->role!=CCR_ROLE_EDITOR && invite->role!=CCR_ROLE_LISTENER)
+        goto done;
+    if (now>=invite->expires) goto done;
+    if (uses>=invite->max_uses) goto done;
+    ok=1;
+done:
+    sodium_memzero(body,sizeof(body));
+    sodium_memzero(msg,sizeof(msg));
+    sodium_memzero(room,sizeof(room));
+    return ok;
+}
+/* --- tempo grants (Q2) --- */
+int ccr_tempo_grant_sign(const uint8_t osk[CCR_SK_BYTES], const char *room_id,
+    const uint8_t *pks, size_t n, uint8_t sig[CCR_SIG_BYTES]) {
+    static const char context[]=CCR_TEMPO_GRANT_AD;
+    uint8_t room[16];
+    uint8_t *msg=NULL;
+    size_t msglen, i;
+    unsigned long long siglen=0;
+    int ok=0;
+    if (!osk || (!pks && n) || !sig || n>16) return 0;
+    if (!ccr_room_bytes(room_id,room)) return 0;
+    msglen=sizeof(context)-1+sizeof(room)+2+n*CCR_PK_BYTES;
+    msg=malloc(msglen);
+    if (!msg) {
+        sodium_memzero(room,sizeof(room));
+        return 0;
+    }
+    memcpy(msg,context,sizeof(context)-1);
+    memcpy(msg+sizeof(context)-1,room,sizeof(room));
+    put_u16be(msg+sizeof(context)-1+sizeof(room),(uint16_t)n);
+    for (i=0;i<n;i++)
+        memcpy(msg+sizeof(context)-1+sizeof(room)+2+i*CCR_PK_BYTES,
+            pks+i*CCR_PK_BYTES,CCR_PK_BYTES);
+    ok=crypto_sign_detached(sig,&siglen,msg,msglen,osk)==0 &&
+        siglen==CCR_SIG_BYTES;
+    sodium_memzero(msg,msglen);
+    free(msg);
+    sodium_memzero(room,sizeof(room));
+    return ok;
+}
+int ccr_tempo_grant_verify(const uint8_t opk[CCR_PK_BYTES],
+    const char *room_id, const uint8_t *pks, size_t n,
+    const uint8_t sig[CCR_SIG_BYTES]) {
+    static const char context[]=CCR_TEMPO_GRANT_AD;
+    uint8_t room[16];
+    uint8_t *msg=NULL;
+    size_t msglen, i;
+    int ok=0;
+    if (!opk || (!pks && n) || !sig || n>16) return 0;
+    if (!ccr_room_bytes(room_id,room)) return 0;
+    msglen=sizeof(context)-1+sizeof(room)+2+n*CCR_PK_BYTES;
+    msg=malloc(msglen);
+    if (!msg) {
+        sodium_memzero(room,sizeof(room));
+        return 0;
+    }
+    memcpy(msg,context,sizeof(context)-1);
+    memcpy(msg+sizeof(context)-1,room,sizeof(room));
+    put_u16be(msg+sizeof(context)-1+sizeof(room),(uint16_t)n);
+    for (i=0;i<n;i++)
+        memcpy(msg+sizeof(context)-1+sizeof(room)+2+i*CCR_PK_BYTES,
+            pks+i*CCR_PK_BYTES,CCR_PK_BYTES);
+    ok=crypto_sign_verify_detached(sig,msg,msglen,opk)==0;
+    sodium_memzero(msg,msglen);
+    free(msg);
+    sodium_memzero(room,sizeof(room));
+    return ok;
+}

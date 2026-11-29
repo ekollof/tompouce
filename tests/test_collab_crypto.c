@@ -5,6 +5,7 @@
    With TOMPOUCE_CRYPTO_VECTORS=1 the fixed vectors are also written to
    tests/vectors/collab-crypto.json for the web front end (M6). */
 #include "collab_crypto.h"
+#include "collab_proto.h"
 #include <assert.h>
 #include <sodium.h>
 #include <stdio.h>
@@ -332,6 +333,154 @@ static void test_fingerprint(void) {
     sodium_memzero(sk2,sizeof(sk2));
     printf("crypto fingerprint ok (%s)\n",fp);
 }
+static void test_b32(void) {
+    /* Room ids are 26-char base32 for 16 bytes (pinned vectors). */
+    uint8_t raw[16], back[16];
+    char text[32];
+    size_t outlen=0;
+    int i;
+    for (i=0;i<16;i++) raw[i]=(uint8_t)(0x40+i);
+    assert(cp_b32_encode(raw,sizeof(raw),text,sizeof(text))==26);
+    assert(cp_b32_decode(text,back,sizeof(back),&outlen) && outlen==16);
+    assert(!memcmp(raw,back,sizeof(raw)));
+    assert(cp_b32_decode(room_id,back,sizeof(back),&outlen) &&
+        outlen==16);
+    /* Invalid alphabet, bad lengths and non-canonical pad bits fail. */
+    assert(!cp_b32_decode("mfrggzdfmztwq2lknnwg23tpo!",back,sizeof(back),
+        &outlen));
+    assert(!cp_b32_decode("abc",back,sizeof(back),&outlen));
+    assert(!cp_b32_decode("mfrggzdfmztwq2lknnwg23tpoB",back,sizeof(back),
+        &outlen));
+    {
+        /* Flip only the pad bits of the last char: non-canonical. */
+        static const char alphabet[]="abcdefghijklmnopqrstuvwxyz234567";
+        const char *found=strchr(alphabet,text[25]);
+        char bad[32];
+        unsigned v, flipped;
+        assert(found!=NULL);
+        v=(unsigned)(found-alphabet);
+        flipped=(v&0x1c)|((v+1)&3);
+        assert(flipped!=v);
+        strcpy(bad,text);
+        bad[25]=alphabet[flipped];
+        assert(!cp_b32_decode(bad,back,sizeof(back),&outlen));
+    }
+    {
+        /* A encoding that decodes must re-encode identically. */
+        char again[32];
+        assert(cp_b32_decode(room_id,back,sizeof(back),&outlen));
+        assert(cp_b32_encode(back,outlen,again,sizeof(again))==26);
+        assert(!strcmp(again,room_id));
+    }
+    puts("crypto base32 ok");
+}
+static void test_owner_keys(void) {
+    uint8_t osk[64], opk[32], osk2[64], opk2[32];
+    assert(ccr_owner_generate(osk,opk));
+    assert(ccr_owner_generate(osk2,opk2));
+    assert(memcmp(osk,osk2,sizeof(osk)) && memcmp(opk,opk2,sizeof(opk)));
+    {
+        /* Signatures verify under the matching key only. */
+        uint8_t sig[64], msg[16];
+        unsigned long long siglen=0;
+        memset(msg,0xab,sizeof(msg));
+        assert(crypto_sign_detached(sig,&siglen,msg,sizeof(msg),osk)==0);
+        assert(crypto_sign_verify_detached(sig,msg,sizeof(msg),opk)==0);
+        assert(crypto_sign_verify_detached(sig,msg,sizeof(msg),opk2)!=0);
+    }
+    sodium_memzero(osk,sizeof(osk));
+    sodium_memzero(osk2,sizeof(osk2));
+    assert(!ccr_owner_generate(NULL,opk));
+    assert(!ccr_owner_generate(osk,NULL));
+    puts("crypto owner keys ok");
+}
+static void test_invites(void) {
+    uint8_t osk[64], opk[32], isk[64], pk[32], sk[64];
+    uint8_t msig[64], bad[64];
+    CollabInvite invite;
+    int i;
+    assert(ccr_owner_generate(osk,opk));
+    assert(crypto_sign_seed_keypair(pk,sk,master_seed)==0);
+    assert(ccr_invite_create(osk,room_id,CCR_ROLE_EDITOR,3,2000000000u,5,
+        &invite,isk));
+    assert(invite.role==CCR_ROLE_EDITOR && invite.epoch==3);
+    assert(invite.expires==2000000000u && invite.max_uses==5);
+    assert(!ccr_invite_create(osk,room_id,0,3,2000000000u,5,&invite,isk));
+    assert(!ccr_invite_create(osk,"short",1,3,2000000000u,5,&invite,isk));
+    assert(!ccr_invite_create(osk,room_id,1,3,2000000000u,5,NULL,isk));
+    assert(!ccr_invite_create(osk,room_id,1,3,2000000000u,5,&invite,NULL));
+    assert(!ccr_invite_create(NULL,room_id,1,3,2000000000u,5,&invite,isk));
+    {
+        /* Rejected creates must not disturb a good certificate. */
+        CollabInvite junk;
+        uint8_t junk_sk[64];
+        assert(!ccr_invite_create(osk,room_id,0,0,0,0,&junk,junk_sk));
+        assert(!ccr_invite_create(osk,"!!!bad room id.................",
+            9,9,9,9,&junk,junk_sk));
+        sodium_memzero(&junk,sizeof(junk));
+        sodium_memzero(junk_sk,sizeof(junk_sk));
+    }
+    /* Member key signs the join proof; the bundle verifies end to end. */
+    assert(ccr_invite_member_sign(isk,room_id,invite.invite_id,pk,msig));
+    assert(ccr_invite_verify(opk,room_id,&invite,msig,pk,1999999999u,0));
+    assert(ccr_invite_verify(opk,room_id,&invite,msig,pk,1999999999u,4));
+    /* Expired, overused, wrong role count, bad room, bad keys all fail. */
+    assert(!ccr_invite_verify(opk,room_id,&invite,msig,pk,2000000001u,0));
+    assert(!ccr_invite_verify(opk,room_id,&invite,msig,pk,1999999999u,5));
+    memcpy(bad,msig,sizeof(bad));
+    bad[0]^=0x40;
+    assert(!ccr_invite_verify(opk,room_id,&invite,bad,pk,1999999999u,0));
+    {
+        uint8_t other_pk[32], other_sk[64], other_seed[32];
+        memset(other_seed,0x99,sizeof(other_seed));
+        assert(crypto_sign_seed_keypair(other_pk,other_sk,other_seed)==0);
+        assert(!ccr_invite_verify(opk,room_id,&invite,msig,other_pk,
+            1999999999u,0));
+        sodium_memzero(other_sk,sizeof(other_sk));
+        sodium_memzero(other_seed,sizeof(other_seed));
+    }
+    {
+        /* Tampered role or epoch in the stored cert fails osig. */
+        CollabInvite forged=invite;
+        forged.role=CCR_ROLE_LISTENER;
+        assert(!ccr_invite_verify(opk,room_id,&forged,msig,pk,
+            1999999999u,0));
+        forged=invite;
+        forged.epoch=4;
+        assert(!ccr_invite_verify(opk,room_id,&forged,msig,pk,
+            1999999999u,0));
+    }
+    for (i=0;i<16;i++) invite.invite_id[i]=(uint8_t)(0x80+i);
+    assert(!ccr_invite_verify(opk,room_id,&invite,msig,pk,1999999999u,0));
+    sodium_memzero(osk,sizeof(osk));
+    sodium_memzero(isk,sizeof(isk));
+    sodium_memzero(sk,sizeof(sk));
+    puts("crypto invites ok");
+}
+static void test_tempo_grants(void) {
+    uint8_t osk[64], opk[32], sig[64], bad[64];
+    uint8_t pks[2][32], sk2[64];
+    assert(ccr_owner_generate(osk,opk));
+    assert(crypto_sign_seed_keypair(pks[0],sk2,master_seed)==0);
+    assert(ccr_tempo_grant_sign(osk,room_id,(const uint8_t *)pks,1,sig));
+    assert(ccr_tempo_grant_verify(opk,room_id,(const uint8_t *)pks,1,sig));
+    memcpy(bad,sig,sizeof(bad));
+    bad[10]^=0x01;
+    assert(!ccr_tempo_grant_verify(opk,room_id,(const uint8_t *)pks,1,
+        bad));
+    /* Empty holder list revokes everyone: still a signed statement. */
+    assert(ccr_tempo_grant_sign(osk,room_id,NULL,0,sig));
+    assert(ccr_tempo_grant_verify(opk,room_id,NULL,0,sig));
+    /* Wrong room, wrong key or truncated set fail. */
+    assert(!ccr_tempo_grant_verify(opk,"mfrggzdfmztwq2lknnwg23tpoo",
+        (const uint8_t *)pks,1,sig));
+    assert(ccr_tempo_grant_sign(osk,room_id,(const uint8_t *)pks,2,sig));
+    assert(!ccr_tempo_grant_verify(opk,room_id,(const uint8_t *)pks,1,
+        sig));
+    sodium_memzero(osk,sizeof(osk));
+    sodium_memzero(sk2,sizeof(sk2));
+    puts("crypto tempo grants ok");
+}
 static void dump_vectors(void) {
     /* Deterministic vectors for the web front end (M6): fixed keys and
        nonces, so the file is byte-stable. Only written on demand. */
@@ -389,7 +538,60 @@ static void dump_vectors(void) {
     to_hex(sub2,sizeof(sub2),hex);
     fprintf(file,"  \"ctrl_subkey_hex\": \"%s\",\n",hex);
     to_hex(sub1,sizeof(sub1),hex);
-    fprintf(file,"  \"frame_subkey_hex\": \"%s\"\n",hex);
+    fprintf(file,"  \"frame_subkey_hex\": \"%s\",\n",hex);
+    {
+        /* Deterministic invite + grant vectors: fixed keys, no randomness
+           except the room id, so the file stays byte-stable. */
+        static const uint8_t fixed_osk[64]={
+            0x70,0x71,0x72,0x73,0x74,0x75,0x76,0x77,
+            0x78,0x79,0x7a,0x7b,0x7c,0x7d,0x7e,0x7f,
+            0x80,0x81,0x82,0x83,0x84,0x85,0x86,0x87,
+            0x88,0x89,0x8a,0x8b,0x8c,0x8d,0x8e,0x8f,
+            0x90,0x91,0x92,0x93,0x94,0x95,0x96,0x97,
+            0x98,0x99,0x9a,0x9b,0x9c,0x9d,0x9e,0x9f,
+            0xa0,0xa1,0xa2,0xa3,0xa4,0xa5,0xa6,0xa7,
+            0xa8,0xa9,0xaa,0xab,0xac,0xad,0xae,0xaf};
+        static const uint8_t fixed_isk[64]={
+            0xb0,0xb1,0xb2,0xb3,0xb4,0xb5,0xb6,0xb7,
+            0xb8,0xb9,0xba,0xbb,0xbc,0xbd,0xbe,0xbf,
+            0xc0,0xc1,0xc2,0xc3,0xc4,0xc5,0xc6,0xc7,
+            0xc8,0xc9,0xca,0xcb,0xcc,0xcd,0xce,0xcf,
+            0xd0,0xd1,0xd2,0xd3,0xd4,0xd5,0xd6,0xd7,
+            0xd8,0xd9,0xda,0xdb,0xdc,0xdd,0xde,0xdf,
+            0xe0,0xe1,0xe2,0xe3,0xe4,0xe5,0xe6,0xe7,
+            0xe8,0xe9,0xea,0xeb,0xec,0xed,0xee,0xef};
+        static const uint8_t fixed_invite_id[16]={
+            0x01,0x02,0x03,0x04,0x05,0x06,0x07,0x08,
+            0x09,0x0a,0x0b,0x0c,0x0d,0x0e,0x0f,0x10};
+        uint8_t fixed_opk[32], fixed_ipk[32];
+        uint8_t ibody[90], isig[64], imsig[64], gsigs[64];
+        unsigned long long ilen=0;
+        char b32[32];
+        assert(crypto_sign_ed25519_sk_to_pk(fixed_opk,fixed_osk)==0);
+        assert(crypto_sign_ed25519_sk_to_pk(fixed_ipk,fixed_isk)==0);
+        assert(ccr_icert_body(room_id,fixed_invite_id,fixed_ipk,
+            CCR_ROLE_EDITOR,3,2000000000u,5,ibody));
+        assert(crypto_sign_detached(isig,&ilen,ibody,sizeof(ibody),
+            fixed_osk)==0 && ilen==64);
+        assert(ccr_invite_member_sign(fixed_isk,room_id,fixed_invite_id,
+            pk,imsig));
+        assert(ccr_tempo_grant_sign(fixed_osk,room_id,pk,1,gsigs));
+        to_hex(fixed_opk,sizeof(fixed_opk),hex);
+        fprintf(file,"  \"invite_opk_hex\": \"%s\",\n",hex);
+        assert(cp_b32_encode(fixed_invite_id,sizeof(fixed_invite_id),b32,
+            sizeof(b32))==26);
+        fprintf(file,"  \"invite_id_b32\": \"%s\",\n",b32);
+        to_hex(fixed_ipk,sizeof(fixed_ipk),hex);
+        fprintf(file,"  \"invite_ipk_hex\": \"%s\",\n",hex);
+        to_hex(ibody,sizeof(ibody),hex);
+        fprintf(file,"  \"icert_body_hex\": \"%s\",\n",hex);
+        to_hex(isig,sizeof(isig),hex);
+        fprintf(file,"  \"invite_osig_hex\": \"%s\",\n",hex);
+        to_hex(imsig,sizeof(imsig),hex);
+        fprintf(file,"  \"invite_msig_hex\": \"%s\",\n",hex);
+        to_hex(gsigs,sizeof(gsigs),hex);
+        fprintf(file,"  \"grant_sig_hex\": \"%s\"\n",hex);
+    }
     fprintf(file,"}\n");
     fclose(file);
     free(eval_text);
@@ -407,6 +609,10 @@ int main(void) {
     test_frame_roundtrip();
     test_records();
     test_fingerprint();
+    test_b32();
+    test_owner_keys();
+    test_invites();
+    test_tempo_grants();
     if (getenv("TOMPOUCE_CRYPTO_VECTORS")) dump_vectors();
     puts("collab crypto ok");
     return 0;

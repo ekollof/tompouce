@@ -14,7 +14,7 @@ static const CpTypeName type_names[] = {
     {"rekey",CP_T_REKEY},{"rekey_ack",CP_T_REKEY_ACK},
     {"room_update",CP_T_ROOM_UPDATE},{"room_delete",CP_T_ROOM_DELETE},
     {"sealed_msg",CP_T_SEALED_MSG},{"leave",CP_T_LEAVE},
-    {"profile_update",CP_T_PROFILE_UPDATE},
+    {"profile_update",CP_T_PROFILE_UPDATE},{"tempo_grant",CP_T_TEMPO_GRANT},
     {"welcome",CP_T_WELCOME},{"auth_ok",CP_T_AUTH_OK},{"joined",CP_T_JOINED},
     {"synced",CP_T_SYNCED},{"pong",CP_T_PONG},{"clock",CP_T_CLOCK},
     {"eval",CP_T_EVAL},{"snapshot_req",CP_T_SNAPSHOT_REQ},
@@ -307,4 +307,51 @@ CpError cp_parse_binary(const uint8_t *frame, size_t len, CpBinHeader *hdr,
     *payload=frame+CP_BIN_HEADER;
     *payload_len=declared;
     return CP_E_NONE;
+}
+/* Lowercase base32, no padding, 5-bit groups MSB first. Room and invite
+   ids are 26 chars for 16 bytes; trailing pad bits must be zero. */
+size_t cp_b32_encode(const uint8_t *in, size_t len, char *out, size_t cap) {
+    static const char alphabet[]="abcdefghijklmnopqrstuvwxyz234567";
+    size_t need=len/8*13+(len%8?((len%8)*8+4)/5+1:1), i, at=0;
+    uint32_t window=0;
+    int have=0;
+    if (!in || !out || need>cap) return 0;
+    for (i=0;i<len;i++) {
+        window=(window<<8)|in[i];
+        have+=8;
+        while (have>=5) {
+            have-=5;
+            out[at++]=alphabet[(window>>have)&31];
+        }
+    }
+    if (have>0) out[at++]=alphabet[(window<<(5-have))&31];
+    out[at]=0;
+    return at;
+}
+int cp_b32_decode(const char *in, uint8_t *out, size_t cap, size_t *outlen) {
+    size_t len, need, i, at=0;
+    uint32_t window=0;
+    int have=0;
+    if (!in || !out || !outlen) return 0;
+    len=strlen(in);
+    need=len*5/8;
+    if (len%8==1 || need>cap) return 0;
+    for (i=0;i<len;i++) {
+        unsigned v;
+        char c=in[i];
+        if (c>='a' && c<='z') v=(unsigned)(c-'a');
+        else if (c>='2' && c<='7') v=(unsigned)(c-'2'+26);
+        else return 0;
+        window=(window<<5)|v;
+        have+=5;
+        while (have>=8) {
+            have-=8;
+            if (at>=need) return 0;
+            out[at++]=(uint8_t)((window>>have)&255);
+        }
+    }
+    /* Non-zero pad bits mean a non-canonical encoding: reject. */
+    if (have>0 && (window&((1u<<(unsigned)have)-1))!=0) return 0;
+    *outlen=at;
+    return at==need;
 }

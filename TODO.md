@@ -1228,19 +1228,25 @@ green, docs updated. Milestones map to brief §19 phases.
       profile_update verify roundtrip). Typing convergence waits on the
       shared document (M-later); `test-security` targets pass.
 
-### M3 — Rooms and identity (doing: slots first, then certs)
+### M3 — Rooms and identity (doing: slots + grants done, certs next)
 
-- [ ] Master seed, per-room keys, owner key + invite certificates (§14.2),
-      roles/ACLs from certificates, `joined` with verified member certs,
-      `POST /v1/rooms`, key epochs in headers.
+- [x] Owner key storage (`rooms/<room>.json`, 0600, load-or-create) and
+      per-room member keys (M0/M1).
+- [x] Tempo grants (Q2): owner-managed holder lists with `tempo_grant`
+      (whole-list replace, empty revokes), owner-signed
+      (`tpc-tempo-v1` AD), director-enforced on `tempo_req`, non-owner
+      grant attempts rejected, revoke tested end to end. `/collab tempo
+      grant` in the TUI. (Grants bind to the room `opk`; full certificate
+      chains arrive with invites below.)
 - [x] Multiple rooms and slot ownership tracking (leave+join switches
       rooms; per-slot author, owner, mute, verified name). Slot roster (F9
       in Jam mode) + Ctrl+N/B focus + F5-to-focused + focus in status.
       Per-slot write attribution via author ids (flow test asserts owners).
-- [ ] Tempo grants (owner-signed holder lists, Q2); needs the certificate
-      chain above.
-- [ ] Slot moderation UI (`slot create/mute`, `room_update` lock/quantum,
-      per-slot write ACLs from certificates — needs the cert chain above).
+- [ ] Master seed, owner key + invite certificates (§14.2),
+      roles/ACLs from certificates, `joined` with verified member certs,
+      `POST /v1/rooms`, key epochs in headers.
+- [ ] Per-slot write ACLs from certificates; slot moderation UI
+      (`slot create/mute`, `room_update` lock/quantum).
 - [ ] Opaque store + `--state-dir`, resume tokens, reconnect diffs (§10.4),
       rate limits and size caps.
 - [ ] Director native TLS + client certificate verification; plaintext refused

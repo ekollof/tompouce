@@ -4293,7 +4293,7 @@ static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
     if (!sub) {
-        log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos");
+        log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos|grant");
         return;
     }
     if (!strcmp(sub,"status")) {
@@ -4391,7 +4391,66 @@ static void collab_command(char *save) {
         else log_console("solos failed: %s",err[0]?err:"no reason");
         return;
     }
-    log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos");
+    if (!strcmp(sub,"grant")) {
+        char *kind=strtok_r(NULL," \t",&save);
+        uint32_t holders[16];
+        int n=0, ok;
+        if (!kind || strcmp(kind,"tempo")) {
+            log_console("usage: /collab grant tempo [<member> ...] (empty list revokes)");
+            return;
+        }
+        for (;;) {
+            char *id=strtok_r(NULL," \t",&save);
+            char *end=NULL;
+            unsigned long v;
+            if (!id) break;
+            if (n>=16) {
+                log_console("at most 16 holders");
+                return;
+            }
+            v=strtoul(id,&end,10);
+            if (end==id || *end || v==0 || v>UINT32_MAX) {
+                log_console("usage: /collab grant tempo [<member> ...]");
+                return;
+            }
+            holders[n++]=(uint32_t)v;
+        }
+        ok=collab_send_tempo_grant(n?holders:NULL,(size_t)n,err,
+            sizeof(err));
+        if (ok)
+            snprintf(status_msg,sizeof(status_msg),"tempo grant updated (%d holders)",n);
+        else log_console("grant failed: %s",err[0]?err:"no reason");
+        return;
+    }
+    if (!strcmp(sub,"grant")) {
+        char *arg=strtok_r(NULL," \t",&save);
+        uint32_t holders[16];
+        int n=0;
+        if (!arg || strcmp(arg,"tempo")) {
+            log_console("usage: /collab grant tempo <member> [...] (empty list revokes all)");
+            return;
+        }
+        while ((arg=strtok_r(NULL," \t",&save))!=NULL) {
+            char *end=NULL;
+            unsigned long id;
+            if (n>=16) {
+                log_console("at most 16 holders");
+                return;
+            }
+            id=strtoul(arg,&end,10);
+            if (end==arg || *end || id==0 || id>UINT32_MAX) {
+                log_console("usage: /collab grant tempo <member> [...] (empty list revokes all)");
+                return;
+            }
+            holders[n++]=(uint32_t)id;
+        }
+        if (collab_send_tempo_grant(n?holders:NULL,(size_t)n,err,
+                sizeof(err)))
+            snprintf(status_msg,sizeof(status_msg),"tempo grant updated (%d holders)",n);
+        else log_console("grant failed: %s",err[0]?err:"no reason");
+        return;
+    }
+    log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos|grant");
 }
 #endif
 

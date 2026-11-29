@@ -118,4 +118,46 @@ int ccr_profile_parse(const char *text, size_t len, char *nick,
 /* Short fingerprint for member lists: first 10 bytes of SHA-256(pk) as
    16 lowercase base32 chars (plus NUL). */
 void ccr_fingerprint(const uint8_t pk[CCR_PK_BYTES], char out[17]);
+/* Room and invite ids are 26-char base32 for 16 bytes. */
+#define CCR_ROOM_ID_BYTES 16
+#define CCR_INVITE_ID_BYTES 16
+/* Invite certificates (§14.2). icert_body is exactly 90 bytes:
+   "tpc-invite-v1" ‖ room(16) ‖ invite_id(16) ‖ ipk(32) ‖ role(1: 1=editor,
+   2=listener) ‖ epoch(u16BE) ‖ expires(u64BE, unix s) ‖ max_uses(u16BE).
+   msig is over "tpc-member-v1" ‖ room(16) ‖ invite_id(16) ‖ pk(32). */
+typedef struct {
+    uint8_t invite_id[CCR_INVITE_ID_BYTES];
+    uint8_t ipk[CCR_PK_BYTES];
+    int role;
+    uint16_t epoch;
+    uint64_t expires;
+    uint16_t max_uses;
+    uint8_t osig[CCR_SIG_BYTES];
+} CollabInvite;
+#define CCR_ICERT_BODY_BYTES 90
+#define CCR_ROLE_EDITOR 1
+#define CCR_ROLE_LISTENER 2
+int ccr_owner_generate(uint8_t osk[CCR_SK_BYTES], uint8_t opk[CCR_PK_BYTES]);
+int ccr_icert_body(const char *room_id, const uint8_t invite_id[16],
+    const uint8_t ipk[CCR_PK_BYTES], int role, uint16_t epoch,
+    uint64_t expires, uint16_t max_uses, uint8_t body[CCR_ICERT_BODY_BYTES]);
+int ccr_invite_create(const uint8_t osk[CCR_SK_BYTES], const char *room_id,
+    int role, uint16_t epoch, uint64_t expires, uint16_t max_uses,
+    CollabInvite *out, uint8_t isk_out[CCR_SK_BYTES]);
+/* Returns 1 when the whole chain holds: osig under opk, msig under ipk,
+   role 1/2, epoch match, not expired at now, uses < max_uses. */
+int ccr_invite_verify(const uint8_t opk[CCR_PK_BYTES], const char *room_id,
+    const CollabInvite *invite, const uint8_t msig[CCR_SIG_BYTES],
+    const uint8_t pk[CCR_PK_BYTES], uint64_t now, unsigned uses);
+int ccr_invite_member_sign(const uint8_t isk[CCR_SK_BYTES],
+    const char *room_id, const uint8_t invite_id[16],
+    const uint8_t pk[CCR_PK_BYTES], uint8_t msig[CCR_SIG_BYTES]);
+/* Tempo grants (Q2): osig over "tpc-tempo-v1" ‖ room(16) ‖ n(u16BE) ‖
+   pk...(32 each). The director replaces the whole holder list. */
+#define CCR_TEMPO_GRANT_AD "tpc-tempo-v1"
+int ccr_tempo_grant_sign(const uint8_t osk[CCR_SK_BYTES], const char *room_id,
+    const uint8_t *pks, size_t n, uint8_t sig[CCR_SIG_BYTES]);
+int ccr_tempo_grant_verify(const uint8_t opk[CCR_PK_BYTES],
+    const char *room_id, const uint8_t *pks, size_t n,
+    const uint8_t sig[CCR_SIG_BYTES]);
 #endif

@@ -934,7 +934,79 @@ static void handle_eval_req(DirectorSession *s, const CpMsg *msg) {
     free(text);
     if (msg->has_id) send_ack(s,msg->id);
 }
-/* --- tempo_req / transport_req (owner only) --- */
+/* --- tempo grants (owner-managed holder list, Q2) --- */
+static void handle_tempo_grant(DirectorSession *s, const CpMsg *msg) {
+    const void *obj=msg->owned;
+    const cJSON *members, *entry, *osig_item;
+    uint8_t pks[16][32];
+    uint8_t sig[64], room_bytes[16];
+    uint8_t *ad=NULL;
+    size_t adlen=0, n=0, outlen=0;
+    int i;
+    static const char context[]="tpc-tempo-v1";
+    if (!s->member->is_owner) {
+        send_error(s,CP_E_PERM,"grants are owner-only",msg->has_id,msg->id);
+        return;
+    }
+    if (!s->room->has_opk) {
+        send_error(s,CP_E_AUTH,"no owner key",msg->has_id,msg->id);
+        return;
+    }
+    members=cJSON_GetObjectItemCaseSensitive((const cJSON *)obj,"members");
+    osig_item=cJSON_GetObjectItemCaseSensitive((const cJSON *)obj,"osig");
+    if (!cJSON_IsArray(members) ||
+        !cJSON_IsString(osig_item) || !osig_item->valuestring) {
+        send_error(s,CP_E_SCHEMA,"members array and osig required",
+            msg->has_id,msg->id);
+        return;
+    }
+    cJSON_ArrayForEach(entry,members) {
+        if (n>=16) break;
+        if (!cJSON_IsString(entry) || !entry->valuestring) continue;
+        outlen=0;
+        if (!cp_b64_decode(entry->valuestring,pks[n],sizeof(pks[n]),
+                &outlen) ||
+            outlen!=sizeof(pks[n])) {
+            send_error(s,CP_E_SCHEMA,"member pk must be 32 bytes",
+                msg->has_id,msg->id);
+            return;
+        }
+        n++;
+    }
+    if (!cp_b64_decode(osig_item->valuestring,sig,sizeof(sig),&outlen) ||
+        outlen!=sizeof(sig)) {
+        send_error(s,CP_E_SCHEMA,"osig must be 64 bytes",msg->has_id,
+            msg->id);
+        return;
+    }
+    if (!cp_b32_decode(s->room->id,room_bytes,sizeof(room_bytes),&outlen) ||
+        outlen!=sizeof(room_bytes)) {
+        send_error(s,CP_E_INTERNAL,"bad room id",msg->has_id,msg->id);
+        return;
+    }
+    adlen=sizeof(context)-1+sizeof(room_bytes)+2+n*32;
+    ad=malloc(adlen);
+    if (!ad) return;
+    memcpy(ad,context,sizeof(context)-1);
+    memcpy(ad+sizeof(context)-1,room_bytes,sizeof(room_bytes));
+    ad[sizeof(context)-1+sizeof(room_bytes)]=(uint8_t)(n>>8);
+    ad[sizeof(context)-1+sizeof(room_bytes)+1]=(uint8_t)n;
+    for (i=0;i<(int)n;i++)
+        memcpy(ad+sizeof(context)-1+sizeof(room_bytes)+2+32*i,pks[i],32);
+    if (crypto_sign_verify_detached(sig,ad,adlen,s->room->opk)!=0) {
+        sodium_memzero(ad,adlen);
+        free(ad);
+        send_error(s,CP_E_AUTH,"bad grant signature",msg->has_id,msg->id);
+        return;
+    }
+    sodium_memzero(ad,adlen);
+    free(ad);
+    s->room->tempo_grant_n=(int)n;
+    for (i=0;i<(int)n;i++)
+        memcpy(s->room->tempo_grant_pks[i],pks[i],32);
+    if (msg->has_id) send_ack(s,msg->id);
+}
+/* --- tempo_req / transport_req (owner or grantee) --- */
 static void broadcast_clock(DirectorRoom *room) {
     cJSON *out=cJSON_CreateObject();
     char *text;
@@ -946,13 +1018,22 @@ static void broadcast_clock(DirectorRoom *room) {
     director_broadcast_text(room,NULL,text,strlen(text));
     free(text);
 }
+static int tempo_granted(const DirectorRoom *room, const uint8_t *pk) {
+    int i;
+    if (!room || !pk) return 0;
+    for (i=0;i<room->tempo_grant_n;i++) {
+        if (sodium_memcmp(room->tempo_grant_pks[i],pk,32)==0) return 1;
+    }
+    return 0;
+}
 static void handle_tempo_req(DirectorSession *s, const CpMsg *msg) {
     const void *obj=msg->owned;
     double cps=0;
     uint64_t num=0, act_us;
     unsigned den=64;
-    if (!s->member->is_owner) {
-        send_error(s,CP_E_PERM,"tempo needs the owner",msg->has_id,msg->id);
+    if (!s->member->is_owner && !tempo_granted(s->room,s->member->pk)) {
+        send_error(s,CP_E_PERM,"tempo needs the owner or a grant",
+            msg->has_id,msg->id);
         return;
     }
     if (!cp_get_double(obj,"cps",&cps) || !(cps>0) || cps>4) {
@@ -1341,7 +1422,7 @@ static int is_client_type(CpType type) {
     case CP_T_INVITE_REVOKE: case CP_T_INVITE_LIST: case CP_T_MEMBER_KICK:
     case CP_T_MEMBER_BAN: case CP_T_REKEY: case CP_T_REKEY_ACK:
     case CP_T_ROOM_UPDATE: case CP_T_ROOM_DELETE: case CP_T_SEALED_MSG:
-    case CP_T_LEAVE: case CP_T_PROFILE_UPDATE:
+    case CP_T_LEAVE: case CP_T_PROFILE_UPDATE: case CP_T_TEMPO_GRANT:
         return 1;
     default:
         break;
@@ -1411,6 +1492,9 @@ static void dispatch_control(DirectorSession *s, const CpMsg *msg,
         break;
     case CP_T_LEAVE:
         handle_leave(s,msg);
+        break;
+    case CP_T_TEMPO_GRANT:
+        handle_tempo_grant(s,msg);
         break;
     case CP_T_PROFILE_UPDATE:
         handle_profile_update(s,msg);

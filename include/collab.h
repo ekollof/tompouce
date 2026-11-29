@@ -52,6 +52,10 @@ void collab_consent_reload(void);
 /* Current room tag for consent scoping (connected URL, else ""). Consent
    never applies without a room. */
 const char *collab_room_tag(void);
+/* Room owner keypair (section 14.1): load or create rooms/<room>.json
+   (0600). The osk never leaves the machine; only opk is registered. */
+int collab_owner_keypair(const char *room_id, uint8_t osk[64],
+    uint8_t opk[32], char *err, size_t errlen);
 /* Hap authorship (M1 namespaced ids "N/..." or bare "N"): leading slot
    number, or 0 when absent/malformed. */
 int collab_slot_from_id(const char *id);
@@ -109,6 +113,8 @@ int collab_member_nick(uint32_t id, char *buf, size_t cap);
 int collab_send_profile_update(char *err, size_t errlen);
 int collab_send_solos_off(int off, char *err, size_t errlen);
 int collab_send_tempo(double cps, char *err, size_t errlen);
+int collab_send_tempo_grant(const uint32_t *member_ids, size_t n,
+    char *err, size_t errlen);
 int collab_leave_room(void);
 /* Room id of the joined room ("" when idle). Current key epoch and the
    owner's room-wide solo override (from joined/room_updated). */
@@ -147,6 +153,10 @@ static inline int collab_deny(CollabCap cap, const char *room,
 }
 static inline void collab_consent_reload(void) {}
 static inline const char *collab_room_tag(void) { return ""; }
+static inline int collab_owner_keypair(const char *room_id, uint8_t osk[64],
+    uint8_t opk[32], char *err, size_t errlen) {
+    (void)room_id; (void)osk; (void)opk; (void)err; (void)errlen; return 0;
+}
 static inline int collab_slot_from_id(const char *id) {
     (void)id; return 0;
 }
@@ -205,6 +215,10 @@ static inline int collab_send_solos_off(int off, char *err, size_t errlen) {
 }
 static inline int collab_send_tempo(double cps, char *err, size_t errlen) {
     (void)cps; (void)err; (void)errlen; return 0;
+}
+static inline int collab_send_tempo_grant(const uint32_t *member_ids,
+    size_t n, char *err, size_t errlen) {
+    (void)member_ids; (void)n; (void)err; (void)errlen; return 0;
 }
 static inline int collab_leave_room(void) { return 1; }
 static inline const char *collab_room_id(void) { return ""; }

@@ -104,6 +104,11 @@ typedef struct {
     int locked;
     unsigned max_members;
     int solos_off;
+    /* Owner-managed tempo holder grants (Q2): tempo_req is accepted from
+       the owner and from members whose pk is listed here. An empty grant
+       (sent with an empty member list) revokes everyone at once. */
+    uint8_t tempo_grant_pks[16][32];
+    int tempo_grant_n;
     /* Last time the room had at least one member (creation counts as
        activity). Memberless rooms older than this are reaped. */
     uint64_t active_us;

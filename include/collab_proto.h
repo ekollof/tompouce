@@ -31,7 +31,7 @@ typedef enum {
     CP_T_SLOT_DELETE, CP_T_ACK, CP_T_SLIDER, CP_T_INVITE_CREATE,
     CP_T_INVITE_REVOKE, CP_T_INVITE_LIST, CP_T_MEMBER_KICK, CP_T_MEMBER_BAN,
     CP_T_REKEY, CP_T_REKEY_ACK, CP_T_ROOM_UPDATE, CP_T_ROOM_DELETE,
-    CP_T_SEALED_MSG, CP_T_LEAVE, CP_T_PROFILE_UPDATE,
+    CP_T_SEALED_MSG, CP_T_LEAVE, CP_T_PROFILE_UPDATE, CP_T_TEMPO_GRANT,
     CP_T_WELCOME, CP_T_AUTH_OK, CP_T_JOINED, CP_T_SYNCED, CP_T_PONG,
     CP_T_CLOCK, CP_T_EVAL, CP_T_SNAPSHOT_REQ, CP_T_MEMBER_JOINED,
     CP_T_MEMBER_LEFT, CP_T_MEMBER_UPDATED, CP_T_MEMBER_KICKED, CP_T_REKEY_OUT,
@@ -76,6 +76,11 @@ int cp_get_b64(const void *obj, const char *key, uint8_t *out,
     size_t maxlen, size_t *outlen);
 size_t cp_b64_encode(const uint8_t *in, size_t len, char *out, size_t cap);
 int cp_b64_decode(const char *in, uint8_t *out, size_t cap, size_t *outlen);
+/* Lowercase base32 without padding (room and invite ids). Encode always
+   succeeds with room; decode fails on bad alphabet, length or nonzero
+   pad bits. */
+size_t cp_b32_encode(const uint8_t *in, size_t len, char *out, size_t cap);
+int cp_b32_decode(const char *in, uint8_t *out, size_t cap, size_t *outlen);
 uint64_t cp_cycle_to_double_num(uint64_t num, unsigned den, double *value);
 /* Binary frame header (section 7.4). All integers are big-endian on the
    wire. Returns a CpError; on success *payload points inside frame. */

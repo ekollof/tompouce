@@ -636,7 +636,6 @@ int collab_connect(const CollabConfig *cfg, char *err, size_t errlen) {
     }
     return 1;
 }
-/* --- consent allowlist (sections 13.2, 18.3) --- */
 /* Per capability, room-scoped exact-target allows. Bounded static tables:
    consent is checked per event on the generator, so no allocation there. */
 #define COLLAB_ALLOW_ROOMS_MAX 16
@@ -1235,6 +1234,7 @@ static CollabMember collab_members[COLLAB_MAX_MEMBERS];
 static int collab_nmembers=0;
 static uint32_t collab_self_member=0;
 static int collab_have_self=0;
+static int collab_am_owner=0;
 static uint8_t collab_self_pk[CCR_PK_BYTES];
 static uint8_t collab_self_sk[CCR_SK_BYTES];
 static int collab_have_keys=0;
@@ -1282,6 +1282,7 @@ static void collab_session_reset(void) {
     collab_nmembers=0;
     collab_self_member=0;
     collab_have_self=0;
+    collab_am_owner=0;
     collab_have_keys=0;
     collab_have_roomkey=0;
     collab_key_epoch_value=0;
@@ -1300,6 +1301,187 @@ static void collab_session_reset(void) {
         collab_last_seen[i].seen=0;
     }
 }
+/* --- owner keys (section 14.1) --- */
+static void collab_fail(char *err, size_t errlen, const char *what);
+static char *collab_b64enc(const uint8_t *in, size_t len);
+/* mkdir -p for config paths (no symlinks followed, group/other denied). */
+static int collab_mkdir_p(const char *dir) {
+    size_t i, length;
+    char prefix[1024];
+    struct stat st;
+    if (!dir || (length=strlen(dir))==0 || length>=sizeof(prefix)) return 0;
+    for (i=1;i<=length;i++) {
+        if (dir[i]!='/' && dir[i]!=0) continue;
+        if (i>=sizeof(prefix)) return 0;
+        memcpy(prefix,dir,i);
+        prefix[i]=0;
+        if (mkdir(prefix,0700)!=0 &&
+            (stat(prefix,&st)!=0 || !S_ISDIR(st.st_mode))) {
+            return 0;
+        }
+    }
+    return 1;
+}
+/* Per-room owner keypair, rooms/<room>.json (0600, b64 opk+osk). The osk
+   never leaves the machine; only opk is registered and pinned. */
+static int collab_owner_path(const char *room_id, char *buf, size_t cap) {
+    char dir[1024];
+    const char *base=getenv("XDG_CONFIG_HOME");
+    if (base && base[0]=='/') {
+        if (snprintf(dir,sizeof(dir),"%s/tompouce/collab/rooms",base)>=
+            (int)sizeof(dir)) return 0;
+    } else {
+        base=getenv("HOME");
+        if (!base || !*base) return 0;
+        if (snprintf(dir,sizeof(dir),"%s/.config/tompouce/collab/rooms",
+                base)>=(int)sizeof(dir)) return 0;
+    }
+    if (!collab_mkdir_p(dir)) return 0;
+    /* One more level is created implicitly: rooms/<room>.json sits in
+       the rooms dir itself, which mkdir created above. */
+    if (snprintf(buf,cap,"%s/%s.json",dir,room_id)>=(int)cap) return 0;
+    return 1;
+}
+static int collab_owner_read(const char *room_id, uint8_t osk[64],
+    uint8_t opk[32]) {
+    char path[1100], *text=NULL;
+    cJSON *root=NULL, *osk_item, *opk_item;
+    size_t b64len=0, outlen=0;
+    int ok=0;
+    if (!ccr_room_ok(room_id)) return 0;
+    if (!collab_owner_path(room_id,path,sizeof(path))) return 0;
+    text=collab_read_file(path,NULL);
+    if (!text) return 0;
+    root=cJSON_Parse(text);
+    free(text);
+    if (!root) return 0;
+    osk_item=cJSON_GetObjectItemCaseSensitive(root,"osk");
+    opk_item=cJSON_GetObjectItemCaseSensitive(root,"opk");
+    if (cJSON_IsString(osk_item) && cJSON_IsString(opk_item)) {
+        b64len=strlen(osk_item->valuestring);
+        if (b64len && cp_b64_decode(osk_item->valuestring,osk,64,&outlen) &&
+            outlen==64) {
+            b64len=strlen(opk_item->valuestring);
+            if (b64len && cp_b64_decode(opk_item->valuestring,opk,32,
+                    &outlen) &&
+                outlen==32) {
+                ok=1;
+            }
+        }
+    }
+    cJSON_Delete(root);
+    if (!ok) {
+        if (osk) sodium_memzero(osk,64);
+        if (opk) sodium_memzero(opk,32);
+    }
+    return ok;
+}
+int collab_owner_keypair(const char *room_id, uint8_t osk[64],
+    uint8_t opk[32], char *err, size_t errlen) {
+    uint8_t fresh_sk[64], fresh_pk[32];
+    cJSON *root=NULL;
+    char *osk_b64=NULL, *opk_b64=NULL, *text=NULL;
+    char path[1100], tmp[1120];
+    int fd, ok=0;
+    FILE *file=NULL;
+    if (!room_id || !osk || !opk) return 0;
+    if (!ccr_room_ok(room_id)) {
+        collab_fail(err,errlen,"collab: bad room id");
+        return 0;
+    }
+    if (collab_owner_read(room_id,osk,opk)) return 1;
+    if (!ccr_owner_generate(fresh_sk,fresh_pk)) {
+        collab_fail(err,errlen,"collab: no randomness for owner key");
+        return 0;
+    }
+    osk_b64=collab_b64enc(fresh_sk,sizeof(fresh_sk));
+    opk_b64=collab_b64enc(fresh_pk,sizeof(fresh_pk));
+    if (!osk_b64 || !opk_b64) {
+        free(osk_b64);
+        free(opk_b64);
+        sodium_memzero(fresh_sk,sizeof(fresh_sk));
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    root=cJSON_CreateObject();
+    if (!root || !cJSON_AddStringToObject(root,"osk",osk_b64) ||
+        !cJSON_AddStringToObject(root,"opk",opk_b64)) {
+        cJSON_Delete(root);
+        free(osk_b64);
+        free(opk_b64);
+        sodium_memzero(fresh_sk,sizeof(fresh_sk));
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    free(osk_b64);
+    free(opk_b64);
+    text=cJSON_Print(root);
+    cJSON_Delete(root);
+    if (!text) {
+        sodium_memzero(fresh_sk,sizeof(fresh_sk));
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    if (!collab_owner_path(room_id,path,sizeof(path))) {
+        free(text);
+        sodium_memzero(fresh_sk,sizeof(fresh_sk));
+        collab_fail(err,errlen,"collab: no config directory");
+        return 0;
+    }
+    {
+        /* mkstemp needs its own template in the same directory. */
+        char dir[1024];
+        size_t n=strlen(path);
+        while (n>0 && path[n-1]!='/') n--;
+        if (n==0 || n>=sizeof(dir)) {
+            free(text);
+            sodium_memzero(fresh_sk,sizeof(fresh_sk));
+            collab_fail(err,errlen,"collab: bad owner path");
+            return 0;
+        }
+        memcpy(dir,path,n);
+        dir[n]=0;
+        if (snprintf(tmp,sizeof(tmp),"%s/.owner-XXXXXX",dir)>=
+            (int)sizeof(tmp)) {
+            free(text);
+            sodium_memzero(fresh_sk,sizeof(fresh_sk));
+            collab_fail(err,errlen,"collab: path too long");
+            return 0;
+        }
+    }
+    fd=mkstemp(tmp);
+    if (fd<0 || fchmod(fd,0600)!=0) {
+        if (fd>=0) {
+            close(fd);
+            unlink(tmp);
+        }
+        free(text);
+        sodium_memzero(fresh_sk,sizeof(fresh_sk));
+        collab_fail(err,errlen,"collab: cannot write owner key");
+        return 0;
+    }
+    file=fdopen(fd,"w");
+    if (!file ||
+        fwrite(text,1,strlen(text),file)!=strlen(text) ||
+        fputc('\n',file)==EOF || fclose(file)!=0 ||
+        rename(tmp,path)!=0) {
+        if (file) fclose(file);
+        else close(fd);
+        unlink(tmp);
+        free(text);
+        sodium_memzero(fresh_sk,sizeof(fresh_sk));
+        collab_fail(err,errlen,"collab: cannot write owner key");
+        return 0;
+    }
+    free(text);
+    memcpy(osk,fresh_sk,sizeof(fresh_sk));
+    memcpy(opk,fresh_pk,sizeof(fresh_pk));
+    sodium_memzero(fresh_sk,sizeof(fresh_sk));
+    sodium_memzero(fresh_pk,sizeof(fresh_pk));
+    ok=1;
+    return ok;
+}
+
 static void collab_fail(char *err, size_t errlen, const char *what) {
     if (err && errlen>0) {
         snprintf(err,errlen,"%s",what);
@@ -2024,6 +2206,8 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
     {
         const cJSON *mid=cJSON_IsObject(you)?
             cJSON_GetObjectItemCaseSensitive(you,"member"):NULL;
+        const cJSON *role=cJSON_IsObject(you)?
+            cJSON_GetObjectItemCaseSensitive(you,"role"):NULL;
         if (!cJSON_IsNumber(mid)) {
             cJSON_Delete(joined);
             collab_fail(err,errlen,"collab: no member id");
@@ -2032,6 +2216,8 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
         }
         collab_self_member=(uint32_t)mid->valuedouble;
         collab_have_self=1;
+        collab_am_owner=cJSON_IsString(role) &&
+            !strcmp(role->valuestring,"owner");
     }
     members=cJSON_GetObjectItemCaseSensitive(joined,"members");
     if (cJSON_IsArray(members)) {
@@ -2330,6 +2516,118 @@ int collab_send_tempo(double cps, char *err, size_t errlen) {
     ok=collab_send_json(msg);
     cJSON_Delete(msg);
     if (!ok) collab_fail(err,errlen,"collab: tempo_req send failed");
+    return ok;
+}
+/* Owner-signed tempo holder list (Q2): replaces the whole set, so an
+   empty list revokes everyone. Signed with the room owner key when the
+   rooms file has one, else with the session key for Phase-1 bootstrap
+   rooms (whose registered opk is the creator's member key). The
+   director verifies against the registered opk either way. */
+int collab_send_tempo_grant(const uint32_t *member_ids, size_t n,
+    char *err, size_t errlen) {
+    uint8_t pks[16][32];
+    uint8_t osk[64], opk[32], sig[64];
+    uint8_t *b64=NULL;
+    cJSON *msg=NULL, *list=NULL;
+    size_t i, b64len=0;
+    int ok=0, have_osk=0;
+    size_t b64cap;
+    if (!collab_transport || !collab_joined_flag) {
+        collab_fail(err,errlen,"collab: join a room first");
+        return 0;
+    }
+    if (!collab_am_owner) {
+        collab_fail(err,errlen,"collab: only the room owner grants tempo");
+        return 0;
+    }
+    if (!member_ids && n) {
+        collab_fail(err,errlen,"collab: no holder list");
+        return 0;
+    }
+    if (n>16) {
+        collab_fail(err,errlen,"collab: at most 16 holders");
+        return 0;
+    }
+    for (i=0;i<n;i++) {
+        int at=collab_member_find(member_ids[i]);
+        if (at<0) {
+            collab_fail(err,errlen,"collab: unknown member");
+            return 0;
+        }
+        memcpy(pks[i],collab_members[at].pk,sizeof(pks[i]));
+    }
+    {
+        /* Prefer the room owner key, but only when it matches the joined
+           room's registered opk; fall back to the session member key for
+           bootstrap rooms whose opk is the owner member. This also ignores
+           stale files from other rooms. */
+        uint8_t file_osk[64], file_opk[32];
+        if (collab_have_opk && collab_owner_read(collab_roomid,file_osk,
+                file_opk) &&
+            !memcmp(file_opk,collab_opk,sizeof(file_opk))) {
+            memcpy(osk,file_osk,sizeof(osk));
+            have_osk=1;
+        } else if (collab_am_owner && collab_have_keys &&
+            collab_have_opk &&
+            !memcmp(collab_opk,collab_self_pk,sizeof(collab_opk))) {
+            memcpy(osk,collab_self_sk,sizeof(osk));
+            have_osk=1;
+        } else {
+            collab_fail(err,errlen,"collab: no signing key for this room");
+        }
+        sodium_memzero(file_osk,sizeof(file_osk));
+        sodium_memzero(file_opk,sizeof(file_opk));
+        if (!have_osk) return 0;
+    }
+    if (!ccr_tempo_grant_sign(osk,collab_roomid,
+            n?(const uint8_t *)pks:NULL,n,sig)) {
+        sodium_memzero(osk,sizeof(osk));
+        collab_fail(err,errlen,"collab: could not sign grant");
+        return 0;
+    }
+    sodium_memzero(osk,sizeof(osk));
+    /* 88 chars for the signature plus ~45 per holder. */
+    b64cap=n*45+128;
+    b64=malloc(b64cap);
+    if (!b64) {
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    b64len=cp_b64_encode(sig,sizeof(sig),(char *)b64,b64cap);
+    if (!b64len) {
+        free(b64);
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    msg=cJSON_CreateObject();
+    list=cJSON_CreateArray();
+    if (!msg || !list) {
+        cJSON_Delete(msg);
+        cJSON_Delete(list);
+        free(b64);
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    for (i=0;i<n;i++) {
+        char pk[64];
+        if (!cp_b64_encode(pks[i],sizeof(pks[i]),pk,sizeof(pk)) ||
+            !cJSON_AddItemToArray(list,cJSON_CreateString(pk))) {
+            cJSON_Delete(msg);
+            cJSON_Delete(list);
+            free(b64);
+            collab_fail(err,errlen,"collab: out of memory");
+            return 0;
+        }
+        sodium_memzero(pks[i],sizeof(pks[i]));
+    }
+    sodium_memzero(opk,sizeof(opk));
+    cJSON_AddStringToObject(msg,"t","tempo_grant");
+    cJSON_AddItemToObject(msg,"members",list);
+    cJSON_AddStringToObject(msg,"osig",(const char *)b64);
+    free(b64);
+    ok=collab_send_json(msg);
+    cJSON_Delete(msg);
+    if (!ok) collab_fail(err,errlen,"collab: tempo_grant send failed");
     return ok;
 }
 int collab_leave_room(void) {

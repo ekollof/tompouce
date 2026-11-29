@@ -4316,7 +4316,7 @@ static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
     if (!sub) {
-        log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos|grant|invite|join-invite|slot|quantum|lock");
+        log_console("usage: /collab status|join|host|leave|reconnect|allow|deny|tempo|solos|grant|invite|join-invite|slot|quantum|lock");
         return;
     }
     if (!strcmp(sub,"status")) {
@@ -4354,6 +4354,17 @@ static void collab_command(char *save) {
     if (!strcmp(sub,"leave")) {
         collab_leave_room();
         snprintf(status_msg,sizeof(status_msg),"left the room");
+        return;
+    }
+    if (!strcmp(sub,"reconnect")) {
+        if (strtok_r(NULL," \t",&save)) {
+            log_console("usage: /collab reconnect");
+            return;
+        }
+        if (collab_reconnect(err,sizeof(err)))
+            snprintf(status_msg,sizeof(status_msg),"rejoined %s",
+                collab_room_id());
+        else log_console("reconnect failed: %s",err[0]?err:"no reason");
         return;
     }
     if (!strcmp(sub,"allow") || !strcmp(sub,"deny")) {
@@ -4708,7 +4719,7 @@ static void collab_command(char *save) {
         else log_console("lock failed: %s",err[0]?err:"no reason");
         return;
     }
-    log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos|grant|invite|join-invite|slot|quantum|lock");
+    log_console("usage: /collab status|join|host|leave|reconnect|allow|deny|tempo|solos|grant|invite|join-invite|slot|quantum|lock");
 }
 #endif
 

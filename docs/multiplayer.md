@@ -1655,7 +1655,11 @@ the author hears exactly what the room hears.
 1. Reconnect, sending `auth` with `resume`. The director re-sends `joined`
    (with `pending_rekey` if a rotation was missed: open it **before**
    decrypting any replay), then the snapshot and log for every slot, then
-   `synced`.
+   `synced`. `collab_reconnect()` does this with the rotated token from the
+   last `auth_ok`; when the token is dead (expired, consumed, or the
+   director restarted) it re-handshakes and re-admits the original way
+   (owner proof or the saved invite). Resume tokens are single-use and
+   rotate on every success.
 2. For each slot, the client merges the replay into its local doc. Then it
    computes
    `diff = Y.encodeStateAsUpdate(localDoc, Y.encodeStateVectorFromUpdate(mergedReplay))`
@@ -1663,13 +1667,18 @@ the author hears exactly what the room hears.
    offline. The director treats `kind=4` exactly like `kind=1` for ACL
    checks, storage and relay. VERIFY that `Y.mergeUpdates` and
    `Y.encodeStateVectorFromUpdate` exist in the pinned Yjs version. They are
-   part of Yjs 13.5+.
+   part of Yjs 13.5+. **Not yet built:** the client sends no `kind=1`
+   typing frames, so there are no offline edits to diff; reconnect replays
+   and the `last_eval` compare below are the whole resync for now.
 3. The client compares `last_eval` per slot with the composite it has been
    playing. Any newer `eval_seq` is compiled and activated at the next
-   scheduler window after compiling (late-join rule).
+   scheduler window after compiling (late-join rule). Per-slot author
+   seqs and high-water marks survive a drop and resume with the same room
+   (they reset on room change or explicit leave), so a fresh post-resume
+   eval is never mistaken for a replayed duplicate.
 4. The client resets the clock filter's drift fit only if the director's
    `welcome.now_us` jumped backwards (a director restart). It then re-runs
-   the burst.
+   the burst. **Deferred to M4** with the clock filter itself.
 
 ### 10.5 Entering and leaving Jam mode (local state)
 

@@ -1113,6 +1113,165 @@ int main(void) {
         }
         client_close(&gus);
     }
+    /* Resume (§10.4): a bare TCP drop keeps the member; reconnecting with
+       the rotate-on-use token re-admits the same member, replays state
+       and re-syncs. A consumed token is rejected. */
+    {
+        uint8_t alice_pk[32], alice_sk[64];
+        char *alice_resume=NULL;
+        memcpy(alice_pk,alice.pk,sizeof(alice_pk));
+        memcpy(alice_sk,alice.sk,sizeof(alice_sk));
+        alice_resume=alice.resume;
+        alice.resume=NULL;
+        /* Bare drop: no leave frame. Bob sees member_left. */
+        curl_easy_cleanup(alice.handle);
+        alice.handle=NULL;
+        msg=expect_type(bob.handle,"member_left");
+        cJSON_Delete(msg);
+        /* Reconnect with the saved keys and the resume token. */
+        alice.handle=ws_open(url);
+        CHECK(alice.handle!=NULL,"alice reconnect");
+        memcpy(alice.pk,alice_pk,sizeof(alice.pk));
+        memcpy(alice.sk,alice_sk,sizeof(alice.sk));
+        {
+            cJSON *hello=cJSON_CreateObject();
+            cJSON *proto=cJSON_CreateArray(), *caps=cJSON_CreateArray();
+            cJSON_AddStringToObject(hello,"t","hello");
+            cJSON_AddItemToArray(proto,cJSON_CreateNumber(1));
+            cJSON_AddItemToObject(hello,"proto",proto);
+            cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
+            cJSON_AddItemToObject(hello,"caps",caps);
+            send_json(alice.handle,hello);
+        }
+        msg=expect_type(alice.handle,"welcome");
+        challenge_b64=require_string(msg,"challenge");
+        CHECK(cp_b64_decode(challenge_b64,challenge,sizeof(challenge),
+            &challenge_len) && challenge_len==32,"resume challenge");
+        cJSON_Delete(msg);
+        {
+            uint8_t m[18+32+26+32];
+            cJSON *auth=cJSON_CreateObject();
+            memcpy(m,"tompouce-collab-v1",18);
+            memcpy(m+18,challenge,32);
+            memcpy(m+18+32,TEST_ROOM,26);
+            memcpy(m+18+32+26,alice.pk,32);
+            CHECK(crypto_sign_detached(sig,NULL,m,sizeof(m),alice.sk)==0,
+                "resume sign");
+            b64e(alice.pk,32,pk_b64,sizeof(pk_b64));
+            b64e(sig,64,sig_b64,sizeof(sig_b64));
+            cJSON_AddStringToObject(auth,"t","auth");
+            cJSON_AddStringToObject(auth,"room",TEST_ROOM);
+            cJSON_AddStringToObject(auth,"pk",pk_b64);
+            cJSON_AddStringToObject(auth,"sig",sig_b64);
+            cJSON_AddStringToObject(auth,"resume",alice_resume);
+            send_json(alice.handle,auth);
+        }
+        msg=expect_type(alice.handle,"auth_ok");
+        {
+            const char *fresh=require_string(msg,"resume");
+            CHECK(strcmp(fresh,alice_resume),"token rotated");
+            free(alice.resume);
+            alice.resume=malloc(strlen(fresh)+1);
+            CHECK(alice.resume!=NULL,"oom");
+            memcpy(alice.resume,fresh,strlen(fresh)+1);
+        }
+        cJSON_Delete(msg);
+        {
+            cJSON *join=cJSON_CreateObject();
+            cJSON_AddStringToObject(join,"t","join");
+            cJSON_AddStringToObject(join,"room",TEST_ROOM);
+            send_json(alice.handle,join);
+        }
+        msg=expect_type(alice.handle,"joined");
+        {
+            const cJSON *you=cJSON_GetObjectItemCaseSensitive(msg,"you");
+            const cJSON *member=cJSON_IsObject(you)?
+                cJSON_GetObjectItemCaseSensitive(you,"member"):NULL;
+            const cJSON *slots=cJSON_GetObjectItemCaseSensitive(msg,
+                "slots");
+            const cJSON *entry=NULL;
+            int saw_shared=0;
+            CHECK(cJSON_IsNumber(member) && member->valuedouble==1,
+                "same member after resume");
+            CHECK(cJSON_IsArray(slots),"joined slots");
+            /* The earlier share survives the drop: slot 1 still lists
+               Bob in its write ACL with his eval as last_eval. */
+            cJSON_ArrayForEach(entry,slots) {
+                const cJSON *slot, *acl, *write, *last, *author;
+                if (!cJSON_IsObject(entry)) continue;
+                slot=cJSON_GetObjectItemCaseSensitive(entry,"slot");
+                if (!cJSON_IsNumber(slot) || slot->valuedouble!=1)
+                    continue;
+                acl=cJSON_GetObjectItemCaseSensitive(entry,"acl");
+                write=cJSON_IsObject(acl)?
+                    cJSON_GetObjectItemCaseSensitive(acl,"write"):NULL;
+                if (cJSON_IsArray(write) &&
+                    cJSON_GetArraySize(write)==1 &&
+                    cJSON_GetArrayItem(write,0)->valuedouble==2)
+                    saw_shared=1;
+                last=cJSON_GetObjectItemCaseSensitive(entry,"last_eval");
+                author=cJSON_IsObject(last)?
+                    cJSON_GetObjectItemCaseSensitive(last,"author"):NULL;
+                CHECK(cJSON_IsNumber(author) &&
+                    author->valuedouble==2,"replayed author");
+            }
+            CHECK(saw_shared,"share survives resume");
+        }
+        cJSON_Delete(msg);
+        msg=expect_type(alice.handle,"synced");
+        cJSON_Delete(msg);
+        msg=expect_type(bob.handle,"member_joined");
+        cJSON_Delete(msg);
+        /* The consumed token is dead: presenting it again fails. */
+        {
+            TestClient twin;
+            cJSON *hello, *welcome, *auth;
+            const char *ch;
+            size_t chlen=0;
+            memset(&twin,0,sizeof(twin));
+            twin.handle=ws_open(url);
+            CHECK(twin.handle!=NULL,"twin connect");
+            memcpy(twin.pk,alice_pk,sizeof(twin.pk));
+            memcpy(twin.sk,alice_sk,sizeof(twin.sk));
+            hello=cJSON_CreateObject();
+            {
+                cJSON *proto=cJSON_CreateArray(), *caps=cJSON_CreateArray();
+                cJSON_AddStringToObject(hello,"t","hello");
+                cJSON_AddItemToArray(proto,cJSON_CreateNumber(1));
+                cJSON_AddItemToObject(hello,"proto",proto);
+                cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
+                cJSON_AddItemToObject(hello,"caps",caps);
+                send_json(twin.handle,hello);
+            }
+            welcome=expect_type(twin.handle,"welcome");
+            ch=require_string(welcome,"challenge");
+            CHECK(cp_b64_decode(ch,challenge,sizeof(challenge),&chlen) &&
+                chlen==32,"twin challenge");
+            cJSON_Delete(welcome);
+            {
+                uint8_t m[18+32+26+32];
+                memcpy(m,"tompouce-collab-v1",18);
+                memcpy(m+18,challenge,32);
+                memcpy(m+18+32,TEST_ROOM,26);
+                memcpy(m+18+32+26,twin.pk,32);
+                CHECK(crypto_sign_detached(sig,NULL,m,sizeof(m),
+                    twin.sk)==0,"twin sign");
+                b64e(twin.pk,32,pk_b64,sizeof(pk_b64));
+                b64e(sig,64,sig_b64,sizeof(sig_b64));
+                auth=cJSON_CreateObject();
+                cJSON_AddStringToObject(auth,"t","auth");
+                cJSON_AddStringToObject(auth,"room",TEST_ROOM);
+                cJSON_AddStringToObject(auth,"pk",pk_b64);
+                cJSON_AddStringToObject(auth,"sig",sig_b64);
+                /* The token Alice already consumed at resume. */
+                cJSON_AddStringToObject(auth,"resume",alice_resume);
+                send_json(twin.handle,auth);
+            }
+            expect_error(twin.handle,"auth");
+            client_close(&twin);
+        }
+        free(alice_resume);
+    }
     /* Ping round trip. */
     {
         cJSON *ping=cJSON_CreateObject(), *pong;

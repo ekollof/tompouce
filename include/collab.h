@@ -91,6 +91,12 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
     int as_owner, char *err, size_t errlen);
 int collab_joined(void);
 int collab_synced(void);
+/* Reconnect after a transport drop (§10.4) using the remembered session:
+   resume with the rotated token, falling back to the original admission
+   when the token is dead. Replays and the last-eval compare run through
+   the normal join path. Cleared by explicit leave; returns nonzero on a
+   joined session. */
+int collab_reconnect(char *err, size_t errlen);
 /* Sends an eval for slot with the author's per-slot seq. The director
    assigns eval_seq/at_cycle and broadcasts; the sender applies its own
    broadcast like everyone else. */
@@ -240,6 +246,9 @@ static inline int collab_join_room(const char *room_id,
 }
 static inline int collab_joined(void) { return 0; }
 static inline int collab_synced(void) { return 0; }
+static inline int collab_reconnect(char *err, size_t errlen) {
+    (void)err; (void)errlen; return 0;
+}
 static inline int collab_eval_send(int slot, const char *body, char *err,
     size_t errlen) {
     (void)slot; (void)body; (void)err; (void)errlen; return 0;

@@ -253,8 +253,146 @@ static cJSON *raw_expect(RawClient *c, const char *want, int timeout_ms,
     }
 }
 #define RAW_EXPECT(c, want, ms) (fprintf(stderr,"flow: await %s\n",want), raw_expect(c, want, ms, __LINE__))
+
 static void b64e(const uint8_t *in, size_t len, char *out, size_t cap) {
     assert(cp_b64_encode(in,len,out,cap)>0 || len==0);
+}
+
+/* Bob's scripted join: probe-connect, hello/challenge, proof auth,
+   sealed-profile join, socket timeouts, joined (learning Alice's pk)
+   and synced. Reused after a director restart. */
+static void bob_join(RawClient *bob, const char *url,
+    const uint8_t admission[32], const uint8_t bob_pk[32],
+    const uint8_t bob_sk[64], const uint8_t bob_sub[32],
+    uint8_t bob_challenge[32], uint8_t alice_pk[32], int *have_alice_pk) {
+    cJSON *msg;
+    int i;
+    (void)bob_sub;
+    {
+        struct curl_slist *hdrs=NULL;
+        CURL *probe=curl_easy_init();
+        CHECK(probe!=NULL,"curl");
+        curl_easy_setopt(probe,CURLOPT_URL,url);
+        curl_easy_setopt(probe,CURLOPT_CONNECT_ONLY,2L);
+        curl_easy_setopt(probe,CURLOPT_WRITEFUNCTION,discard_write);
+        for (i=0;i<50;i++) {
+            if (i>0) usleep(100000);
+            hdrs=curl_slist_append(hdrs,
+                "Sec-WebSocket-Protocol: tompouce.collab.v1");
+            curl_easy_setopt(probe,CURLOPT_HTTPHEADER,hdrs);
+            curl_easy_setopt(probe,CURLOPT_TIMEOUT_MS,200L);
+            if (curl_easy_perform(probe)==CURLE_OK) {
+                curl_slist_free_all(hdrs);
+                break;
+            }
+            curl_slist_free_all(hdrs);
+            hdrs=NULL;
+            curl_easy_setopt(probe,CURLOPT_HTTPHEADER,NULL);
+        }
+        CHECK(i<50,"bob probe connect");
+        bob->handle=probe;
+    }
+    {
+        cJSON *hello=cJSON_CreateObject();
+        cJSON *proto=cJSON_CreateArray();
+        cJSON *caps=cJSON_CreateArray();
+        cJSON_AddStringToObject(hello,"t","hello");
+        cJSON_AddItemToArray(proto,cJSON_CreateNumber(1));
+        cJSON_AddItemToObject(hello,"proto",proto);
+        cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
+        cJSON_AddItemToObject(hello,"caps",caps);
+        raw_send_json(bob,hello);
+        cJSON_Delete(hello);
+    }
+    msg=RAW_EXPECT(bob,"welcome",10000);
+    {
+        const cJSON *ch=cJSON_GetObjectItemCaseSensitive(msg,"challenge");
+        size_t outlen=0;
+        CHECK(cJSON_IsString(ch) &&
+            cp_b64_decode(ch->valuestring,bob_challenge,32,
+                &outlen) &&
+            outlen==32,"bob challenge");
+    }
+    cJSON_Delete(msg);
+    {
+        uint8_t sig[64], proof[32];
+        uint8_t m[18+32+26+32], amsg[32+26+32];
+        char pk_b64[64], sig_b64[128], proof_b64[64];
+        cJSON *auth=cJSON_CreateObject();
+        memcpy(m,"tompouce-collab-v1",18);
+        memcpy(m+18,bob_challenge,32);
+        memcpy(m+18+32,TEST_ROOM,26);
+        memcpy(m+18+32+26,bob_pk,32);
+        CHECK(crypto_sign_detached(sig,NULL,m,sizeof(m),bob_sk)==0,"sign");
+        memcpy(amsg,bob_challenge,32);
+        memcpy(amsg+32,TEST_ROOM,26);
+        memcpy(amsg+32+26,bob_pk,32);
+        CHECK(crypto_generichash(proof,sizeof(proof),amsg,sizeof(amsg),
+            admission,32)==0,"proof");
+        b64e(bob_pk,32,pk_b64,sizeof(pk_b64));
+        b64e(sig,64,sig_b64,sizeof(sig_b64));
+        b64e(proof,32,proof_b64,sizeof(proof_b64));
+        cJSON_AddStringToObject(auth,"t","auth");
+        cJSON_AddStringToObject(auth,"room",TEST_ROOM);
+        cJSON_AddStringToObject(auth,"pk",pk_b64);
+        cJSON_AddStringToObject(auth,"sig",sig_b64);
+        cJSON_AddStringToObject(auth,"proof",proof_b64);
+        raw_send_json(bob,auth);
+        cJSON_Delete(auth);
+    }
+    msg=RAW_EXPECT(bob,"auth_ok",10000);
+    cJSON_Delete(msg);
+    {
+        /* Bob's profile is opaque to the director; send a dummy blob so
+           Alice exercises the unverified-profile fallback. */
+        cJSON *join=cJSON_CreateObject();
+        cJSON_AddStringToObject(join,"t","join");
+        cJSON_AddStringToObject(join,"room",TEST_ROOM);
+        cJSON_AddStringToObject(join,"profile","e30");
+        raw_send_json(bob,join);
+        cJSON_Delete(join);
+    }
+    {
+        /* Blocking reads with a kernel timeout, like the loopback
+           harness: libcurl may already hold complete frames, which
+           poll() on the socket cannot see. Never pre-poll; just read. */
+        curl_socket_t sock=CURL_SOCKET_BAD;
+        struct timeval timeout;
+        CHECK(curl_easy_getinfo(bob->handle,CURLINFO_ACTIVESOCKET,
+            &sock)==CURLE_OK,"activesocket");
+        CHECK(sock!=CURL_SOCKET_BAD,"socket");
+        timeout.tv_sec=10;
+        timeout.tv_usec=0;
+        CHECK(setsockopt(sock,SOL_SOCKET,SO_RCVTIMEO,&timeout,
+            sizeof(timeout))==0,"rcvtimeo");
+        CHECK(setsockopt(sock,SOL_SOCKET,SO_SNDTIMEO,&timeout,
+            sizeof(timeout))==0,"sndtimeo");
+    }
+    msg=RAW_EXPECT(bob,"joined",10000);
+    {
+        /* Save Alice's pk for later seal verification. */
+        const cJSON *members=cJSON_GetObjectItemCaseSensitive(msg,"members");
+        const cJSON *entry=NULL;
+        CHECK(cJSON_IsArray(members),"joined members");
+        cJSON_ArrayForEach(entry,members) {
+            const cJSON *mid=cJSON_GetObjectItemCaseSensitive(entry,
+                "member");
+            const cJSON *mpk=cJSON_GetObjectItemCaseSensitive(entry,"pk");
+            size_t outlen=0;
+            if (cJSON_IsNumber(mid) && mid->valuedouble==1 &&
+                cJSON_IsString(mpk) && mpk->valuestring &&
+                cp_b64_decode(mpk->valuestring,alice_pk,32,
+                    &outlen) &&
+                outlen==32) {
+                *have_alice_pk=1;
+            }
+        }
+        CHECK(*have_alice_pk,"alice pk learned");
+    }
+    cJSON_Delete(msg);
+    msg=RAW_EXPECT(bob,"synced",15000);
+    cJSON_Delete(msg);
+    fprintf(stderr,"flow: bob joined\n");
 }
 int main(void) {
     char url[64], keypath[]="/tmp/tompouce-flow-key-XXXXXX";
@@ -367,131 +505,8 @@ int main(void) {
     /* Bob: scripted handshake with a real proof and sealed profile. */
     assert(ccr_room_keypair(bob_master,TEST_ROOM,bob_pk,bob_sk));
     ccr_subkey(room_key,2,bob_sub);
-    {
-        struct curl_slist *hdrs=NULL;
-        CURL *probe=curl_easy_init();
-        CHECK(probe!=NULL,"curl");
-        curl_easy_setopt(probe,CURLOPT_URL,url);
-        curl_easy_setopt(probe,CURLOPT_CONNECT_ONLY,2L);
-        curl_easy_setopt(probe,CURLOPT_WRITEFUNCTION,discard_write);
-        for (i=0;i<50;i++) {
-            if (i>0) usleep(100000);
-            hdrs=curl_slist_append(hdrs,
-                "Sec-WebSocket-Protocol: tompouce.collab.v1");
-            curl_easy_setopt(probe,CURLOPT_HTTPHEADER,hdrs);
-            curl_easy_setopt(probe,CURLOPT_TIMEOUT_MS,200L);
-            if (curl_easy_perform(probe)==CURLE_OK) {
-                curl_slist_free_all(hdrs);
-                break;
-            }
-            curl_slist_free_all(hdrs);
-            hdrs=NULL;
-            curl_easy_setopt(probe,CURLOPT_HTTPHEADER,NULL);
-        }
-        CHECK(i<50,"bob probe connect");
-        bob.handle=probe;
-    }
-    {
-        cJSON *hello=cJSON_CreateObject();
-        cJSON *proto=cJSON_CreateArray();
-        cJSON *caps=cJSON_CreateArray();
-        cJSON_AddStringToObject(hello,"t","hello");
-        cJSON_AddItemToArray(proto,cJSON_CreateNumber(1));
-        cJSON_AddItemToObject(hello,"proto",proto);
-        cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
-        cJSON_AddItemToObject(hello,"caps",caps);
-        raw_send_json(&bob,hello);
-        cJSON_Delete(hello);
-    }
-    msg=RAW_EXPECT(&bob,"welcome",10000);
-    {
-        const cJSON *ch=cJSON_GetObjectItemCaseSensitive(msg,"challenge");
-        size_t outlen=0;
-        CHECK(cJSON_IsString(ch) &&
-            cp_b64_decode(ch->valuestring,bob_challenge,sizeof(bob_challenge),
-                &outlen) &&
-            outlen==sizeof(bob_challenge),"bob challenge");
-    }
-    cJSON_Delete(msg);
-    {
-        uint8_t sig[64], proof[32];
-        uint8_t m[18+32+26+32], amsg[32+26+32];
-        char pk_b64[64], sig_b64[128], proof_b64[64];
-        cJSON *auth=cJSON_CreateObject();
-        memcpy(m,"tompouce-collab-v1",18);
-        memcpy(m+18,bob_challenge,32);
-        memcpy(m+18+32,TEST_ROOM,26);
-        memcpy(m+18+32+26,bob_pk,32);
-        CHECK(crypto_sign_detached(sig,NULL,m,sizeof(m),bob_sk)==0,"sign");
-        memcpy(amsg,bob_challenge,32);
-        memcpy(amsg+32,TEST_ROOM,26);
-        memcpy(amsg+32+26,bob_pk,32);
-        CHECK(crypto_generichash(proof,sizeof(proof),amsg,sizeof(amsg),
-            admission,sizeof(admission))==0,"proof");
-        b64e(bob_pk,32,pk_b64,sizeof(pk_b64));
-        b64e(sig,64,sig_b64,sizeof(sig_b64));
-        b64e(proof,32,proof_b64,sizeof(proof_b64));
-        cJSON_AddStringToObject(auth,"t","auth");
-        cJSON_AddStringToObject(auth,"room",TEST_ROOM);
-        cJSON_AddStringToObject(auth,"pk",pk_b64);
-        cJSON_AddStringToObject(auth,"sig",sig_b64);
-        cJSON_AddStringToObject(auth,"proof",proof_b64);
-        raw_send_json(&bob,auth);
-        cJSON_Delete(auth);
-    }
-    msg=RAW_EXPECT(&bob,"auth_ok",10000);
-    cJSON_Delete(msg);
-    {
-        /* Bob's profile is opaque to the director; send a dummy blob so
-           Alice exercises the unverified-profile fallback. */
-        cJSON *join=cJSON_CreateObject();
-        cJSON_AddStringToObject(join,"t","join");
-        cJSON_AddStringToObject(join,"room",TEST_ROOM);
-        cJSON_AddStringToObject(join,"profile","e30");
-        raw_send_json(&bob,join);
-        cJSON_Delete(join);
-    }
-    {
-        /* Blocking reads with a kernel timeout, like the loopback
-           harness: libcurl may already hold complete frames, which
-           poll() on the socket cannot see. Never pre-poll; just read. */
-        curl_socket_t sock=CURL_SOCKET_BAD;
-        struct timeval timeout;
-        CHECK(curl_easy_getinfo(bob.handle,CURLINFO_ACTIVESOCKET,
-            &sock)==CURLE_OK,"activesocket");
-        CHECK(sock!=CURL_SOCKET_BAD,"socket");
-        timeout.tv_sec=10;
-        timeout.tv_usec=0;
-        CHECK(setsockopt(sock,SOL_SOCKET,SO_RCVTIMEO,&timeout,
-            sizeof(timeout))==0,"rcvtimeo");
-        CHECK(setsockopt(sock,SOL_SOCKET,SO_SNDTIMEO,&timeout,
-            sizeof(timeout))==0,"sndtimeo");
-    }
-    msg=RAW_EXPECT(&bob,"joined",10000);
-    {
-        /* Save Alice's pk for later seal verification. */
-        const cJSON *members=cJSON_GetObjectItemCaseSensitive(msg,"members");
-        const cJSON *entry=NULL;
-        CHECK(cJSON_IsArray(members),"joined members");
-        cJSON_ArrayForEach(entry,members) {
-            const cJSON *mid=cJSON_GetObjectItemCaseSensitive(entry,
-                "member");
-            const cJSON *mpk=cJSON_GetObjectItemCaseSensitive(entry,"pk");
-            size_t outlen=0;
-            if (cJSON_IsNumber(mid) && mid->valuedouble==1 &&
-                cJSON_IsString(mpk) && mpk->valuestring &&
-                cp_b64_decode(mpk->valuestring,alice_pk,sizeof(alice_pk),
-                    &outlen) &&
-                outlen==sizeof(alice_pk)) {
-                have_alice_pk=1;
-            }
-        }
-        CHECK(have_alice_pk,"alice pk learned");
-    }
-    cJSON_Delete(msg);
-    msg=RAW_EXPECT(&bob,"synced",15000);
-    cJSON_Delete(msg);
-    fprintf(stderr,"flow: bob joined\n");
+    bob_join(&bob,url,admission,bob_pk,bob_sk,bob_sub,bob_challenge,
+        alice_pk,&have_alice_pk);
     /* Alice learns Bob with a fallback nick: the dummy profile cannot
        verify, so it never renders. */
     {
@@ -1381,6 +1396,123 @@ int main(void) {
             }
             CHECK(gone,"slot 2 deleted");
         }
+    }
+    /* Reconnect (§10.4): an abrupt drop keeps the member server-side;
+       collab_reconnect resumes with the rotated token, keeps the member
+       id, replays the room state and keeps working. */
+    {
+        uint32_t self_before=collab_self_id();
+        uint64_t before;
+        CHECK(self_before==1,"alice is member 1");
+        CHECK(collab_room_slot_body(1)!=NULL,"slot 1 body present");
+        collab_disconnect();
+        msg=RAW_EXPECT(&bob,"member_left",10000);
+        cJSON_Delete(msg);
+        CHECK(collab_reconnect(err,sizeof(err)),err);
+        CHECK(collab_joined() && collab_synced(),"rejoined after drop");
+        CHECK(collab_self_id()==self_before,"same member after resume");
+        {
+            int tries, back=0;
+            for (tries=0;tries<50 && !back;tries++) {
+                if (collab_member_count()==2) back=1;
+                else CHECK(collab_poll(2000)>=0,"rejoin member poll");
+            }
+            CHECK(back,"roster restored");
+        }
+        CHECK(collab_room_slot_body(1)!=NULL,"slot 1 body survives drop");
+        msg=RAW_EXPECT(&bob,"member_joined",10000);
+        cJSON_Delete(msg);
+        /* The room still works after resume. */
+        CHECK(collab_eval_send(0,"$: note(63).s('sine')",err,sizeof(err)),
+            err);
+        before=collab_last_eval_seq();
+        {
+            int tries;
+            for (tries=0;tries<50 &&
+                    collab_last_eval_seq()==before;tries++)
+                CHECK(collab_poll(2000)>=0,"post-resume poll");
+            CHECK(collab_last_eval_seq()!=before,"post-resume eval applied");
+        }
+        msg=RAW_EXPECT(&bob,"eval",10000);
+        cJSON_Delete(msg);
+        /* Acks relay to the eval author (Alice herself here); Bob gets
+           the broadcast only. */
+    }
+    /* Disaster recovery: the director restarts with empty state. Resume
+       fails, so reconnect falls back to the original admission and
+       recreates the room (same opk: the pin still matches); Bob rejoins
+       and the room works again. */
+    {
+        char daddr[64];
+        pid_t pid;
+        CHECK(test_child>0,"director child");
+        kill(test_child,15);
+        waitpid(test_child,NULL,0);
+        test_child=-1;
+        snprintf(daddr,sizeof(daddr),"127.0.0.1:%d",port);
+        usleep(200000);
+        pid=fork();
+        CHECK(pid>=0,"respawn fork");
+        if (pid==0) {
+            execl(binary,"tompouce-director","--listen",daddr,
+                "--admission-key-file",keypath,(char *)NULL);
+            _exit(127);
+        }
+        test_child=pid;
+        {
+            int tries, up=0;
+            for (tries=0;tries<50 && !up;tries++) {
+                CURL *probe=curl_easy_init();
+                struct curl_slist *hdrs=NULL;
+                if (!probe) break;
+                if (tries>0) usleep(100000);
+                hdrs=curl_slist_append(hdrs,
+                    "Sec-WebSocket-Protocol: tompouce.collab.v1");
+                curl_easy_setopt(probe,CURLOPT_URL,url);
+                curl_easy_setopt(probe,CURLOPT_CONNECT_ONLY,2L);
+                curl_easy_setopt(probe,CURLOPT_HTTPHEADER,hdrs);
+                curl_easy_setopt(probe,CURLOPT_TIMEOUT_MS,200L);
+                if (curl_easy_perform(probe)==CURLE_OK) up=1;
+                curl_slist_free_all(hdrs);
+                curl_easy_cleanup(probe);
+            }
+            CHECK(up,"director respawned");
+        }
+        /* Bob's old connection died with the director. */
+        curl_easy_cleanup(bob.handle);
+        memset(&bob,0,sizeof(bob));
+        CHECK(collab_reconnect(err,sizeof(err)),err);
+        CHECK(collab_joined() && collab_synced(),"rejoined fresh room");
+        CHECK(collab_self_id()==1,"owner is member 1 again");
+        {
+            int s[16], n=collab_room_slots(s,16);
+            CHECK(n==1 && s[0]==0,"fresh room has only empty slot 0");
+            CHECK(collab_room_slot_body(0)==NULL &&
+                collab_room_slot_body(1)==NULL,"no bodies survive restart");
+        }
+        bob_join(&bob,url,admission,bob_pk,bob_sk,bob_sub,bob_challenge,
+            alice_pk,&have_alice_pk);
+        CHECK(collab_self_id()==1,"still member 1");
+        {
+            int tries, back=0;
+            for (tries=0;tries<50 && !back;tries++) {
+                if (collab_member_count()==2) back=1;
+                else CHECK(collab_poll(2000)>=0,"post-restart poll");
+            }
+            CHECK(back,"roster restored after restart");
+        }
+        CHECK(collab_eval_send(0,"$: note(64).s('sine')",err,sizeof(err)),
+            err);
+        {
+            int tries;
+            uint64_t b3=collab_last_eval_seq();
+            for (tries=0;tries<50 &&
+                    collab_last_eval_seq()==b3;tries++)
+                CHECK(collab_poll(2000)>=0,"fresh room eval poll");
+            CHECK(collab_last_eval_seq()!=b3,"fresh room eval applied");
+        }
+        msg=RAW_EXPECT(&bob,"eval",10000);
+        cJSON_Delete(msg);
     }
     /* Owner invites via the public API (§14.2): link material is
        shape-checked, the owner self-verifies, and Bob (preshared, no

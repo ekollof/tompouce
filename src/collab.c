@@ -1319,12 +1319,33 @@ static int collab_have_opk=0;
 static uint8_t collab_pinned_opk[CCR_PK_BYTES];
 static int collab_pin_strength=0;
 /* Pending invite auth (M3): set by collab_join_invite, consumed by the
-   auth step. mode 0 = preshared bootstrap (owner:true or proof). */
+   auth step. mode 0 = preshared bootstrap (owner:true or proof),
+   mode 1 = invite, mode 2 = resume token. */
 static int collab_join_mode=0;
 static uint8_t collab_invite_ipk[CCR_PK_BYTES];
 static uint8_t collab_invite_msk[CCR_SK_BYTES];
 static uint8_t collab_invite_buf[16];
 static int collab_have_invite=0;
+/* Last joined session (§10.4): survives transport drops so a fresh
+   handshake can resume instead of re-admitting. Written on join success
+   (and refreshed on every auth_ok token rotation); cleared only by
+   explicit leave. Nothing here is secret except the room key and invite
+   secret, which already live in memory while joined. */
+static struct {
+    int valid;
+    char url[256];
+    char room_id[CCR_ROOM_ID_LEN+1];
+    uint8_t room_key[CCR_KEY_BYTES];
+    int as_owner;
+    int via_invite;
+    uint8_t invite_id[16];
+    uint8_t isk[CCR_SK_BYTES];
+    uint8_t resume[32];
+    int have_resume;
+} collab_last;
+static void collab_last_clear(void) {
+    sodium_memzero(&collab_last,sizeof(collab_last));
+}
 static char collab_roomid[CCR_ROOM_ID_LEN+1];
 static int collab_joined_flag=0;
 static int collab_synced_flag=0;
@@ -1350,7 +1371,6 @@ static double collab_epoch_c=0.0;
 static double collab_join_wall=0.0;
 static double collab_room_cps=0.5;
 static void collab_session_reset(void) {
-    int i;
     sodium_memzero(collab_self_sk,sizeof(collab_self_sk));
     sodium_memzero(collab_roomkey,sizeof(collab_roomkey));
     sodium_memzero(collab_sub_frame,sizeof(collab_sub_frame));
@@ -1374,7 +1394,6 @@ static void collab_session_reset(void) {
     collab_locked_flag=0;
     collab_quantum_num=0;
     collab_quantum_den=1;
-    collab_last_eval_applied=0;
     collab_join_mode=0;
     collab_have_invite=0;
     sodium_memzero(collab_invite_msk,sizeof(collab_invite_msk));
@@ -1383,10 +1402,11 @@ static void collab_session_reset(void) {
     collab_epoch_c=0.0;
     collab_join_wall=0.0;
     collab_room_cps=0.5;
-    for (i=0;i<CP_SLOTS_MAX;i++) {
-        collab_author_seq[i]=0;
-        collab_last_seen[i].seen=0;
-    }
+    /* NOTE: per-slot author seqs, high-water marks and last applied eval
+       survive here on purpose: they belong to an ongoing membership and
+       must span transport drops (§10.4). join_inner clears them when the
+       room actually changes (or after an explicit leave cleared the
+       snapshot). */
 }
 /* --- owner keys (section 14.1) --- */
 static void collab_fail(char *err, size_t errlen, const char *what);
@@ -1843,9 +1863,17 @@ static cJSON *collab_expect(const char *want, int timeout_ms, char *err,
             const cJSON *type=cJSON_GetObjectItemCaseSensitive(obj,"t");
             int is_want=cJSON_IsString(type) && type->valuestring &&
                 !strcmp(type->valuestring,want);
+            int rc;
             if (is_want) return obj;
-            collab_handle_text(obj);
+            /* Fatal frames (kick, ban, auth failure) kill the session:
+               abort the wait instead of idling to the deadline. */
+            rc=collab_handle_text(obj);
             cJSON_Delete(obj);
+            if (rc<0) {
+                collab_disconnect();
+                collab_fail(err,errlen,"collab: session failed");
+                return NULL;
+            }
         }
     }
     collab_fail(err,errlen,"collab: disconnected while waiting");
@@ -2376,6 +2404,33 @@ static int collab_auth(const char *room_id, int as_owner, char *err,
             cJSON_Delete(auth);
             return 0;
         }
+    } else if (collab_join_mode==2) {
+        /* Resume (§10.4): re-present the single-use token from auth_ok
+           instead of re-proving admission. The director rotates it on
+           every success; a dead token falls back to full admission. */
+        char *resume_b64=NULL;
+        if (!collab_have_resume) {
+            collab_fail(err,errlen,"collab: no resume token");
+            sodium_memzero(sig,sizeof(sig));
+            sodium_memzero(mac,sizeof(mac));
+            free(pk_b64);
+            free(sig_b64);
+            cJSON_Delete(auth);
+            return 0;
+        }
+        resume_b64=collab_b64enc(collab_resume,sizeof(collab_resume));
+        sodium_memzero(sig,sizeof(sig));
+        sodium_memzero(mac,sizeof(mac));
+        free(pk_b64);
+        free(sig_b64);
+        if (!resume_b64) {
+            cJSON_Delete(auth);
+            collab_fail(err,errlen,"collab: out of memory");
+            return 0;
+        }
+        cJSON_AddStringToObject(auth,"resume",resume_b64);
+        free(resume_b64);
+        free(proof_b64);
     } else {
         proof_b64=collab_b64enc(mac,sizeof(mac));
         sodium_memzero(sig,sizeof(sig));
@@ -2407,6 +2462,14 @@ static int collab_auth(const char *room_id, int as_owner, char *err,
                 sizeof(collab_resume),&outlen) &&
             outlen==sizeof(collab_resume)) {
             collab_have_resume=1;
+            /* The token rotates on every success: keep the snapshot
+               usable for the next drop. */
+            if (collab_last.valid &&
+                !strcmp(collab_last.room_id,room_id)) {
+                memcpy(collab_last.resume,collab_resume,
+                    sizeof(collab_last.resume));
+                collab_last.have_resume=1;
+            }
         }
     }
     cJSON_Delete(reply);
@@ -2437,7 +2500,8 @@ static char *collab_sealed_profile(void) {
 }
 static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
     int as_owner, int use_invite, const uint8_t *invite_id,
-    const uint8_t *isk, const uint8_t *pinned_opk, char *err, size_t errlen) {
+    const uint8_t *isk, const uint8_t *pinned_opk, int use_resume,
+    const uint8_t *resume_token, char *err, size_t errlen) {
     uint8_t master[CCR_SEED_BYTES];
     uint8_t pk[CCR_PK_BYTES], sk[CCR_SK_BYTES];
     cJSON *join=NULL, *joined=NULL;
@@ -2457,9 +2521,37 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         collab_fail(err,errlen,"collab: bad room id");
         return 0;
     }
-    collab_session_reset();
-    collab_room_reset();
-    collab_join_mode=use_invite?1:0;
+    /* Same-room rejoin (resume without leave): the per-slot author
+       counters and high-water marks belong to an ongoing membership, so
+       a fresh eval must not look like a replayed duplicate. A different
+       room (or a join after explicit leave, which clears the snapshot)
+       starts clean. The counters live outside session_reset so a bare
+       transport drop does not wipe them before the rejoin. */
+    {
+        int same_room=collab_last.valid && collab_last.room_id[0] &&
+            !strcmp(collab_last.room_id,room_id);
+        int i;
+        collab_session_reset();
+        collab_room_reset();
+        if (!same_room) {
+            for (i=0;i<CP_SLOTS_MAX;i++) {
+                collab_author_seq[i]=0;
+                collab_last_seen[i].author=0;
+                collab_last_seen[i].seq=0;
+                collab_last_seen[i].seen=0;
+            }
+            collab_last_eval_applied=0;
+        }
+    }
+    collab_join_mode=use_resume?2:(use_invite?1:0);
+    if (use_resume) {
+        if (!resume_token) {
+            collab_fail(err,errlen,"collab: resume token required");
+            return 0;
+        }
+        memcpy(collab_resume,resume_token,sizeof(collab_resume));
+        collab_have_resume=1;
+    }
     if (use_invite) {
         if (!invite_id || !isk) {
             collab_fail(err,errlen,"collab: invite required");
@@ -2766,12 +2858,39 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
             }
         }
     }
+    /* Joined and replayed: remember the session so a transport drop can
+       resume it (§10.4). Cleared only by explicit leave. */
+    collab_last.valid=1;
+    snprintf(collab_last.url,sizeof(collab_last.url),"%s",collab_url);
+    snprintf(collab_last.room_id,sizeof(collab_last.room_id),"%s",room_id);
+    memcpy(collab_last.room_key,room_key,CCR_KEY_BYTES);
+    /* A resume re-admits the original membership: keep its admission
+       material, only the token rotates. */
+    if (!use_resume) {
+        collab_last.as_owner=as_owner;
+        collab_last.via_invite=use_invite?1:0;
+        if (use_invite && invite_id && isk) {
+            memcpy(collab_last.invite_id,invite_id,CCR_INVITE_ID_BYTES);
+            memcpy(collab_last.isk,isk,CCR_SK_BYTES);
+        } else {
+            sodium_memzero(collab_last.invite_id,
+                sizeof(collab_last.invite_id));
+            sodium_memzero(collab_last.isk,sizeof(collab_last.isk));
+        }
+    }
+    if (collab_have_resume) {
+        memcpy(collab_last.resume,collab_resume,sizeof(collab_last.resume));
+        collab_last.have_resume=1;
+    } else {
+        collab_last.have_resume=0;
+        sodium_memzero(collab_last.resume,sizeof(collab_last.resume));
+    }
     return 1;
 }
 int collab_join_room(const char *room_id, const uint8_t room_key[32],
     int as_owner, char *err, size_t errlen) {
-    return collab_join_inner(room_id,room_key,as_owner,0,NULL,NULL,NULL,
-        err,errlen);
+    return collab_join_inner(room_id,room_key,as_owner,0,NULL,NULL,NULL,0,
+        NULL,err,errlen);
 }
 int collab_join_invite(const char *room_id, const uint8_t room_key[32],
     const char *invite_id, const uint8_t isk[32],
@@ -2787,8 +2906,76 @@ int collab_join_invite(const char *room_id, const uint8_t room_key[32],
         collab_fail(err,errlen,"collab: bad invite id");
         return 0;
     }
-    return collab_join_inner(room_id,room_key,0,1,decoded,isk,pinned_opk,
-        err,errlen);
+    return collab_join_inner(room_id,room_key,0,1,decoded,isk,pinned_opk,0,
+        NULL,err,errlen);
+}
+/* Reconnect after a transport drop (§10.4): resume the remembered session
+   with the rotated token, falling back to the original admission when the
+   token is dead (expired, consumed, or the director restarted). Replays
+   and the last-eval compare run through the normal join path, so missed
+   evals apply exactly like a late join. */
+int collab_reconnect(char *err, size_t errlen) {
+    char url[256];
+    char room_id[CCR_ROOM_ID_LEN+1];
+    uint8_t room_key[CCR_KEY_BYTES];
+    uint8_t resume[32];
+    uint8_t invite_id[16], isk[CCR_SK_BYTES];
+    int as_owner, via_invite, have_resume;
+    CollabConfig cfg;
+    if (!collab_last.valid) {
+        collab_fail(err,errlen,"collab: no session to resume (join first)");
+        return 0;
+    }
+    snprintf(url,sizeof(url),"%s",collab_last.url);
+    snprintf(room_id,sizeof(room_id),"%s",collab_last.room_id);
+    memcpy(room_key,collab_last.room_key,sizeof(room_key));
+    as_owner=collab_last.as_owner;
+    via_invite=collab_last.via_invite;
+    have_resume=collab_last.have_resume;
+    memcpy(resume,collab_last.resume,sizeof(resume));
+    memcpy(invite_id,collab_last.invite_id,sizeof(invite_id));
+    memcpy(isk,collab_last.isk,sizeof(isk));
+    if (!url[0] || !ccr_room_ok(room_id)) {
+        collab_fail(err,errlen,"collab: no session to resume (join first)");
+        goto fail;
+    }
+    memset(&cfg,0,sizeof(cfg));
+    snprintf(cfg.url,sizeof(cfg.url),"%s",url);
+    if (!collab_connect(&cfg,err,errlen)) goto fail;
+    if (have_resume && collab_join_inner(room_id,room_key,0,0,NULL,NULL,
+            NULL,1,resume,err,errlen)) {
+        sodium_memzero(room_key,sizeof(room_key));
+        sodium_memzero(resume,sizeof(resume));
+        sodium_memzero(isk,sizeof(isk));
+        return 1;
+    }
+    /* Resume failed (or no token): re-handshake, then re-admit the
+       original way. Admission material may be spent (single-use invite),
+       which surfaces here as the director's refusal. */
+    if (have_resume)
+        log_console("Jam: resume refused, re-admitting");
+    if (!collab_connect(&cfg,err,errlen)) goto fail;
+    if (via_invite) {
+        int ok=collab_join_inner(room_id,room_key,0,1,invite_id,isk,NULL,
+            0,NULL,err,errlen);
+        sodium_memzero(room_key,sizeof(room_key));
+        sodium_memzero(resume,sizeof(resume));
+        sodium_memzero(isk,sizeof(isk));
+        return ok;
+    }
+    {
+        int ok=collab_join_inner(room_id,room_key,as_owner,0,NULL,NULL,
+            NULL,0,NULL,err,errlen);
+        sodium_memzero(room_key,sizeof(room_key));
+        sodium_memzero(resume,sizeof(resume));
+        sodium_memzero(isk,sizeof(isk));
+        return ok;
+    }
+fail:
+    sodium_memzero(room_key,sizeof(room_key));
+    sodium_memzero(resume,sizeof(resume));
+    sodium_memzero(isk,sizeof(isk));
+    return 0;
 }
 int collab_eval_send(int slot, const char *body, char *err, size_t errlen) {
     char *json=NULL;
@@ -3277,6 +3464,9 @@ int collab_leave_room(void) {
             cJSON_Delete(msg);
         }
     }
+    /* Explicit leave drops the member record server-side, so there is
+       nothing to resume. */
+    collab_last_clear();
     collab_disconnect();
     return 1;
 }

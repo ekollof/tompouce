@@ -1282,7 +1282,21 @@ green, docs updated. Milestones map to brief §19 phases.
       (lock, quantum, mute, shares). Flow covers the rule matrix, share
       write/apply/hear, unshare refusal, mute silence + unmute, lock and
       quantum echo, slot delete.
-- [ ] Opaque store + `--state-dir`, resume tokens, reconnect diffs (§10.4),
+- [x] Resume tokens + reconnect (§10.4): the rotated token from every
+      `auth_ok` is remembered per session (cleared only by explicit
+      leave); `collab_reconnect()` re-handshakes and re-auths with it,
+      replays and re-syncs through the normal join path, and falls back
+      to the original admission (owner proof or saved invite) when the
+      token is dead. Per-slot author seqs and high-water marks survive
+      same-room rejoins so post-resume evals are not mistaken for
+      duplicates; they reset on room change or leave. Fatal protocol
+      frames now abort the join-wait instead of idling to the deadline.
+      `/collab reconnect` in the TUI. Loopback covers drop/resume/sync,
+      token rotation and single-use; flow covers public-API resume
+      (same member, state preserved) and restart fallback (room
+      recreated, empty state, both peers rejoin).
+- [ ] Opaque store + `--state-dir` (director persistence across restarts),
+      reconnect diffs (`kind=4`, needs client typing sync first),
       rate limits and size caps.
 - [ ] Director native TLS + client certificate verification; plaintext refused
       off loopback. Link joins (`:join`, `--join` + consent prompt; the

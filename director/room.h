@@ -75,6 +75,11 @@ typedef struct {
     char *name_enc;
     uint32_t owner;
     int muted;
+    /* Per-slot write ACL (§13.5, §7): member ids shared into this slot.
+       The slot owner and the room owner always write; slot 0 is shared
+       with every editor. Empty by default except creator on create. */
+    uint32_t acl[16];
+    unsigned acl_n;
     /* Latest eval record for late joiners (sealed body, verbatim). */
     char *last_enc;
     uint64_t last_seq;

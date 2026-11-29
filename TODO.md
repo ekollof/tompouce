@@ -1228,7 +1228,7 @@ green, docs updated. Milestones map to brief §19 phases.
       profile_update verify roundtrip). Typing convergence waits on the
       shared document (M-later); `test-security` targets pass.
 
-### M3 — Rooms and identity (doing: invites + cert verification done, store/resume/TLS next)
+### M3 — Rooms and identity (doing: director ACLs done, client re-check + slot moderation UI next)
 
 - [x] Owner key storage (`rooms/<room>.json`, 0600, load-or-create) and
       per-room member keys (M0/M1).
@@ -1260,9 +1260,16 @@ green, docs updated. Milestones map to brief §19 phases.
       listener bans) and flow (create shape, self/TOFU verify, rejoin via
       invite with pinned `opk`, ghost eval drop) tests.
 - [ ] Master seed, `POST /v1/rooms`, key epochs in headers.
-- [ ] Roles/ACLs from certificates beyond the listener write ban;
-      per-slot write ACLs from certificates; slot moderation UI
-      (`slot create/mute`, `room_update` lock/quantum).
+- [x] Roles/ACLs on the director (§13.5): owner-or-editor `slot_create`
+      (listeners refused), `owner?` (room-owner-only assignment) and
+      `acl?` (`{write:[ids]}`, ≤16) on create/update, `acl` echoed in
+      `slot_created`/`slot_updated`/`joined`, unified writable rule on
+      `eval_req`/binary/slider (`owner > slot 0/editor > owner > share`,
+      listeners never write), `locked` join gate (owner bypass, `locked`
+      error code), `you.role` reports the certificate role. Loopback
+      covers share/assign/moderate-refusal/listener-denial/lock.
+- [ ] Client ACL re-check on receipt against the announced ACL, plus
+      slot moderation UI (`slot create/mute`, `room_update` lock/quantum).
 - [ ] Opaque store + `--state-dir`, resume tokens, reconnect diffs (§10.4),
       rate limits and size caps.
 - [ ] Director native TLS + client certificate verification; plaintext refused

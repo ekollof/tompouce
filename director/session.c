@@ -690,6 +690,11 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
 /* --- join --- */
 static void add_member_cert(cJSON *entry, const DirectorMember *m);
 static const char *member_role_name(const DirectorMember *m);
+static int slot_writable(const DirectorRoom *room, const DirectorMember *m,
+    unsigned slot);
+static int slot_may_edit(DirectorSession *s, unsigned slot);
+static int parse_write_acl(const cJSON *acl, uint32_t *out, unsigned *n);
+static void emit_write_acl(cJSON *obj, const uint32_t *acl, unsigned n);
 static void send_member_event(DirectorRoom *room, const char *type,
     DirectorMember *member, DirectorSession *except) {
     cJSON *obj, *entry;
@@ -794,6 +799,13 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
         return;
     }
     room=s->room;
+    /* A locked room admits no new joins except the owner's (§7). */
+    if (room->locked && !s->member->is_owner &&
+        (!room->has_opk ||
+            sodium_memcmp(s->member->pk,room->opk,sizeof(room->opk))!=0)) {
+        send_error(s,CP_E_LOCKED,"room is locked",msg->has_id,msg->id);
+        return;
+    }
     if (cp_get_string(obj,"profile",&profile,DIRECTOR_PROFILE_MAX) &&
         profile) {
         size_t n=strlen(profile);
@@ -826,8 +838,7 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
     }
     cJSON_AddItemToObject(out,"room",robj);
     cJSON_AddNumberToObject(you,"member",(double)s->member->id);
-    cJSON_AddStringToObject(you,"role",
-        s->member->is_owner?"owner":"editor");
+    cJSON_AddStringToObject(you,"role",member_role_name(s->member));
     cJSON_AddNumberToObject(you,"color_idx",
         (double)(s->member->id%8));
     cJSON_AddItemToObject(out,"you",you);
@@ -858,6 +869,7 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
             cJSON_AddStringToObject(entry,"slot_name",slot->name_enc);
         cJSON_AddNumberToObject(entry,"owner",(double)slot->owner);
         cJSON_AddBoolToObject(entry,"muted",slot->muted);
+        emit_write_acl(entry,slot->acl,slot->acl_n);
         if (slot->has_last) {
             cJSON *last=cJSON_CreateObject();
             if (last) {
@@ -1064,6 +1076,16 @@ static void handle_eval_req(DirectorSession *s, const CpMsg *msg) {
     if (s->member->is_listener) {
         send_error(s,CP_E_PERM,"listeners cannot eval",msg->has_id,msg->id);
         return;
+    }
+    {
+        /* Per-slot write ACLs (§13.5): own slots, slot 0, and shared
+           slots. A first eval on an unused slot claims it, as before. */
+        DirectorSlot *state=&s->room->slots[slot];
+        if (state->used && !slot_writable(s->room,s->member,slot)) {
+            send_error(s,CP_E_PERM,"slot owner or room owner",msg->has_id,
+                msg->id);
+            return;
+        }
     }
     if (!cp_get_string(obj,"enc",&enc,CP_COMPOSITE_MAX) || !enc) {
         send_error(s,CP_E_SCHEMA,"enc required",msg->has_id,msg->id);
@@ -1293,6 +1315,21 @@ static void handle_sealed_relay(DirectorSession *s, const CpMsg *msg,
         send_error(s,CP_E_SCHEMA,"slot 0-15 required",msg->has_id,msg->id);
         return;
     }
+    /* Listeners hear and see only (§13.5); sliders target slots, so the
+       same write rule applies as for evals and binary frames. */
+    if (s->member->is_listener) {
+        send_error(s,CP_E_PERM,"listeners cannot write",msg->has_id,
+            msg->id);
+        return;
+    }
+    if (!strcmp(type,"slider")) {
+        DirectorSlot *state=&s->room->slots[slot];
+        if (state->used && !slot_writable(s->room,s->member,slot)) {
+            send_error(s,CP_E_PERM,"slot owner or room owner",msg->has_id,
+                msg->id);
+            return;
+        }
+    }
     if (!cp_get_string(obj,"enc",&enc,CP_BIN_PAYLOAD_MAX) || !enc) {
         send_error(s,CP_E_SCHEMA,"enc required",msg->has_id,msg->id);
         return;
@@ -1311,16 +1348,107 @@ static void handle_sealed_relay(DirectorSession *s, const CpMsg *msg,
     free(text);
 }
 /* --- slot ops --- */
+/* Write permission (§13.5): the room owner writes everywhere; listeners
+   never write; slot 0 is shared with every editor; other slots need
+   ownership or a share entry. Callers validate slot < 16 first. */
+static int slot_writable(const DirectorRoom *room, const DirectorMember *m,
+    unsigned slot) {
+    const DirectorSlot *state=&room->slots[slot];
+    unsigned i;
+    if (m->is_owner) return 1;
+    if (m->is_listener) return 0;
+    if (slot==0) return 1;
+    if (state->used && state->owner==m->id) return 1;
+    for (i=0;i<state->acl_n;i++)
+        if (state->acl[i]==m->id) return 1;
+    return 0;
+}
+/* Parses acl:{write:[member ids]} (≤16 numeric ids). Unknown members are
+   kept; anything else is a schema error. */
+static int parse_write_acl(const cJSON *acl, uint32_t *out, unsigned *n) {
+    const cJSON *write, *entry=NULL;
+    unsigned count=0;
+    if (!cJSON_IsObject(acl)) return 0;
+    write=cJSON_GetObjectItemCaseSensitive(acl,"write");
+    if (!cJSON_IsArray(write)) return 0;
+    cJSON_ArrayForEach(entry,write) {
+        double v;
+        if (!cJSON_IsNumber(entry)) return 0;
+        v=entry->valuedouble;
+        if (!(v>=1) || v>4294967295.0 || v!=(double)(uint64_t)v) return 0;
+        if (count>=16) return 0;
+        out[count++]=(uint32_t)v;
+    }
+    *n=count;
+    return 1;
+}
+/* Emits acl:{"write":[...]} into obj. */
+static void emit_write_acl(cJSON *obj, const uint32_t *acl, unsigned n) {
+    cJSON *wrap=cJSON_CreateObject(), *list=cJSON_CreateArray();
+    unsigned i;
+    if (!wrap || !list) {
+        cJSON_Delete(wrap);
+        cJSON_Delete(list);
+        return;
+    }
+    for (i=0;i<n;i++)
+        cJSON_AddItemToArray(list,cJSON_CreateNumber((double)acl[i]));
+    cJSON_AddItemToObject(wrap,"write",list);
+    cJSON_AddItemToObject(obj,"acl",wrap);
+}
 static void handle_slot_create(DirectorSession *s, const CpMsg *msg) {
     const void *obj=msg->owned;
     const char *name=NULL;
     unsigned slot=0;
     DirectorSlot *state;
+    uint32_t owner_id=0, acl[16];
+    unsigned acl_n=0;
+    int have_owner=0, have_acl=0;
     if (!check_slot(obj,&slot)) {
         send_error(s,CP_E_SCHEMA,"slot 0-15 required",msg->has_id,msg->id);
         return;
     }
+    /* Roles (§13.5): listeners hear and see only. */
+    if (s->member->is_listener) {
+        send_error(s,CP_E_PERM,"listeners cannot create slots",msg->has_id,
+            msg->id);
+        return;
+    }
+    {
+        const cJSON *owner_item=cJSON_GetObjectItemCaseSensitive(
+            (const cJSON *)obj,"owner");
+        const cJSON *acl_item=cJSON_GetObjectItemCaseSensitive(
+            (const cJSON *)obj,"acl");
+        if (owner_item) {
+            /* Assigning a slot to someone else is owner-only; anyone may
+               claim an unused slot for themselves (owner defaults to self). */
+            if (!cp_get_u32(obj,"owner",&owner_id) || owner_id==0 ||
+                !director_member_by_id(s->room,owner_id)) {
+                send_error(s,CP_E_NOT_FOUND,"no such member",msg->has_id,
+                    msg->id);
+                return;
+            }
+            if (owner_id!=s->member->id && !s->member->is_owner) {
+                send_error(s,CP_E_PERM,"only the room owner assigns slots",
+                    msg->has_id,msg->id);
+                return;
+            }
+            have_owner=1;
+        }
+        if (acl_item) {
+            if (!parse_write_acl(acl_item,acl,&acl_n)) {
+                send_error(s,CP_E_SCHEMA,"bad acl",msg->has_id,msg->id);
+                return;
+            }
+            have_acl=1;
+        }
+    }
     state=&s->room->slots[slot];
+    if (state->used && !slot_may_edit(s,slot)) {
+        send_error(s,CP_E_PERM,"slot owner or room owner",msg->has_id,
+            msg->id);
+        return;
+    }
     if (cp_get_string(obj,"slot_name",&name,1024) && name) {
         size_t n=strlen(name);
         char *copy=malloc(n+1);
@@ -1330,8 +1458,26 @@ static void handle_slot_create(DirectorSession *s, const CpMsg *msg) {
             state->name_enc=copy;
         }
     }
-    if (!state->used) state->owner=s->member->id;
-    state->used=1;
+    {
+        int is_new=!state->used;
+        if (is_new) {
+            state->owner=have_owner?owner_id:s->member->id;
+            state->used=1;
+        } else if (have_owner) {
+            state->owner=owner_id;
+        }
+        if (have_acl) {
+            /* Pre-checks above already gate this: a fresh slot takes its
+               initial list from the (editor-or-owner) creator, and an
+               existing slot needs slot_may_edit. */
+            memcpy(state->acl,acl,acl_n*sizeof(acl[0]));
+            state->acl_n=acl_n;
+        } else if (is_new) {
+            /* Default share: the owner alone, as in §7.5. */
+            state->acl[0]=state->owner;
+            state->acl_n=1;
+        }
+    }
     {
         cJSON *out=cJSON_CreateObject();
         char *text;
@@ -1341,6 +1487,7 @@ static void handle_slot_create(DirectorSession *s, const CpMsg *msg) {
         if (state->name_enc)
             cJSON_AddStringToObject(out,"slot_name",state->name_enc);
         cJSON_AddNumberToObject(out,"owner",(double)state->owner);
+        emit_write_acl(out,state->acl,state->acl_n);
         text=json_print(out);
         if (!text) return;
         director_broadcast_text(s->room,NULL,text,strlen(text));
@@ -1379,6 +1526,20 @@ static void handle_slot_update(DirectorSession *s, const CpMsg *msg) {
         }
     }
     {
+        const cJSON *acl_item=cJSON_GetObjectItemCaseSensitive(
+            (const cJSON *)obj,"acl");
+        if (acl_item) {
+            uint32_t acl[16];
+            unsigned acl_n=0;
+            if (!parse_write_acl(acl_item,acl,&acl_n)) {
+                send_error(s,CP_E_SCHEMA,"bad acl",msg->has_id,msg->id);
+                return;
+            }
+            memcpy(state->acl,acl,acl_n*sizeof(acl[0]));
+            state->acl_n=acl_n;
+        }
+    }
+    {
         const cJSON *muted=cJSON_GetObjectItemCaseSensitive(
             (const cJSON *)obj,"muted");
         if (muted) {
@@ -1399,6 +1560,7 @@ static void handle_slot_update(DirectorSession *s, const CpMsg *msg) {
         if (state->name_enc)
             cJSON_AddStringToObject(out,"slot_name",state->name_enc);
         cJSON_AddBoolToObject(out,"muted",state->muted);
+        emit_write_acl(out,state->acl,state->acl_n);
         text=json_print(out);
         if (!text) return;
         director_broadcast_text(s->room,NULL,text,strlen(text));
@@ -1977,10 +2139,7 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
        signature binds author_pk, so a malicious director cannot forge
        writes and a malicious member cannot forge another member's. */
     {
-        DirectorSlot *state=&s->room->slots[hdr.slot];
-        int writable=!s->member->is_listener && (s->member->is_owner ||
-            hdr.slot==0 ||
-            (state->used && state->owner==s->member->id));
+        int writable=slot_writable(s->room,s->member,hdr.slot);
         if (!writable) {
             send_error(s,CP_E_PERM,"slot owner or room owner",0,0);
             return;

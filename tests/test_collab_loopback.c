@@ -768,6 +768,351 @@ int main(void) {
             CHECK(found,"snapshot relay");
         }
     }
+    /* Per-slot write ACLs (§13.5): editors write own slots, slot 0 and
+       shared slots; slot_create honors owner?/acl?; locked rooms refuse
+       joins except the owner's. Alice (member 1) owns the room and slot
+       1; Bob (member 2) is an editor. */
+    {
+        cJSON *create=cJSON_CreateObject();
+        cJSON_AddStringToObject(create,"t","slot_create");
+        cJSON_AddNumberToObject(create,"slot",2);
+        send_json(bob.handle,create);
+        msg=expect_type(bob.handle,"slot_created");
+        {
+            const cJSON *owner=cJSON_GetObjectItemCaseSensitive(msg,
+                "owner");
+            const cJSON *acl=cJSON_GetObjectItemCaseSensitive(msg,"acl");
+            const cJSON *write=cJSON_IsObject(acl)?
+                cJSON_GetObjectItemCaseSensitive(acl,"write"):NULL;
+            CHECK(cJSON_IsNumber(owner) && owner->valuedouble==2,
+                "creator owns slot");
+            CHECK(cJSON_IsArray(write) && cJSON_GetArraySize(write)==1 &&
+                cJSON_GetArrayItem(write,0)->valuedouble==2,
+                "default acl is owner alone");
+        }
+        cJSON_Delete(msg);
+        msg=expect_type(alice.handle,"slot_created");
+        cJSON_Delete(msg);
+    }
+    {
+        /* Control-path writes were unenforced; an editor eval on a
+           foreign unshared slot is now refused like the binary path. */
+        cJSON *req=cJSON_CreateObject();
+        cJSON_AddStringToObject(req,"t","eval_req");
+        cJSON_AddNumberToObject(req,"slot",1);
+        cJSON_AddStringToObject(req,"enc","e30");
+        send_json(bob.handle,req);
+        expect_error(bob.handle,"perm");
+    }
+    {
+        /* The room owner shares slot 1 with Bob; his eval then lands. */
+        cJSON *update=cJSON_CreateObject(), *share=cJSON_CreateObject(),
+            *list=cJSON_CreateArray(), *got;
+        const cJSON *acl, *write;
+        cJSON_AddStringToObject(update,"t","slot_update");
+        cJSON_AddNumberToObject(update,"slot",1);
+        cJSON_AddItemToArray(list,cJSON_CreateNumber(2));
+        cJSON_AddItemToObject(share,"write",list);
+        cJSON_AddItemToObject(update,"acl",share);
+        send_json(alice.handle,update);
+        got=expect_type(alice.handle,"slot_updated");
+        acl=cJSON_GetObjectItemCaseSensitive(got,"acl");
+        write=cJSON_IsObject(acl)?
+            cJSON_GetObjectItemCaseSensitive(acl,"write"):NULL;
+        CHECK(cJSON_IsArray(write) && cJSON_GetArraySize(write)==1 &&
+            cJSON_GetArrayItem(write,0)->valuedouble==2,"share stored");
+        cJSON_Delete(got);
+        msg=expect_type(bob.handle,"slot_updated");
+        cJSON_Delete(msg);
+        {
+            cJSON *req=cJSON_CreateObject(), *a, *b;
+            cJSON_AddStringToObject(req,"t","eval_req");
+            cJSON_AddNumberToObject(req,"slot",1);
+            cJSON_AddStringToObject(req,"enc","e30");
+            send_json(bob.handle,req);
+            a=expect_type(alice.handle,"eval");
+            b=expect_type(bob.handle,"eval");
+            CHECK(cJSON_GetObjectItemCaseSensitive(a,
+                "slot")->valuedouble==1,"shared slot");
+            CHECK(cJSON_GetObjectItemCaseSensitive(a,
+                "author")->valuedouble==2,"shared author");
+            cJSON_Delete(a);
+            cJSON_Delete(b);
+        }
+        /* Sharing is not ownership: Bob still may not moderate. */
+        update=cJSON_CreateObject();
+        cJSON_AddStringToObject(update,"t","slot_update");
+        cJSON_AddNumberToObject(update,"slot",1);
+        cJSON_AddTrueToObject(update,"muted");
+        send_json(bob.handle,update);
+        expect_error(bob.handle,"perm");
+    }
+    {
+        /* Owner assignment: Alice may give Bob slot 3; Bob may not give
+           Alice (or anyone) a slot. */
+        cJSON *create=cJSON_CreateObject();
+        cJSON_AddStringToObject(create,"t","slot_create");
+        cJSON_AddNumberToObject(create,"slot",3);
+        cJSON_AddNumberToObject(create,"owner",2);
+        send_json(alice.handle,create);
+        msg=expect_type(alice.handle,"slot_created");
+        CHECK(cJSON_GetObjectItemCaseSensitive(msg,
+            "owner")->valuedouble==2,"assigned owner");
+        cJSON_Delete(msg);
+        msg=expect_type(bob.handle,"slot_created");
+        cJSON_Delete(msg);
+        create=cJSON_CreateObject();
+        cJSON_AddStringToObject(create,"t","slot_create");
+        cJSON_AddNumberToObject(create,"slot",5);
+        cJSON_AddNumberToObject(create,"owner",1);
+        send_json(bob.handle,create);
+        expect_error(bob.handle,"perm");
+    }
+    {
+        /* Listener role: redeem a listener invite, then every write path
+           refuses with perm while reads keep working. */
+        TestClient leo;
+        uint8_t isk[64], ipk[32], iid[16], osig[64], icert[90];
+        uint8_t room_bytes[16], msig[64], mad[13+16+16+32];
+        char iid_b32[27], ipk_b64[64], osig_b64[128], msig_b64[128];
+        cJSON *hello, *welcome, *auth, *join;
+        const char *ch;
+        size_t chlen=0, outlen=0;
+        CHECK(crypto_sign_keypair(ipk,isk)==0,"leo invite keypair");
+        randombytes_buf(iid,sizeof(iid));
+        CHECK(cp_b32_decode(TEST_ROOM,room_bytes,sizeof(room_bytes),
+            &outlen) && outlen==sizeof(room_bytes),"leo room b32");
+        memcpy(icert,"tpc-invite-v1",13);
+        memcpy(icert+13,room_bytes,16);
+        memcpy(icert+13+16,iid,16);
+        memcpy(icert+13+16+16,ipk,32);
+        icert[13+16+16+32]=2;
+        icert[13+16+16+32+1]=0;
+        icert[13+16+16+32+2]=0;
+        {
+            uint64_t exp=(uint64_t)time(NULL)+3600u;
+            int k;
+            for (k=0;k<8;k++)
+                icert[13+16+16+32+3+k]=(uint8_t)(exp>>(56-8*k));
+            icert[13+16+16+32+3+8]=0;
+            icert[13+16+16+32+3+8+1]=4;
+        }
+        CHECK(crypto_sign_detached(osig,NULL,icert,sizeof(icert),
+            alice.sk)==0,"leo invite sign");
+        CHECK(cp_b32_encode(iid,sizeof(iid),iid_b32,sizeof(iid_b32))==26,
+            "leo invite b32");
+        b64e(ipk,32,ipk_b64,sizeof(ipk_b64));
+        b64e(osig,64,osig_b64,sizeof(osig_b64));
+        {
+            cJSON *create=cJSON_CreateObject();
+            cJSON_AddStringToObject(create,"t","invite_create");
+            cJSON_AddStringToObject(create,"invite_id",iid_b32);
+            cJSON_AddStringToObject(create,"ipk",ipk_b64);
+            cJSON_AddNumberToObject(create,"role",2);
+            cJSON_AddNumberToObject(create,"epoch",0);
+            cJSON_AddNumberToObject(create,"expires",
+                (double)((uint64_t)time(NULL)+3600u));
+            cJSON_AddNumberToObject(create,"max_uses",4);
+            cJSON_AddStringToObject(create,"osig",osig_b64);
+            send_json(alice.handle,create);
+        }
+        usleep(200000);
+        memset(&leo,0,sizeof(leo));
+        leo.handle=ws_open(url);
+        CHECK(leo.handle!=NULL,"leo connect");
+        crypto_sign_keypair(leo.pk,leo.sk);
+        hello=cJSON_CreateObject();
+        {
+            cJSON *proto=cJSON_CreateArray(), *caps=cJSON_CreateArray();
+            cJSON_AddStringToObject(hello,"t","hello");
+            cJSON_AddItemToArray(proto,cJSON_CreateNumber(1));
+            cJSON_AddItemToObject(hello,"proto",proto);
+            cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
+            cJSON_AddItemToObject(hello,"caps",caps);
+            send_json(leo.handle,hello);
+        }
+        welcome=expect_type(leo.handle,"welcome");
+        ch=require_string(welcome,"challenge");
+        CHECK(cp_b64_decode(ch,challenge,sizeof(challenge),&chlen) &&
+            chlen==32,"leo challenge");
+        cJSON_Delete(welcome);
+        {
+            uint8_t m[18+32+26+32];
+            cJSON *invite;
+            memcpy(m,"tompouce-collab-v1",18);
+            memcpy(m+18,challenge,32);
+            memcpy(m+18+32,TEST_ROOM,26);
+            memcpy(m+18+32+26,leo.pk,32);
+            CHECK(crypto_sign_detached(sig,NULL,m,sizeof(m),
+                leo.sk)==0,"leo sign");
+            memcpy(mad,"tpc-member-v1",13);
+            memcpy(mad+13,room_bytes,16);
+            memcpy(mad+13+16,iid,16);
+            memcpy(mad+13+16+16,leo.pk,32);
+            CHECK(crypto_sign_detached(msig,NULL,mad,sizeof(mad),
+                isk)==0,"leo msig");
+            b64e(leo.pk,32,pk_b64,sizeof(pk_b64));
+            b64e(sig,64,sig_b64,sizeof(sig_b64));
+            b64e(msig,64,msig_b64,sizeof(msig_b64));
+            auth=cJSON_CreateObject();
+            cJSON_AddStringToObject(auth,"t","auth");
+            cJSON_AddStringToObject(auth,"room",TEST_ROOM);
+            cJSON_AddStringToObject(auth,"pk",pk_b64);
+            cJSON_AddStringToObject(auth,"sig",sig_b64);
+            invite=cJSON_CreateObject();
+            cJSON_AddStringToObject(invite,"id",iid_b32);
+            cJSON_AddStringToObject(invite,"ipk",ipk_b64);
+            cJSON_AddStringToObject(invite,"msig",msig_b64);
+            cJSON_AddItemToObject(auth,"invite",invite);
+            send_json(leo.handle,auth);
+        }
+        msg=expect_type(leo.handle,"auth_ok");
+        cJSON_Delete(msg);
+        join=cJSON_CreateObject();
+        cJSON_AddStringToObject(join,"t","join");
+        cJSON_AddStringToObject(join,"room",TEST_ROOM);
+        send_json(leo.handle,join);
+        msg=expect_type(leo.handle,"joined");
+        {
+            const cJSON *you=cJSON_GetObjectItemCaseSensitive(msg,"you");
+            const cJSON *role=cJSON_IsObject(you)?
+                cJSON_GetObjectItemCaseSensitive(you,"role"):NULL;
+            CHECK(cJSON_IsString(role) && !strcmp(role->valuestring,
+                "listener"),"leo is listener");
+        }
+        cJSON_Delete(msg);
+        msg=expect_type(leo.handle,"synced");
+        cJSON_Delete(msg);
+        {
+            cJSON *create=cJSON_CreateObject();
+            cJSON_AddStringToObject(create,"t","slot_create");
+            cJSON_AddNumberToObject(create,"slot",6);
+            send_json(leo.handle,create);
+            expect_error(leo.handle,"perm");
+        }
+        {
+            cJSON *req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","eval_req");
+            cJSON_AddNumberToObject(req,"slot",0);
+            cJSON_AddStringToObject(req,"enc","e30");
+            send_json(leo.handle,req);
+            expect_error(leo.handle,"perm");
+        }
+        {
+            uint8_t ct[4]={'l','i','s','n'};
+            send_signed_frame(leo.handle,leo.pk,leo.sk,1,0,9,31,0,ct,
+                sizeof(ct));
+            expect_error(leo.handle,"perm");
+        }
+        {
+            cJSON *slider=cJSON_CreateObject();
+            cJSON_AddStringToObject(slider,"t","slider");
+            cJSON_AddNumberToObject(slider,"slot",0);
+            cJSON_AddStringToObject(slider,"enc","e30");
+            send_json(leo.handle,slider);
+            expect_error(leo.handle,"perm");
+        }
+        {
+            cJSON *leave=cJSON_CreateObject();
+            cJSON_AddStringToObject(leave,"t","leave");
+            send_json(leo.handle,leave);
+        }
+        client_close(&leo);
+    }
+    {
+        /* Locked rooms refuse joins except the owner's (§7). Gus proves
+           admission but is turned away until Alice unlocks. */
+        TestClient gus;
+        uint8_t gproof[32], gmac[32+26+32];
+        cJSON *hello, *welcome, *auth, *join;
+        const char *ch;
+        size_t chlen=0;
+        cJSON *lock=cJSON_CreateObject();
+        cJSON_AddStringToObject(lock,"t","room_update");
+        cJSON_AddTrueToObject(lock,"locked");
+        send_json(alice.handle,lock);
+        msg=expect_type(alice.handle,"room_updated");
+        CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(
+            cJSON_GetObjectItemCaseSensitive(msg,"room"),
+            "locked")),"locked on");
+        cJSON_Delete(msg);
+        msg=expect_type(bob.handle,"room_updated");
+        cJSON_Delete(msg);
+        memset(&gus,0,sizeof(gus));
+        gus.handle=ws_open(url);
+        CHECK(gus.handle!=NULL,"gus connect");
+        crypto_sign_keypair(gus.pk,gus.sk);
+        hello=cJSON_CreateObject();
+        {
+            cJSON *proto=cJSON_CreateArray(), *caps=cJSON_CreateArray();
+            cJSON_AddStringToObject(hello,"t","hello");
+            cJSON_AddItemToArray(proto,cJSON_CreateNumber(1));
+            cJSON_AddItemToObject(hello,"proto",proto);
+            cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
+            cJSON_AddItemToObject(hello,"caps",caps);
+            send_json(gus.handle,hello);
+        }
+        welcome=expect_type(gus.handle,"welcome");
+        ch=require_string(welcome,"challenge");
+        CHECK(cp_b64_decode(ch,challenge,sizeof(challenge),&chlen) &&
+            chlen==32,"gus challenge");
+        cJSON_Delete(welcome);
+        {
+            uint8_t m[18+32+26+32];
+            memcpy(m,"tompouce-collab-v1",18);
+            memcpy(m+18,challenge,32);
+            memcpy(m+18+32,TEST_ROOM,26);
+            memcpy(m+18+32+26,gus.pk,32);
+            CHECK(crypto_sign_detached(sig,NULL,m,sizeof(m),
+                gus.sk)==0,"gus sign");
+            memcpy(gmac,challenge,32);
+            memcpy(gmac+32,TEST_ROOM,26);
+            memcpy(gmac+32+26,gus.pk,32);
+            CHECK(crypto_generichash(gproof,sizeof(gproof),gmac,sizeof(gmac),
+                admission_key,sizeof(admission_key))==0,"gus proof");
+            b64e(gus.pk,32,pk_b64,sizeof(pk_b64));
+            b64e(sig,64,sig_b64,sizeof(sig_b64));
+            b64e(gproof,32,proof_b64,sizeof(proof_b64));
+            auth=cJSON_CreateObject();
+            cJSON_AddStringToObject(auth,"t","auth");
+            cJSON_AddStringToObject(auth,"room",TEST_ROOM);
+            cJSON_AddStringToObject(auth,"pk",pk_b64);
+            cJSON_AddStringToObject(auth,"sig",sig_b64);
+            cJSON_AddStringToObject(auth,"proof",proof_b64);
+            send_json(gus.handle,auth);
+        }
+        msg=expect_type(gus.handle,"auth_ok");
+        cJSON_Delete(msg);
+        join=cJSON_CreateObject();
+        cJSON_AddStringToObject(join,"t","join");
+        cJSON_AddStringToObject(join,"room",TEST_ROOM);
+        send_json(gus.handle,join);
+        expect_error(gus.handle,"locked");
+        {
+            cJSON *unlock=cJSON_CreateObject();
+            cJSON_AddStringToObject(unlock,"t","room_update");
+            cJSON_AddFalseToObject(unlock,"locked");
+            send_json(alice.handle,unlock);
+            msg=expect_type(alice.handle,"room_updated");
+            cJSON_Delete(msg);
+            msg=expect_type(bob.handle,"room_updated");
+            cJSON_Delete(msg);
+        }
+        join=cJSON_CreateObject();
+        cJSON_AddStringToObject(join,"t","join");
+        cJSON_AddStringToObject(join,"room",TEST_ROOM);
+        send_json(gus.handle,join);
+        msg=expect_type(gus.handle,"joined");
+        cJSON_Delete(msg);
+        msg=expect_type(gus.handle,"synced");
+        cJSON_Delete(msg);
+        {
+            cJSON *leave=cJSON_CreateObject();
+            cJSON_AddStringToObject(leave,"t","leave");
+            send_json(gus.handle,leave);
+        }
+        client_close(&gus);
+    }
     /* Ping round trip. */
     {
         cJSON *ping=cJSON_CreateObject(), *pong;
@@ -969,7 +1314,7 @@ int main(void) {
         uint8_t room_bytes[16];
         char iid_b32[27], ipk_b64[64], osig_b64[128];
         size_t outlen=0;
-        cJSON *create, *list, *invites, *entry;
+        cJSON *create, *list, *invites;
         /* Invite 1: editor, single use. */
         CHECK(crypto_sign_keypair(ipk,isk)==0,"invite keypair");
         randombytes_buf(iid,sizeof(iid));
@@ -1027,12 +1372,19 @@ int main(void) {
         send_json(alice.handle,list);
         {
             cJSON *got=expect_type(alice.handle,"invites");
+            cJSON *item=NULL;
+            int found=0;
             invites=cJSON_GetObjectItemCaseSensitive(got,"invites");
             CHECK(cJSON_IsArray(invites) &&
                 cJSON_GetArraySize(invites)>=1,"invite listed");
-            entry=cJSON_GetArrayItem(invites,0);
-            CHECK(!strcmp(require_string(entry,"id"),iid_b32),
-                "invite id listed");
+            cJSON_ArrayForEach(item,invites) {
+                if (cJSON_IsObject(item) &&
+                    !strcmp(require_string(item,"id"),iid_b32)) {
+                    found=1;
+                    break;
+                }
+            }
+            CHECK(found,"invite id listed");
             cJSON_Delete(got);
         }
         /* Carol redeems the invite: auth carries invite{ipk,msig}, no

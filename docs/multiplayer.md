@@ -901,10 +901,10 @@ the plaintext routing fields, as a best-effort relay check: `slot`, `q`,
 `at_cycle`, roles, ACL member ids, sizes and rates. Real enforcement is the
 clients' signature plus certificate/ACL re-check on receipt (§14.5); a
 malicious operator that widens a per-slot ACL among existing editors (T9) is
-caught there, and signed slot-ACL records are a later hardening. Phase 1
-has no listener role and no per-slot write ACLs beyond owner-or-shared-slot-0;
-the certificate-carried roles and named write ACLs they imply arrive with
-Phase 2 (§14.2), so until then every joined member may write shared slot 0.
+caught there only when the widening contradicts the announced ACL, and
+signed slot-ACL records are a later hardening. Roles and per-slot write
+ACLs are enforced as in §13.5: slot 0 stays open to every editor,
+listeners never write, and anything else needs ownership or a share.
 
 A control frame that carries a field that must be sealed in
 plaintext (for example `body`) is rejected with `error{code:"e2e_required"}`
@@ -934,7 +934,7 @@ when the room is E2E.
 | `member_kick` / `member_ban` | `member`, `kcert` (owner-signed kick certificate, §14.6), `reason?` | Owner only. A ban is keyed by `pk` and optionally by IP prefix. Always followed by `rekey`. |
 | `rekey` | `epoch`, `entries:[{member, sealed}]`, `osig` | Owner only. One sealed copy of `K_epoch` per remaining member (§14.6). |
 | `rekey_ack` | `epoch` | A member confirms it holds the new key. |
-| `room_update` | `locked?`, `quantum?`, `max_members?`, `solos_off?` | Owner only. `solos_off` makes every client ignore solo flags (§12.6). |
+| `room_update` | `locked?`, `quantum?`, `max_members?`, `solos_off?` | Owner only. `solos_off` makes every client ignore solo flags (§12.6). `locked` blocks all joins except the owner's. |
 | `room_delete` | — | Owner only. Wipes the store, invites and codes. |
 | `sealed_msg` | `enc`, `to?` (member id) | Ephemeral relay of chat, manifests and similar sealed records. Not stored. Late joiners get manifests because members re-announce on `member_joined`. |
 | `leave` | — | Clean exit. |
@@ -1023,9 +1023,10 @@ How the header fields are filled:
 - **Permission checks:** the director checks `slot` against the sender's role
   from the plaintext header **before** storing or relaying. Shared slot 0
   accepts writes and snapshots from any editor; any other slot needs its
-  owner or the room owner (per-slot write ACLs beyond ownership arrive with
-  Phase 2 certificates). Clients check the sealed author signature and the
-  ACL again before applying, so a malicious director cannot forge writes.
+  owner, the room owner, or a per-slot write ACL share (§13.5, §7).
+  Listeners are refused on every write path. Clients check the sealed
+  author signature and the announced ACL again before applying, so a
+  malicious director cannot forge writes.
 - **Signature check:** for sealed frames the director verifies the Ed25519
   signature over `"tpc-frame-v1" ‖ room ‖ epoch ‖ slot ‖ kind ‖ seq ‖
   author_pk ‖ nonce ‖ ciphertext ‖ tag` against the sender's registered `pk`

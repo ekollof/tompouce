@@ -116,6 +116,23 @@ int collab_send_tempo(double cps, char *err, size_t errlen);
 int collab_send_tempo_grant(const uint32_t *member_ids, size_t n,
     char *err, size_t errlen);
 int collab_leave_room(void);
+/* Slot moderation backing (§7 slot_create/slot_update/slot_delete,
+   §13.5). owner_or_zero 0 means self; naming a slot owned by someone
+   else is refused locally (names verify against the owner's key).
+   share replaces the whole write list (NULL/0 keeps the director
+   default of owner alone). */
+int collab_slot_create(int slot, const char *name, uint32_t owner_or_zero,
+    const uint32_t *share, size_t share_n, char *err, size_t errlen);
+int collab_slot_rename(int slot, const char *name, char *err,
+    size_t errlen);
+int collab_slot_set_muted(int slot, int muted, char *err, size_t errlen);
+int collab_slot_share(int slot, const uint32_t *member_ids, size_t n,
+    char *err, size_t errlen);
+int collab_slot_delete(int slot, char *err, size_t errlen);
+/* Room policy (owner only, §7 room_update). Quantum [0,1] means live. */
+int collab_room_set_locked(int locked, char *err, size_t errlen);
+int collab_room_set_quantum(uint64_t num, unsigned den, char *err,
+    size_t errlen);
 /* Invites (section 14.2, owner only). Creates a single invite and returns
    the link material: base32 id plus base64 invite secret for out-of-band
    delivery. TTL is clamped to 1s..7d. */
@@ -130,14 +147,29 @@ int collab_join_invite(const char *room_id, const uint8_t room_key[32],
 /* 1 when the member's certificate chain verifies (or the member is the
    pinned owner / proof-admitted with no pinned root to check against). */
 int collab_member_verified(uint32_t id);
+/* Announced-ACL write re-check (§13.5, §14.5): 1 when author may write
+   slot under the current roster state (verified, role, ownership,
+   shares; slot 0 is shared). Unknown slots fail open (the director owns
+   existence); unknown authors fail closed. */
+int collab_author_may_write(uint32_t author, int slot);
+/* 1 when the joined self may write slot (for TUI gating and send
+   pre-checks). 0 when idle. */
+int collab_can_write(int slot);
 /* Room id of the joined room ("" when idle). Current key epoch and the
    owner's room-wide solo override (from joined/room_updated). */
 const char *collab_room_id(void);
 uint16_t collab_key_epoch(void);
 int collab_solos_off(void);
+/* Room policy from joined/room_updated (§7): lock gate and musical
+   quantum ([0,1] is live). */
+int collab_room_locked(void);
+int collab_room_quantum(uint64_t *num, unsigned *den);
 /* Member and slot roster for status output. Return counts. */
 int collab_member_ids(uint32_t *out, int cap);
 int collab_room_slots(int *out, int cap);
+/* Share list of a slot (announced acl.write, §13.5). Returns the count
+   (0 when unshared), -1 for a bad slot. */
+int collab_slot_acl(int slot, uint32_t *out, int cap);
 /* Consent allowlist for status output: up to cap_n targets into out,
    which is cap_n rows of outcap bytes (use 257+). Returns the count. */
 int collab_allow_list(CollabCap cap, const char *room, char *out,
@@ -234,6 +266,36 @@ static inline int collab_send_tempo_grant(const uint32_t *member_ids,
     size_t n, char *err, size_t errlen) {
     (void)member_ids; (void)n; (void)err; (void)errlen; return 0;
 }
+static inline int collab_slot_create(int slot, const char *name,
+    uint32_t owner_or_zero, const uint32_t *share, size_t share_n,
+    char *err, size_t errlen) {
+    (void)slot; (void)name; (void)owner_or_zero; (void)share;
+    (void)share_n; (void)err; (void)errlen; return 0;
+}
+static inline int collab_slot_rename(int slot, const char *name,
+    char *err, size_t errlen) {
+    (void)slot; (void)name; (void)err; (void)errlen; return 0;
+}
+static inline int collab_slot_set_muted(int slot, int muted, char *err,
+    size_t errlen) {
+    (void)slot; (void)muted; (void)err; (void)errlen; return 0;
+}
+static inline int collab_slot_share(int slot, const uint32_t *member_ids,
+    size_t n, char *err, size_t errlen) {
+    (void)slot; (void)member_ids; (void)n; (void)err; (void)errlen;
+    return 0;
+}
+static inline int collab_slot_delete(int slot, char *err, size_t errlen) {
+    (void)slot; (void)err; (void)errlen; return 0;
+}
+static inline int collab_room_set_locked(int locked, char *err,
+    size_t errlen) {
+    (void)locked; (void)err; (void)errlen; return 0;
+}
+static inline int collab_room_set_quantum(uint64_t num, unsigned den,
+    char *err, size_t errlen) {
+    (void)num; (void)den; (void)err; (void)errlen; return 0;
+}
 static inline int collab_invite_create(int role, unsigned max_uses,
     unsigned long ttl_s, char *out_id, char *out_isk_b64, char *err,
     size_t errlen) {
@@ -249,6 +311,18 @@ static inline int collab_join_invite(const char *room_id,
 static inline int collab_member_verified(uint32_t id) {
     (void)id; return 0;
 }
+static inline int collab_author_may_write(uint32_t author, int slot) {
+    (void)author; (void)slot; return 0;
+}
+static inline int collab_can_write(int slot) {
+    (void)slot; return 0;
+}
+static inline int collab_room_locked(void) { return 0; }
+static inline int collab_room_quantum(uint64_t *num, unsigned *den) {
+    if (num) *num=0;
+    if (den) *den=1;
+    return 0;
+}
 static inline int collab_leave_room(void) { return 1; }
 static inline const char *collab_room_id(void) { return ""; }
 static inline uint16_t collab_key_epoch(void) { return 0; }
@@ -258,6 +332,9 @@ static inline int collab_member_ids(uint32_t *out, int cap) {
 }
 static inline int collab_room_slots(int *out, int cap) {
     (void)out; (void)cap; return 0;
+}
+static inline int collab_slot_acl(int slot, uint32_t *out, int cap) {
+    (void)slot; (void)out; (void)cap; return -1;
 }
 static inline int collab_allow_list(CollabCap cap, const char *room,
     char *out, size_t outcap, int cap_n) {

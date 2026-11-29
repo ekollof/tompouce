@@ -4271,6 +4271,14 @@ static void collab_status_console(void) {
     log_console("Jam: epoch %u solos %s eval_seq %llu",collab_key_epoch(),
         collab_solos_off()?"off":"on",
         (unsigned long long)collab_last_eval_seq());
+    {
+        uint64_t qnum=0;
+        unsigned qden=1;
+        collab_room_quantum(&qnum,&qden);
+        log_console("Jam: locked %s quantum %llu/%u",
+            collab_room_locked()?"yes":"no",
+            (unsigned long long)qnum,qden);
+    }
     n=collab_member_ids(members,16);
     for (i=0;i<n;i++) {
         collab_member_nick(members[i],nick,sizeof(nick));
@@ -4280,8 +4288,17 @@ static void collab_status_console(void) {
     ns=collab_room_slots(slots,16);
     for (i=0;i<ns;i++) {
         const char *e=collab_room_slot_error(slots[i]);
+        uint32_t acl[16];
+        int na=collab_slot_acl(slots[i],acl,16), k;
+        char shares[96]="";
+        size_t at=0;
+        for (k=0;k<na && at<sizeof(shares)-1;k++)
+            at+=(size_t)snprintf(shares+at,sizeof(shares)-at,"%s%u",
+                k?",":"",acl[k]);
         if (e) log_console("Jam: slot %d error: %s",slots[i],e);
-        else log_console("Jam: slot %d ok",slots[i]);
+        else log_console("Jam: slot %d ok%s%s%s%s",slots[i],
+            collab_slot_muted(slots[i])?" muted":"",
+            na>0?" shared:":"",shares);
     }
     {
         char targets[16][257];
@@ -4299,7 +4316,7 @@ static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
     if (!sub) {
-        log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos|grant|invite|join-invite");
+        log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos|grant|invite|join-invite|slot|quantum|lock");
         return;
     }
     if (!strcmp(sub,"status")) {
@@ -4503,7 +4520,195 @@ static void collab_command(char *save) {
         memset(opk,0,sizeof(opk));
         return;
     }
-    log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos|grant|invite|join-invite");
+    if (!strcmp(sub,"slot")) {
+        /* Slot moderation UI (§7, §13.5): create/rename/delete/share/mute
+           plus focus. Shares and moderation need slot-owner or room-owner
+           rights; the director enforces, the client pre-checks sends. */
+        char *op=strtok_r(NULL," \t",&save);
+        if (!op) {
+            log_console("usage: /collab slot new <name>|rename <slot> <name>|delete <slot>|mute <slot>|unmute <slot>|share <slot> [<member> ...]|<slot>");
+            return;
+        }
+        if (!collab_joined()) {
+            log_console("join a room first");
+            return;
+        }
+        if (!strcmp(op,"new")) {
+            char *name=save;
+            int slots[16], i, n, free_slot=-1;
+            while (name && (*name==' ' || *name=='\t')) name++;
+            if (!name || !*name) {
+                log_console("usage: /collab slot new <name>");
+                return;
+            }
+            n=collab_room_slots(slots,16);
+            for (i=1;i<CP_SLOTS_MAX;i++) {
+                int k, used=0;
+                for (k=0;k<n;k++) if (slots[k]==i) { used=1; break; }
+                if (!used) { free_slot=i; break; }
+            }
+            if (free_slot<0) {
+                log_console("no free slot (0-15 are taken)");
+                return;
+            }
+            if (collab_slot_create(free_slot,name,0,NULL,0,err,
+                    sizeof(err))) {
+                collab_focus_slot=free_slot;
+                snprintf(status_msg,sizeof(status_msg),"slot %d created",
+                    free_slot);
+            } else log_console("slot create failed: %s",
+                err[0]?err:"no reason");
+            return;
+        }
+        if (!strcmp(op,"rename") || !strcmp(op,"delete") ||
+            !strcmp(op,"mute") || !strcmp(op,"unmute") ||
+            !strcmp(op,"share")) {
+            char *slot_arg=strtok_r(NULL," \t",&save);
+            char *end=NULL;
+            long slot;
+            int ok=0;
+            if (!slot_arg) {
+                log_console("usage: /collab slot %s <slot>%s",op,
+                    !strcmp(op,"share")?" [<member> ...]":
+                    !strcmp(op,"rename")?" <name>":"");
+                return;
+            }
+            slot=strtol(slot_arg,&end,10);
+            if (end==slot_arg || *end || slot<0 || slot>=CP_SLOTS_MAX) {
+                log_console("slot 0-15 required");
+                return;
+            }
+            if (!strcmp(op,"rename")) {
+                char *name=save;
+                while (name && (*name==' ' || *name=='\t')) name++;
+                if (!name || !*name) {
+                    log_console("usage: /collab slot rename <slot> <name>");
+                    return;
+                }
+                ok=collab_slot_rename((int)slot,name,err,sizeof(err));
+            } else if (!strcmp(op,"delete")) {
+                if (strtok_r(NULL," \t",&save)) {
+                    log_console("usage: /collab slot delete <slot>");
+                    return;
+                }
+                ok=collab_slot_delete((int)slot,err,sizeof(err));
+            } else if (!strcmp(op,"mute") || !strcmp(op,"unmute")) {
+                if (strtok_r(NULL," \t",&save)) {
+                    log_console("usage: /collab slot %s <slot>",op);
+                    return;
+                }
+                ok=collab_slot_set_muted((int)slot,
+                    !strcmp(op,"mute"),err,sizeof(err));
+            } else {
+                uint32_t ids[16];
+                size_t count=0;
+                for (;;) {
+                    char *id=strtok_r(NULL," \t",&save);
+                    char *e2=NULL;
+                    unsigned long v;
+                    if (!id) break;
+                    if (count>=16) {
+                        log_console("at most 16 shares");
+                        return;
+                    }
+                    v=strtoul(id,&e2,10);
+                    if (e2==id || *e2 || v==0 || v>UINT32_MAX) {
+                        log_console("usage: /collab slot share <slot> [<member> ...]");
+                        return;
+                    }
+                    ids[count++]=(uint32_t)v;
+                }
+                ok=collab_slot_share((int)slot,count?ids:NULL,count,err,
+                    sizeof(err));
+            }
+            if (ok)
+                snprintf(status_msg,sizeof(status_msg),"slot %ld %s ok",
+                    slot,op);
+            else log_console("slot %s failed: %s",op,err[0]?err:"no reason");
+            return;
+        }
+        {
+            /* `slot <n>`: focus a known slot (also Ctrl+N/B, F5). */
+            char *end=NULL;
+            long slot=strtol(op,&end,10);
+            int slots[16], n=collab_room_slots(slots,16), i;
+            if (end==op || *end || slot<0 || slot>=CP_SLOTS_MAX) {
+                log_console("usage: /collab slot new <name>|rename <slot> <name>|delete <slot>|mute <slot>|unmute <slot>|share <slot> [<member> ...]|<slot>");
+                return;
+            }
+            for (i=0;i<n;i++) if (slots[i]==(int)slot) break;
+            if (i>=n) {
+                log_console("no such room slot %ld",slot);
+                return;
+            }
+            collab_focus_slot=(int)slot;
+            snprintf(status_msg,sizeof(status_msg),"room slot %ld",slot);
+            return;
+        }
+    }
+    if (!strcmp(sub,"quantum")) {
+        char *arg=strtok_r(NULL," \t",&save);
+        uint64_t num=0;
+        unsigned den=1;
+        if (!arg || strtok_r(NULL," \t",&save)) {
+            log_console("usage: /collab quantum <live|1/4|1/2|1|2|4|8>");
+            return;
+        }
+        if (!strcmp(arg,"live")) {
+            num=0;
+            den=1;
+        } else {
+            char *slash=strchr(arg,'/');
+            char *end=NULL;
+            unsigned long d;
+            if (slash) {
+                *slash=0;
+                num=(uint64_t)strtoull(arg,&end,10);
+                if (end==arg || *end || num>=9007199254740992ULL) {
+                    log_console("usage: /collab quantum <live|1/4|1/2|1|2|4|8>");
+                    return;
+                }
+                d=strtoul(slash+1,&end,10);
+            } else {
+                num=(uint64_t)strtoull(arg,&end,10);
+                if (end==arg || *end || num>=9007199254740992ULL) {
+                    log_console("usage: /collab quantum <live|1/4|1/2|1|2|4|8>");
+                    return;
+                }
+                d=1;
+            }
+            if (end==slash+1 || *end || (d!=1 && d!=2 && d!=4 && d!=8 &&
+                    d!=16 && d!=32 && d!=64)) {
+                log_console("usage: /collab quantum <live|1/4|1/2|1|2|4|8>");
+                return;
+            }
+            den=(unsigned)d;
+            if (num==0) den=1;
+        }
+        if (collab_room_set_quantum(num,den,err,sizeof(err)))
+            snprintf(status_msg,sizeof(status_msg),"quantum %llu/%u requested",
+                (unsigned long long)num,den);
+        else log_console("quantum failed: %s",err[0]?err:"no reason");
+        return;
+    }
+    if (!strcmp(sub,"lock")) {
+        char *arg=strtok_r(NULL," \t",&save);
+        if (!arg) {
+            log_console("room is %slocked",
+                collab_room_locked()?"":"un");
+            return;
+        }
+        if (strcmp(arg,"on") && strcmp(arg,"off")) {
+            log_console("usage: /collab lock [on|off]");
+            return;
+        }
+        if (collab_room_set_locked(!strcmp(arg,"on"),err,sizeof(err)))
+            snprintf(status_msg,sizeof(status_msg),"room lock %s requested",
+                arg);
+        else log_console("lock failed: %s",err[0]?err:"no reason");
+        return;
+    }
+    log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos|grant|invite|join-invite|slot|quantum|lock");
 }
 #endif
 

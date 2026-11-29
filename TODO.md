@@ -1228,7 +1228,7 @@ green, docs updated. Milestones map to brief §19 phases.
       profile_update verify roundtrip). Typing convergence waits on the
       shared document (M-later); `test-security` targets pass.
 
-### M3 — Rooms and identity (doing: director ACLs done, client re-check + slot moderation UI next)
+### M3 — Rooms and identity (doing: store/resume + TLS/link joins next)
 
 - [x] Owner key storage (`rooms/<room>.json`, 0600, load-or-create) and
       per-room member keys (M0/M1).
@@ -1268,8 +1268,20 @@ green, docs updated. Milestones map to brief §19 phases.
       listeners never write), `locked` join gate (owner bypass, `locked`
       error code), `you.role` reports the certificate role. Loopback
       covers share/assign/moderate-refusal/listener-denial/lock.
-- [ ] Client ACL re-check on receipt against the announced ACL, plus
+- [x] Client ACL re-check on receipt against the announced ACL plus
       slot moderation UI (`slot create/mute`, `room_update` lock/quantum).
+      `collab_author_may_write` mirrors the director rule (verified,
+      owner/editor/listener roles, announced owner veto, shares, slot 0
+      shared; unknown slots fail open, unknown authors fail closed) and
+      gates `collab_handle_eval` plus an `collab_eval_send`/`collab_can_write`
+      pre-check. Slot create/rename/delete/share/mute, lock and quantum
+      send APIs; room lock/quantum stored from joined/room_updated with
+      getters; room-wide mute filters at the composite output stage.
+      TUI `/collab slot new|rename|delete|mute|unmute|share|<n>`,
+      `/collab quantum`, `/collab lock`, richer `/collab status`
+      (lock, quantum, mute, shares). Flow covers the rule matrix, share
+      write/apply/hear, unshare refusal, mute silence + unmute, lock and
+      quantum echo, slot delete.
 - [ ] Opaque store + `--state-dir`, resume tokens, reconnect diffs (§10.4),
       rate limits and size caps.
 - [ ] Director native TLS + client certificate verification; plaintext refused

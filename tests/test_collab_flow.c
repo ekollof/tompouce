@@ -1085,6 +1085,303 @@ int main(void) {
         CHECK(n==2 && slots[0]==0 && slots[1]==1,"room slots");
         CHECK(collab_room_slot_body(1)!=NULL,"slot 1 body");
     }
+    /* Slot moderation (§7, §13.5): Alice creates slot 2 (owner alone in
+       the default share), shares it with Bob, unshares, mutes, unmutes,
+       locks/unlocks the room and sets the quantum, all through the
+       public API. The announced-ACL rule matrix is asserted locally;
+       enforcement is asserted against the director. */
+    {
+        uint64_t qnum=0;
+        unsigned qden=1;
+        CHECK(collab_slot_create(2,"share-test",0,NULL,0,err,sizeof(err)),
+            err);
+        msg=RAW_EXPECT(&bob,"slot_created",10000);
+        {
+            const cJSON *owner=cJSON_GetObjectItemCaseSensitive(msg,
+                "owner");
+            const cJSON *acl=cJSON_GetObjectItemCaseSensitive(msg,"acl");
+            const cJSON *write=cJSON_IsObject(acl)?
+                cJSON_GetObjectItemCaseSensitive(acl,"write"):NULL;
+            CHECK(cJSON_IsNumber(owner) && owner->valuedouble==1,
+                "creator owns slot");
+            CHECK(cJSON_IsArray(write) && cJSON_GetArraySize(write)==1 &&
+                cJSON_GetArrayItem(write,0)->valuedouble==1,
+                "default share is owner alone");
+        }
+        cJSON_Delete(msg);
+        {
+            int tries, has=0;
+            for (tries=0;tries<50 && !has;tries++) {
+                int s[16], n=collab_room_slots(s,16), k;
+                for (k=0;k<n;k++) if (s[k]==2) has=1;
+                if (!has) CHECK(collab_poll(2000)>=0,"alice slot poll");
+            }
+            CHECK(has,"slot 2 rostered");
+        }
+        /* Rule matrix on the announced roster state. */
+        CHECK(collab_author_may_write(1,2),"owner writes anywhere");
+        CHECK(!collab_author_may_write(2,2),"editor blocked unshared");
+        CHECK(collab_author_may_write(2,0),"slot 0 is shared");
+        CHECK(!collab_author_may_write(99,2),"unknown author denied");
+        CHECK(!collab_author_may_write(2,99),"bad slot denied");
+        {
+            uint32_t holders[1]={2};
+            CHECK(collab_slot_share(2,holders,1,err,sizeof(err)),err);
+        }
+        msg=RAW_EXPECT(&bob,"slot_updated",10000);
+        cJSON_Delete(msg);
+        {
+            int tries, shared=0;
+            for (tries=0;tries<50 && !shared;tries++) {
+                uint32_t ids[16];
+                int n=collab_slot_acl(2,ids,16);
+                if (n==1 && ids[0]==2) shared=1;
+                else CHECK(collab_poll(2000)>=0,"alice share poll");
+            }
+            CHECK(shared,"share stored");
+        }
+        CHECK(collab_author_may_write(2,2),"shared editor writes");
+        CHECK(collab_author_may_write(1,2),"owner keeps write");
+        /* Bob's eval on the shared slot is accepted and applied. */
+        {
+            char *json=NULL, *b64=NULL;
+            uint8_t *enc=NULL, nonce[24];
+            size_t enclen=0, k;
+            cJSON *req=NULL;
+            uint64_t before=collab_last_eval_seq();
+            for (k=0;k<sizeof(nonce);k++) nonce[k]=(uint8_t)(0xf0+k);
+            json=ccr_eval_json(2,++bob_seq,"$: note(74).s('sine')");
+            CHECK(json!=NULL,"share eval json");
+            CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,CCR_CTRL_EVAL,2,
+                bob_pk,bob_sk,nonce,(const uint8_t *)json,strlen(json),
+                &enc,&enclen),"share seal");
+            free(json);
+            b64=malloc(4*((enclen+2)/3)+1);
+            CHECK(b64!=NULL,"oom");
+            b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+            sodium_memzero(enc,enclen);
+            free(enc);
+            req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","eval_req");
+            cJSON_AddNumberToObject(req,"slot",2);
+            cJSON_AddStringToObject(req,"enc",b64);
+            free(b64);
+            raw_send_json(&bob,req);
+            cJSON_Delete(req);
+            msg=RAW_EXPECT(&bob,"eval",10000);
+            {
+                const cJSON *slot=cJSON_GetObjectItemCaseSensitive(msg,
+                    "slot");
+                const cJSON *author=cJSON_GetObjectItemCaseSensitive(msg,
+                    "author");
+                CHECK(cJSON_IsNumber(slot) && slot->valuedouble==2,
+                    "shared slot");
+                CHECK(cJSON_IsNumber(author) && author->valuedouble==2,
+                    "shared author");
+            }
+            cJSON_Delete(msg);
+            {
+                int tries;
+                for (tries=0;tries<50 &&
+                        collab_last_eval_seq()==before;tries++)
+                    CHECK(collab_poll(2000)>=0,"alice share poll");
+                CHECK(collab_last_eval_seq()!=before,"shared eval applied");
+            }
+            msg=RAW_EXPECT(&bob,"ack",10000);
+            cJSON_Delete(msg);
+        }
+        run_ticks(143.5,60);
+        {
+            TaggedKey keys[64];
+            int n=drain_tagged(keys,64), found=0;
+            for (i=0;i<n;i++) {
+                if (keys[i].slot!=2) continue;
+                if (keys[i].freq>586 && keys[i].freq<588) found=1;
+            }
+            if (!found) {
+                fprintf(stderr,"shared slot: %d events",n);
+                for (i=0;i<n && i<10;i++)
+                    fprintf(stderr," (%.1f,%.1f,s%d)",keys[i].time,
+                        keys[i].freq,keys[i].slot);
+                fprintf(stderr,"\n");
+            }
+            CHECK(found,"alice hears shared slot 2");
+        }
+        /* Unshare: the editor loses write locally and remotely. */
+        CHECK(collab_slot_share(2,NULL,0,err,sizeof(err)),err);
+        msg=RAW_EXPECT(&bob,"slot_updated",10000);
+        cJSON_Delete(msg);
+        {
+            int tries, unshared=0;
+            for (tries=0;tries<50 && !unshared;tries++) {
+                if (collab_slot_acl(2,NULL,0)==0) unshared=1;
+                else CHECK(collab_poll(2000)>=0,"alice unshare poll");
+            }
+            CHECK(unshared,"shares cleared");
+        }
+        CHECK(!collab_author_may_write(2,2),"unshared editor blocked");
+        {
+            char *json=NULL, *b64=NULL;
+            uint8_t *enc=NULL, nonce[24];
+            size_t enclen=0, k;
+            cJSON *req=NULL;
+            for (k=0;k<sizeof(nonce);k++) nonce[k]=(uint8_t)(0xf1+k);
+            json=ccr_eval_json(2,++bob_seq,"$: note(75).s('sine')");
+            CHECK(json!=NULL,"unshared eval json");
+            CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,CCR_CTRL_EVAL,2,
+                bob_pk,bob_sk,nonce,(const uint8_t *)json,strlen(json),
+                &enc,&enclen),"unshared seal");
+            free(json);
+            b64=malloc(4*((enclen+2)/3)+1);
+            CHECK(b64!=NULL,"oom");
+            b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+            sodium_memzero(enc,enclen);
+            free(enc);
+            req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","eval_req");
+            cJSON_AddNumberToObject(req,"slot",2);
+            cJSON_AddStringToObject(req,"enc",b64);
+            free(b64);
+            raw_send_json(&bob,req);
+            cJSON_Delete(req);
+            msg=RAW_EXPECT(&bob,"error",10000);
+            {
+                const cJSON *code=cJSON_GetObjectItemCaseSensitive(msg,
+                    "code");
+                CHECK(cJSON_IsString(code) &&
+                    !strcmp(code->valuestring,"perm"),"unshared refused");
+            }
+            cJSON_Delete(msg);
+        }
+        /* Room-wide mute filters at the output stage: Alice's eval still
+           applies, but slot 2 goes silent while slot 1 keeps playing. */
+        CHECK(collab_slot_set_muted(2,1,err,sizeof(err)),err);
+        msg=RAW_EXPECT(&bob,"slot_updated",10000);
+        cJSON_Delete(msg);
+        {
+            int tries;
+            for (tries=0;tries<50 && !collab_slot_muted(2);tries++)
+                CHECK(collab_poll(2000)>=0,"alice mute poll");
+            CHECK(collab_slot_muted(2),"slot 2 muted");
+        }
+        CHECK(collab_eval_send(2,"$: note(76).s('sine')",err,sizeof(err)),
+            err);
+        {
+            int tries;
+            uint64_t before=collab_last_eval_seq();
+            for (tries=0;tries<50 &&
+                    collab_last_eval_seq()==before;tries++)
+                CHECK(collab_poll(2000)>=0,"alice muted eval poll");
+            CHECK(collab_last_eval_seq()!=before,"muted eval applied");
+        }
+        msg=RAW_EXPECT(&bob,"eval",10000);
+        cJSON_Delete(msg);
+        run_ticks(149.5,60);
+        {
+            TaggedKey keys[64];
+            int n=drain_tagged(keys,64), saw0=0, saw2=0;
+            for (i=0;i<n;i++) {
+                if (keys[i].slot==2) saw2=1;
+                if (keys[i].slot==0 && keys[i].freq>293 &&
+                    keys[i].freq<294)
+                    saw0=1;
+            }
+            if (!saw0 || saw2) {
+                fprintf(stderr,"muted slot: %d events saw0=%d saw2=%d\n",
+                    n,saw0,saw2);
+                for (i=0;i<n && i<16;i++)
+                    fprintf(stderr," (%.1f,%.1f,s%d)",keys[i].time,
+                        keys[i].freq,keys[i].slot);
+                fprintf(stderr,"\n");
+            }
+            CHECK(saw0 && !saw2,"muted slot silent, rest audible");
+        }
+        CHECK(collab_slot_set_muted(2,0,err,sizeof(err)),err);
+        msg=RAW_EXPECT(&bob,"slot_updated",10000);
+        cJSON_Delete(msg);
+        CHECK(collab_eval_send(2,"$: note(77).s('sine')",err,sizeof(err)),
+            err);
+        {
+            int tries;
+            uint64_t before=collab_last_eval_seq();
+            for (tries=0;tries<50 &&
+                    collab_last_eval_seq()==before;tries++)
+                CHECK(collab_poll(2000)>=0,"alice unmuted eval poll");
+            CHECK(collab_last_eval_seq()!=before,"unmuted eval applied");
+        }
+        msg=RAW_EXPECT(&bob,"eval",10000);
+        cJSON_Delete(msg);
+        run_ticks(155.5,60);
+        {
+            TaggedKey keys[64];
+            int n=drain_tagged(keys,64), found=0;
+            for (i=0;i<n;i++) {
+                if (keys[i].slot!=2) continue;
+                if (keys[i].freq>697 && keys[i].freq<699) found=1;
+            }
+            CHECK(found,"unmuted slot audible again");
+        }
+        /* Room policy: lock gate and quantum, both echoed to everyone. */
+        CHECK(collab_room_set_locked(1,err,sizeof(err)),err);
+        {
+            int tries;
+            for (tries=0;tries<50 && !collab_room_locked();tries++)
+                CHECK(collab_poll(2000)>=0,"alice lock poll");
+            CHECK(collab_room_locked(),"locked on");
+        }
+        msg=RAW_EXPECT(&bob,"room_updated",10000);
+        CHECK(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(
+            cJSON_GetObjectItemCaseSensitive(msg,"room"),"locked")),
+            "lock broadcast");
+        cJSON_Delete(msg);
+        CHECK(collab_room_set_locked(0,err,sizeof(err)),err);
+        {
+            int tries;
+            for (tries=0;tries<50 && collab_room_locked();tries++)
+                CHECK(collab_poll(2000)>=0,"alice unlock poll");
+            CHECK(!collab_room_locked(),"locked off");
+        }
+        msg=RAW_EXPECT(&bob,"room_updated",10000);
+        cJSON_Delete(msg);
+        CHECK(collab_room_set_quantum(1,4,err,sizeof(err)),err);
+        {
+            int tries, got=0;
+            for (tries=0;tries<50 && !got;tries++) {
+                collab_room_quantum(&qnum,&qden);
+                if (qnum==1 && qden==4) got=1;
+                else CHECK(collab_poll(2000)>=0,"alice quantum poll");
+            }
+            CHECK(got,"quantum 1/4 stored");
+        }
+        msg=RAW_EXPECT(&bob,"room_updated",10000);
+        cJSON_Delete(msg);
+        CHECK(collab_room_set_quantum(0,1,err,sizeof(err)),err);
+        {
+            int tries, got=0;
+            for (tries=0;tries<50 && !got;tries++) {
+                collab_room_quantum(&qnum,&qden);
+                if (qnum==0 && qden==1) got=1;
+                else CHECK(collab_poll(2000)>=0,"alice live poll");
+            }
+            CHECK(got,"quantum live stored");
+        }
+        msg=RAW_EXPECT(&bob,"room_updated",10000);
+        cJSON_Delete(msg);
+        /* Delete the scratch slot; the room is tidy for the rejoin. */
+        CHECK(collab_slot_delete(2,err,sizeof(err)),err);
+        msg=RAW_EXPECT(&bob,"slot_deleted",10000);
+        cJSON_Delete(msg);
+        {
+            int tries, gone=0;
+            for (tries=0;tries<50 && !gone;tries++) {
+                int s[16], n=collab_room_slots(s,16), k, found=0;
+                for (k=0;k<n;k++) if (s[k]==2) found=1;
+                if (!found) gone=1;
+                else CHECK(collab_poll(2000)>=0,"alice delete poll");
+            }
+            CHECK(gone,"slot 2 deleted");
+        }
+    }
     /* Owner invites via the public API (§14.2): link material is
        shape-checked, the owner self-verifies, and Bob (preshared, no
        certificate) still verifies while the pin is trust-on-first-use.

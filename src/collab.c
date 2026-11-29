@@ -906,12 +906,51 @@ typedef struct {
     int muted;       /* room-wide mute from slot objects */
     char name[COLLAB_ROOM_NAME_MAX+1]; /* verified slot name, "" when none */
     int has_name;
+    uint32_t acl[16]; /* announced per-slot write shares (§13.5, §7) */
+    unsigned acl_n;
+    /* Announced ownership (§7 slot objects). Unlike owner above (last
+       writer, for attribution), this only moves on slot_create/update,
+       so a share removal the client has seen beats stale attribution in
+       the write re-check below. */
+    uint32_t aowner;
+    int has_aowner;
 } CollabRoomSlot;
 static CollabRoomSlot collab_room[COLLAB_ROOM_SLOTS_MAX];
 static int collab_room_n=0;
 /* Owner's room-wide solo override (§12.6), from joined/room_updated;
    defined with the session state below. */
 static int collab_solos_off_flag;
+/* Room policy from joined/room_updated (§7): lock gate, musical quantum
+   ([0,1] means live). */
+static int collab_locked_flag;
+static uint64_t collab_quantum_num;
+static unsigned collab_quantum_den=1;
+/* Applies a room:{quantum, locked, solos_off?} object from joined or
+   room_updated. Unknown/missing fields keep their current values so a
+   partial broadcast never resets policy. */
+static void collab_apply_room_object(const cJSON *room) {
+    const cJSON *locked, *solos, *q;
+    if (!cJSON_IsObject(room)) return;
+    locked=cJSON_GetObjectItemCaseSensitive(room,"locked");
+    if (cJSON_IsBool(locked)) collab_locked_flag=cJSON_IsTrue(locked);
+    solos=cJSON_GetObjectItemCaseSensitive(room,"solos_off");
+    if (cJSON_IsBool(solos)) collab_solos_off_flag=cJSON_IsTrue(solos);
+    q=cJSON_GetObjectItemCaseSensitive(room,"quantum");
+    if (cJSON_IsArray(q) && cJSON_GetArraySize(q)==2) {
+        const cJSON *num=cJSON_GetArrayItem(q,0);
+        const cJSON *den=cJSON_GetArrayItem(q,1);
+        if (cJSON_IsNumber(num) && cJSON_IsNumber(den) &&
+            num->valuedouble>=0 && num->valuedouble<9007199254740992.0 &&
+            num->valuedouble==(double)(uint64_t)num->valuedouble &&
+            (den->valuedouble==1 || den->valuedouble==2 ||
+                den->valuedouble==4 || den->valuedouble==8 ||
+                den->valuedouble==16 || den->valuedouble==32 ||
+                den->valuedouble==64)) {
+            collab_quantum_num=(uint64_t)num->valuedouble;
+            collab_quantum_den=(unsigned)den->valuedouble;
+        }
+    }
+}
 void collab_room_reset(void) {
     int i;
     for (i=0;i<collab_room_n;i++) {
@@ -994,6 +1033,9 @@ int collab_room_set_slot(int slot, const char *body, size_t bodylen,
     collab_room[at].muted=0;
     collab_room[at].name[0]=0;
     collab_room[at].has_name=0;
+    collab_room[at].acl_n=0;
+    collab_room[at].aowner=0;
+    collab_room[at].has_aowner=0;
     collab_room_n++;
     return 1;
 }
@@ -1010,6 +1052,16 @@ int collab_slot_owner(int slot) {
 int collab_slot_muted(int slot) {
     int at=collab_room_find(slot);
     return at>=0 && collab_room[at].muted;
+}
+int collab_slot_acl(int slot, uint32_t *out, int cap) {
+    int at=collab_room_find(slot);
+    unsigned i;
+    int n=0;
+    if (at<0) return -1;
+    if (!out || cap<=0) return (int)collab_room[at].acl_n;
+    for (i=0;i<collab_room[at].acl_n && n<cap;i++)
+        out[n++]=collab_room[at].acl[i];
+    return n;
 }
 const char *collab_slot_name(int slot) {
     int at=collab_room_find(slot);
@@ -1048,9 +1100,12 @@ static JsProgram *collab_room_compile(JsProfile profile, JsProgram *previous,
     if (metadata) *metadata=NULL;
     /* Only slots with an evaluated body join the composite; bodiless
        roster entries (joined list, slot_created) wait for their first
-       eval. All per-slot bookkeeping below is by room index. */
+       eval. Room-wide mutes (§7 slot_update{muted}) filter at this output
+       stage, so every client silences a moderated slot the same way.
+       All per-slot bookkeeping below is by room index. */
     for (i=0;i<collab_room_n;i++) {
         if (!collab_room[i].body) continue;
+        if (collab_room[i].muted) continue;
         texts[ntexts].slot=collab_room[i].slot;
         texts[ntexts].text=collab_room[i].body;
         ntexts++;
@@ -1316,6 +1371,9 @@ static void collab_session_reset(void) {
     collab_synced_flag=0;
     collab_have_resume=0;
     collab_solos_off_flag=0;
+    collab_locked_flag=0;
+    collab_quantum_num=0;
+    collab_quantum_den=1;
     collab_last_eval_applied=0;
     collab_join_mode=0;
     collab_have_invite=0;
@@ -1862,10 +1920,40 @@ static void collab_apply_slot_object(const cJSON *entry) {
     if (cJSON_IsNumber(owner_item) && owner_item->valuedouble>=0) {
         owner=(int)owner_item->valuedouble;
         collab_room[at].owner=(uint32_t)owner;
+        collab_room[at].aowner=(uint32_t)owner;
+        collab_room[at].has_aowner=1;
     }
     muted_item=cJSON_GetObjectItemCaseSensitive(entry,"muted");
     if (cJSON_IsBool(muted_item))
         collab_room[at].muted=cJSON_IsTrue(muted_item);
+    {
+        /* Announced per-slot write shares (§13.5). Malformed entries are
+           ignored (the director validates); the list replaces the old one
+           so clearing shares takes effect. */
+        const cJSON *acl_item=cJSON_GetObjectItemCaseSensitive(entry,
+            "acl");
+        const cJSON *write=cJSON_IsObject(acl_item)?
+            cJSON_GetObjectItemCaseSensitive(acl_item,"write"):NULL;
+        const cJSON *id_item=NULL;
+        unsigned n=0;
+        uint32_t ids[16];
+        if (cJSON_IsArray(write)) {
+            cJSON_ArrayForEach(id_item,write) {
+                double v;
+                if (!cJSON_IsNumber(id_item)) break;
+                v=id_item->valuedouble;
+                if (!(v>=1) || v>4294967295.0 ||
+                    v!=(double)(uint64_t)v || n>=16) {
+                    break;
+                }
+                ids[n++]=(uint32_t)v;
+            }
+            if (!id_item) {
+                memcpy(collab_room[at].acl,ids,n*sizeof(ids[0]));
+                collab_room[at].acl_n=n;
+            }
+        }
+    }
     name_item=cJSON_GetObjectItemCaseSensitive(entry,"slot_name");
     if (cJSON_IsString(name_item) && name_item->valuestring && owner>=0) {
         int owner_at=collab_member_find((uint32_t)owner);
@@ -1893,6 +1981,40 @@ static void collab_apply_slot_object(const cJSON *entry) {
     }
 }
 
+/* Announced-ACL write re-check (§13.5, §14.5): mirrors the director's
+   slot_writable rule against the roster state. The director is the primary
+   enforcer; this catches a malicious director relaying writes that
+   contradict its own announced ownership/shares. Unknown slots and slots
+   with no announced owner fail open (the director owns existence and
+   attribution); unknown authors and unverified ghosts fail closed. */
+int collab_author_may_write(uint32_t author, int slot) {
+    int at, i, rat;
+    const CollabMember *m;
+    if (slot<0 || slot>=CP_SLOTS_MAX) return 0;
+    at=collab_member_find(author);
+    if (at<0) return 0;
+    m=&collab_members[at];
+    if (!m->verified) return 0;
+    if (m->is_owner || !strcmp(m->role,"owner")) return 1;
+    if (!strcmp(m->role,"listener")) return 0;
+    if (slot==0) return 1;
+    rat=collab_room_find(slot);
+    if (rat<0) return 1;
+    /* An announced owner (or share removal) the client has seen beats
+       stale last-writer attribution: only the announced owner, a share
+       entry, or no contrary announcement may write. */
+    if (collab_room[rat].has_aowner && collab_room[rat].aowner!=0 &&
+        collab_room[rat].aowner!=author) {
+        for (i=0;i<(int)collab_room[rat].acl_n;i++)
+            if (collab_room[rat].acl[i]==author) return 1;
+        return 0;
+    }
+    return 1;
+}
+int collab_can_write(int slot) {
+    if (!collab_joined_flag || !collab_have_self) return 0;
+    return collab_author_may_write(collab_self_member,slot);
+}
 static int collab_handle_eval(cJSON *obj) {
     const void *vo=obj;
     uint32_t slot32=0, author32=0;
@@ -1934,6 +2056,9 @@ static int collab_handle_eval(cJSON *obj) {
         /* Ghost members (no chain to the pinned root) may stay listed
            but their evals never apply. */
         if (!collab_members[at].verified) return 1;
+        /* Announced-ACL re-check (§13.5): drop writes the director should
+           never have relayed (see collab_author_may_write). */
+        if (!collab_author_may_write(author32,slot)) return 1;
         author_pk=collab_members[at].pk;
         b64len=strlen(enc);
         raw=malloc(b64len*3/4+4);
@@ -2046,9 +2171,7 @@ static int collab_handle_text(cJSON *obj) {
     }
     if (!strcmp(name,"room_updated")) {
         const cJSON *room=cJSON_GetObjectItemCaseSensitive(obj,"room");
-        const cJSON *solos=cJSON_IsObject(room)?
-            cJSON_GetObjectItemCaseSensitive(room,"solos_off"):NULL;
-        if (cJSON_IsBool(solos)) collab_solos_off_flag=cJSON_IsTrue(solos);
+        collab_apply_room_object(room);
         return 1;
     }
     if (!strcmp(name,"synced")) {
@@ -2423,6 +2546,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         const cJSON *epoch=cJSON_GetObjectItemCaseSensitive(room,"epoch");
         const cJSON *opk=cJSON_GetObjectItemCaseSensitive(room,"opk");
         size_t outlen=0;
+        collab_apply_room_object(room);
         if (cJSON_IsNumber(epoch) && epoch->valuedouble>=0 &&
             epoch->valuedouble<65536)
             collab_key_epoch_value=(uint16_t)epoch->valuedouble;
@@ -2688,6 +2812,12 @@ int collab_eval_send(int slot, const char *body, char *err, size_t errlen) {
         collab_fail(err,errlen,"collab: body exceeds 256 KiB");
         return 0;
     }
+    /* Local first: listeners never write, and editors need the slot to be
+       theirs, shared or unclaimed. The director enforces the same rule. */
+    if (!collab_can_write(slot)) {
+        collab_fail(err,errlen,"collab: slot is not writable for you");
+        return 0;
+    }
     seq=++collab_author_seq[slot];
     if (!seq) seq=++collab_author_seq[slot];
     json=ccr_eval_json(slot,seq,body);
@@ -2794,6 +2924,236 @@ int collab_send_tempo(double cps, char *err, size_t errlen) {
     ok=collab_send_json(msg);
     cJSON_Delete(msg);
     if (!ok) collab_fail(err,errlen,"collab: tempo_req send failed");
+    return ok;
+}
+/* Shared sender for slot_create/slot_update/slot_delete. The director
+   enforces owner/ACL/role rules; the client pre-checks the obvious local
+   cases (listener self, unwritable roster state) for a fast error. */
+static int collab_send_slot_op(cJSON *msg, int slot, char *err,
+    size_t errlen) {
+    int ok;
+    if (!collab_transport || !collab_joined_flag) {
+        cJSON_Delete(msg);
+        collab_fail(err,errlen,"collab: join a room first");
+        return 0;
+    }
+    if (slot<0 || slot>=CP_SLOTS_MAX) {
+        cJSON_Delete(msg);
+        collab_fail(err,errlen,"collab: slot 0-15 required");
+        return 0;
+    }
+    if (!msg) {
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    ok=collab_send_json(msg);
+    cJSON_Delete(msg);
+    if (!ok) collab_fail(err,errlen,"collab: slot op send failed");
+    return ok;
+}
+/* Seals a slot name the way the roster opener expects: type-3 record
+   under the room control subkey, verified against the signing member.
+   Names travel sealed (§14.5); the director only routes the blob. */
+static char *collab_seal_slot_name(int slot, const char *name) {
+    uint8_t *enc=NULL;
+    size_t enclen=0, length;
+    char *out=NULL;
+    if (!name || (length=strlen(name))==0 || length>COLLAB_ROOM_NAME_MAX)
+        return NULL;
+    if (!ccr_seal_ctrl(collab_sub_ctrl,collab_roomid,
+            collab_key_epoch_value,CCR_CTRL_SLOT_NAME,(uint16_t)slot,
+            collab_self_pk,collab_self_sk,(const uint8_t *)name,length,
+            &enc,&enclen)) {
+        return NULL;
+    }
+    out=collab_b64enc(enc,enclen);
+    sodium_memzero(enc,enclen);
+    free(enc);
+    return out;
+}
+/* Moderation UI backing (§7, §13.5): create/rename/delete/share/mute a
+   slot. owner_or_zero 0 means self (the default); naming a slot owned by
+   someone else is refused locally because the roster opener verifies the
+   name against the owner's key. share replaces the whole write list;
+   share NULL/0 keeps the director default (owner alone on create). */
+int collab_slot_create(int slot, const char *name, uint32_t owner_or_zero,
+    const uint32_t *share, size_t share_n, char *err, size_t errlen) {
+    cJSON *msg=NULL;
+    if (!collab_transport || !collab_joined_flag || !collab_have_keys) {
+        collab_fail(err,errlen,"collab: join a room first");
+        return 0;
+    }
+    if (slot<0 || slot>=CP_SLOTS_MAX) {
+        collab_fail(err,errlen,"collab: slot 0-15 required");
+        return 0;
+    }
+    if (share_n>16) {
+        collab_fail(err,errlen,"collab: at most 16 shares");
+        return 0;
+    }
+    if (name && (owner_or_zero!=0 && owner_or_zero!=collab_self_member)) {
+        collab_fail(err,errlen,"collab: only the owner names their slot");
+        return 0;
+    }
+    msg=cJSON_CreateObject();
+    if (!msg) {
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    cJSON_AddStringToObject(msg,"t","slot_create");
+    cJSON_AddNumberToObject(msg,"slot",(double)slot);
+    if (name) {
+        char *sealed=collab_seal_slot_name(slot,name);
+        if (!sealed) {
+            cJSON_Delete(msg);
+            collab_fail(err,errlen,"collab: bad slot name");
+            return 0;
+        }
+        cJSON_AddStringToObject(msg,"slot_name",sealed);
+        free(sealed);
+    }
+    if (owner_or_zero) cJSON_AddNumberToObject(msg,"owner",
+        (double)owner_or_zero);
+    if (share && share_n) {
+        cJSON *acl=cJSON_CreateObject(), *write=cJSON_CreateArray();
+        size_t i;
+        if (!acl || !write) {
+            cJSON_Delete(acl);
+            cJSON_Delete(write);
+            cJSON_Delete(msg);
+            collab_fail(err,errlen,"collab: out of memory");
+            return 0;
+        }
+        for (i=0;i<share_n;i++)
+            cJSON_AddItemToArray(write,
+                cJSON_CreateNumber((double)share[i]));
+        cJSON_AddItemToObject(acl,"write",write);
+        cJSON_AddItemToObject(msg,"acl",acl);
+    }
+    return collab_send_slot_op(msg,slot,err,errlen);
+}
+int collab_slot_rename(int slot, const char *name, char *err,
+    size_t errlen) {
+    cJSON *msg=NULL;
+    char *sealed=NULL;
+    if (!collab_transport || !collab_joined_flag || !collab_have_keys) {
+        collab_fail(err,errlen,"collab: join a room first");
+        return 0;
+    }
+    sealed=collab_seal_slot_name(slot,name);
+    if (!sealed) {
+        collab_fail(err,errlen,"collab: bad slot name");
+        return 0;
+    }
+    msg=cJSON_CreateObject();
+    if (!msg) {
+        free(sealed);
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    cJSON_AddStringToObject(msg,"t","slot_update");
+    cJSON_AddNumberToObject(msg,"slot",(double)slot);
+    cJSON_AddStringToObject(msg,"slot_name",sealed);
+    free(sealed);
+    return collab_send_slot_op(msg,slot,err,errlen);
+}
+int collab_slot_set_muted(int slot, int muted, char *err, size_t errlen) {
+    cJSON *msg=cJSON_CreateObject();
+    if (!msg) {
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    cJSON_AddStringToObject(msg,"t","slot_update");
+    cJSON_AddNumberToObject(msg,"slot",(double)slot);
+    if (muted) cJSON_AddTrueToObject(msg,"muted");
+    else cJSON_AddFalseToObject(msg,"muted");
+    return collab_send_slot_op(msg,slot,err,errlen);
+}
+int collab_slot_share(int slot, const uint32_t *member_ids, size_t n,
+    char *err, size_t errlen) {
+    cJSON *msg=NULL, *acl=NULL, *write=NULL;
+    size_t i;
+    if (n>16) {
+        collab_fail(err,errlen,"collab: at most 16 shares");
+        return 0;
+    }
+    msg=cJSON_CreateObject();
+    acl=cJSON_CreateObject();
+    write=cJSON_CreateArray();
+    if (!msg || !acl || !write) {
+        cJSON_Delete(msg);
+        cJSON_Delete(acl);
+        cJSON_Delete(write);
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    for (i=0;i<n;i++)
+        cJSON_AddItemToArray(write,cJSON_CreateNumber((double)member_ids[i]));
+    cJSON_AddItemToObject(acl,"write",write);
+    cJSON_AddStringToObject(msg,"t","slot_update");
+    cJSON_AddNumberToObject(msg,"slot",(double)slot);
+    cJSON_AddItemToObject(msg,"acl",acl);
+    return collab_send_slot_op(msg,slot,err,errlen);
+}
+int collab_slot_delete(int slot, char *err, size_t errlen) {
+    cJSON *msg=cJSON_CreateObject();
+    if (!msg) {
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    cJSON_AddStringToObject(msg,"t","slot_delete");
+    cJSON_AddNumberToObject(msg,"slot",(double)slot);
+    return collab_send_slot_op(msg,slot,err,errlen);
+}
+/* Room policy (owner only, §7 room_update). Quantum [0,1] means live. */
+int collab_room_set_locked(int locked, char *err, size_t errlen) {
+    cJSON *msg=NULL;
+    int ok;
+    if (!collab_transport || !collab_joined_flag) {
+        collab_fail(err,errlen,"collab: join a room first");
+        return 0;
+    }
+    msg=cJSON_CreateObject();
+    if (!msg) {
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    cJSON_AddStringToObject(msg,"t","room_update");
+    if (locked) cJSON_AddTrueToObject(msg,"locked");
+    else cJSON_AddFalseToObject(msg,"locked");
+    ok=collab_send_json(msg);
+    cJSON_Delete(msg);
+    if (!ok) collab_fail(err,errlen,"collab: room_update send failed");
+    return ok;
+}
+int collab_room_set_quantum(uint64_t num, unsigned den, char *err,
+    size_t errlen) {
+    cJSON *msg=NULL, *q=NULL;
+    int ok;
+    if (!collab_transport || !collab_joined_flag) {
+        collab_fail(err,errlen,"collab: join a room first");
+        return 0;
+    }
+    if (num>=9007199254740992ULL || (den!=1 && den!=2 && den!=4 &&
+            den!=8 && den!=16 && den!=32 && den!=64)) {
+        collab_fail(err,errlen,"collab: bad quantum");
+        return 0;
+    }
+    msg=cJSON_CreateObject();
+    q=cJSON_CreateArray();
+    if (!msg || !q) {
+        cJSON_Delete(msg);
+        cJSON_Delete(q);
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    cJSON_AddItemToArray(q,cJSON_CreateNumber((double)num));
+    cJSON_AddItemToArray(q,cJSON_CreateNumber((double)den));
+    cJSON_AddStringToObject(msg,"t","room_update");
+    cJSON_AddItemToObject(msg,"quantum",q);
+    ok=collab_send_json(msg);
+    cJSON_Delete(msg);
+    if (!ok) collab_fail(err,errlen,"collab: room_update send failed");
     return ok;
 }
 /* Owner-signed tempo holder list (Q2): replaces the whole set, so an
@@ -3085,6 +3445,16 @@ const char *collab_room_id(void) {
 }
 int collab_solos_off(void) {
     return collab_solos_off_flag?1:0;
+}
+int collab_room_locked(void) {
+    return collab_locked_flag?1:0;
+}
+/* Current room quantum ([0,1] is live). Returns nonzero and fills the
+   pair when joined (always valid: live by default). */
+int collab_room_quantum(uint64_t *num, unsigned *den) {
+    if (num) *num=collab_quantum_num;
+    if (den) *den=collab_quantum_den;
+    return collab_joined_flag?1:0;
 }
 uint16_t collab_key_epoch(void) {
     return collab_key_epoch_value;

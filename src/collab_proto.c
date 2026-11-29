@@ -14,6 +14,7 @@ static const CpTypeName type_names[] = {
     {"rekey",CP_T_REKEY},{"rekey_ack",CP_T_REKEY_ACK},
     {"room_update",CP_T_ROOM_UPDATE},{"room_delete",CP_T_ROOM_DELETE},
     {"sealed_msg",CP_T_SEALED_MSG},{"leave",CP_T_LEAVE},
+    {"profile_update",CP_T_PROFILE_UPDATE},
     {"welcome",CP_T_WELCOME},{"auth_ok",CP_T_AUTH_OK},{"joined",CP_T_JOINED},
     {"synced",CP_T_SYNCED},{"pong",CP_T_PONG},{"clock",CP_T_CLOCK},
     {"eval",CP_T_EVAL},{"snapshot_req",CP_T_SNAPSHOT_REQ},

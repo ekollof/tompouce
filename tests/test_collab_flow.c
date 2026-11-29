@@ -197,24 +197,38 @@ static cJSON *raw_recv(RawClient *c, int timeout_ms) {
 }
 static void raw_send_json(RawClient *c, cJSON *obj) {
     char *text=cJSON_PrintUnformatted(obj);
-    assert(text);
-    assert(raw_send(c,text,strlen(text),0));
+    if (!text) {
+        fprintf(stderr,"collab flow: no text\n");
+        exit(1);
+    }
+    if (!raw_send(c,text,strlen(text),0)) {
+        fprintf(stderr,"collab flow: raw send failed\n");
+        free(text);
+        exit(1);
+    }
     free(text);
 }
-static cJSON *raw_expect(RawClient *c, const char *want, int timeout_ms) {
+static cJSON *raw_expect(RawClient *c, const char *want, int timeout_ms,
+    int line) {
     cJSON *obj=raw_recv(c,timeout_ms);
     const cJSON *type;
-    assert(obj);
+    if (!obj) {
+        fprintf(stderr,"collab flow: timed out waiting for %s (line %d)\n",
+            want,line);
+        exit(1);
+    }
     type=cJSON_GetObjectItemCaseSensitive(obj,"t");
     if (!cJSON_IsString(type) || strcmp(type->valuestring,want)) {
         char *dump=cJSON_PrintUnformatted(obj);
-        fprintf(stderr,"expected %s, got %s\n",want,dump?dump:"null");
+        fprintf(stderr,"expected %s, got %s (line %d)\n",want,
+            dump?dump:"null",line);
         free(dump);
         cJSON_Delete(obj);
-        assert(0);
+        exit(1);
     }
     return obj;
 }
+#define RAW_EXPECT(c, want, ms) (fprintf(stderr,"flow: await %s\n",want), raw_expect(c, want, ms, __LINE__))
 static void b64e(const uint8_t *in, size_t len, char *out, size_t cap) {
     assert(cp_b64_encode(in,len,out,cap)>0 || len==0);
 }
@@ -227,6 +241,8 @@ int main(void) {
     CollabConfig cfg;
     uint8_t admission[32];
     uint8_t bob_pk[32], bob_sk[64], bob_sub[32], bob_challenge[32];
+    uint8_t alice_pk[32];
+    int have_alice_pk=0;
     uint64_t bob_seq=0, eval_seq=0;
     double eval_cycle=0;
     RawClient bob;
@@ -363,7 +379,7 @@ int main(void) {
         raw_send_json(&bob,hello);
         cJSON_Delete(hello);
     }
-    msg=raw_expect(&bob,"welcome",10000);
+    msg=RAW_EXPECT(&bob,"welcome",10000);
     {
         const cJSON *ch=cJSON_GetObjectItemCaseSensitive(msg,"challenge");
         size_t outlen=0;
@@ -399,7 +415,7 @@ int main(void) {
         raw_send_json(&bob,auth);
         cJSON_Delete(auth);
     }
-    msg=raw_expect(&bob,"auth_ok",10000);
+    msg=RAW_EXPECT(&bob,"auth_ok",10000);
     cJSON_Delete(msg);
     {
         /* Bob's profile is opaque to the director; send a dummy blob so
@@ -411,10 +427,47 @@ int main(void) {
         raw_send_json(&bob,join);
         cJSON_Delete(join);
     }
-    msg=raw_expect(&bob,"joined",10000);
+    {
+        /* Blocking reads with a kernel timeout, like the loopback
+           harness: libcurl may already hold complete frames, which
+           poll() on the socket cannot see. Never pre-poll; just read. */
+        curl_socket_t sock=CURL_SOCKET_BAD;
+        struct timeval timeout;
+        CHECK(curl_easy_getinfo(bob.handle,CURLINFO_ACTIVESOCKET,
+            &sock)==CURLE_OK,"activesocket");
+        CHECK(sock!=CURL_SOCKET_BAD,"socket");
+        timeout.tv_sec=10;
+        timeout.tv_usec=0;
+        CHECK(setsockopt(sock,SOL_SOCKET,SO_RCVTIMEO,&timeout,
+            sizeof(timeout))==0,"rcvtimeo");
+        CHECK(setsockopt(sock,SOL_SOCKET,SO_SNDTIMEO,&timeout,
+            sizeof(timeout))==0,"sndtimeo");
+    }
+    msg=RAW_EXPECT(&bob,"joined",10000);
+    {
+        /* Save Alice's pk for later seal verification. */
+        const cJSON *members=cJSON_GetObjectItemCaseSensitive(msg,"members");
+        const cJSON *entry=NULL;
+        CHECK(cJSON_IsArray(members),"joined members");
+        cJSON_ArrayForEach(entry,members) {
+            const cJSON *mid=cJSON_GetObjectItemCaseSensitive(entry,
+                "member");
+            const cJSON *mpk=cJSON_GetObjectItemCaseSensitive(entry,"pk");
+            size_t outlen=0;
+            if (cJSON_IsNumber(mid) && mid->valuedouble==1 &&
+                cJSON_IsString(mpk) && mpk->valuestring &&
+                cp_b64_decode(mpk->valuestring,alice_pk,sizeof(alice_pk),
+                    &outlen) &&
+                outlen==sizeof(alice_pk)) {
+                have_alice_pk=1;
+            }
+        }
+        CHECK(have_alice_pk,"alice pk learned");
+    }
     cJSON_Delete(msg);
-    msg=raw_expect(&bob,"synced",15000);
+    msg=RAW_EXPECT(&bob,"synced",15000);
     cJSON_Delete(msg);
+    fprintf(stderr,"flow: bob joined\n");
     /* Alice learns Bob with a fallback nick: the dummy profile cannot
        verify, so it never renders. */
     {
@@ -454,7 +507,7 @@ int main(void) {
         raw_send_json(&bob,req);
         cJSON_Delete(req);
     }
-    msg=raw_expect(&bob,"eval",10000);
+    msg=RAW_EXPECT(&bob,"eval",10000);
     {
         const cJSON *seq=cJSON_GetObjectItemCaseSensitive(msg,"eval_seq");
         const cJSON *at=cJSON_GetObjectItemCaseSensitive(msg,"at_cycle");
@@ -471,13 +524,16 @@ int main(void) {
         CHECK(cJSON_IsString(enc),"enc");
     }
     cJSON_Delete(msg);
+    fprintf(stderr,"flow: bob eval broadcast (seq %llu)\n",
+        (unsigned long long)eval_seq);
     {
         int tries;
         for (tries=0;tries<50 && collab_last_eval_seq()<eval_seq;tries++)
             CHECK(collab_poll(2000)>=0,"alice eval poll");
         CHECK(collab_last_eval_seq()==eval_seq,"alice applied");
     }
-    msg=raw_expect(&bob,"ack",10000);
+    fprintf(stderr,"flow: alice applied\n");
+    msg=RAW_EXPECT(&bob,"ack",10000);
     {
         const cJSON *ref=cJSON_GetObjectItemCaseSensitive(msg,"ref");
         CHECK(cJSON_IsNumber(ref) &&
@@ -567,6 +623,233 @@ int main(void) {
         }
     }
     free(bob_good_enc);
+    /* Nick change: Alice's sealed profile_update reaches Bob, verifies
+       against her key, and renders her new nick. */
+    {
+        char err[256]="";
+        const cJSON *profile=NULL;
+        const char *enc=NULL;
+        uint8_t *raw=NULL, *plain=NULL;
+        size_t rawlen=0, plainlen=0, b64len=0;
+        char nick[64]="", color[64]="";
+        CHECK(collab_nick_set("alice-flow",err,sizeof(err)),"alice nick");
+        CHECK(collab_send_profile_update(err,sizeof(err)),"profile send");
+        msg=RAW_EXPECT(&bob,"member_updated",10000);
+        {
+            const cJSON *member=cJSON_GetObjectItemCaseSensitive(msg,
+                "member");
+            profile=cJSON_IsObject(member)?
+                cJSON_GetObjectItemCaseSensitive(member,"profile"):NULL;
+        }
+        CHECK(cJSON_IsString(profile),"updated profile");
+        enc=profile->valuestring;
+        b64len=strlen(enc);
+        raw=malloc(b64len*3/4+4);
+        CHECK(raw!=NULL,"oom");
+        CHECK(cp_b64_decode(enc,raw,b64len*3/4+4,&rawlen),"profile b64");
+        CHECK(ccr_open_ctrl_typed(bob_sub,TEST_ROOM,0,CCR_CTRL_PROFILE,0,
+            alice_pk,raw,rawlen,&plain,&plainlen,NULL,NULL,NULL)==1,
+            "profile open");
+        free(raw);
+        CHECK(ccr_profile_parse((const char *)plain,plainlen,nick,
+            sizeof(nick),color,sizeof(color)),"profile parse");
+        CHECK(!strcmp(nick,"alice-flow"),"profile nick");
+        sodium_memzero(plain,plainlen);
+        free(plain);
+        cJSON_Delete(msg);
+    }
+    /* Solos override: owner switches soloing off, both branches play;
+       back on, only the solo branch plays. */
+    fprintf(stderr,"flow: solos off send\n");
+    CHECK(collab_send_solos_off(1,err,sizeof(err)),"solos off send");
+    msg=RAW_EXPECT(&bob,"room_updated",10000);
+    {
+        const cJSON *room=cJSON_GetObjectItemCaseSensitive(msg,"room");
+        const cJSON *solos=cJSON_IsObject(room)?
+            cJSON_GetObjectItemCaseSensitive(room,"solos_off"):NULL;
+        CHECK(cJSON_IsTrue(solos),"solos off broadcast");
+    }
+    cJSON_Delete(msg);
+    {
+        int tries;
+        for (tries=0;tries<20 && !collab_solos_off();tries++)
+            CHECK(collab_poll(1000)>=0,"alice solos poll");
+        CHECK(collab_solos_off(),"alice stores solos off");
+    }
+    {
+        /* Bob sends a solo plus a plain branch in one body. */
+        char *json=ccr_eval_json(1,++bob_seq,
+            "$: note(60).s('sine')\nS1$: note(64).s('sine')");
+        uint8_t *enc=NULL, nonce[24];
+        size_t enclen=0, k;
+        cJSON *req=NULL;
+        char *b64;
+        CHECK(json!=NULL,"solo eval json");
+        for (k=0;k<sizeof(nonce);k++) nonce[k]=(uint8_t)(0xd0+k);
+        CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,CCR_CTRL_EVAL,1,
+            bob_pk,bob_sk,nonce,(const uint8_t *)json,strlen(json),&enc,
+            &enclen),"solo seal");
+        free(json);
+        b64=malloc(4*((enclen+2)/3)+1);
+        CHECK(b64!=NULL,"oom");
+        b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+        sodium_memzero(enc,enclen);
+        free(enc);
+        req=cJSON_CreateObject();
+        cJSON_AddStringToObject(req,"t","eval_req");
+        cJSON_AddNumberToObject(req,"slot",1);
+        cJSON_AddStringToObject(req,"enc",b64);
+        free(b64);
+        raw_send_json(&bob,req);
+        cJSON_Delete(req);
+    }
+    fprintf(stderr,"flow: solos eval sent\n");
+    msg=RAW_EXPECT(&bob,"eval",10000);
+    cJSON_Delete(msg);
+    {
+        int tries;
+        uint64_t before=collab_last_eval_seq();
+        for (tries=0;tries<50 && collab_last_eval_seq()==before;tries++)
+            CHECK(collab_poll(2000)>=0,"alice solo poll");
+        CHECK(collab_last_eval_seq()>before,"solo eval applied");
+    }
+    fprintf(stderr,"flow: solos eval #%llu live\n",
+        (unsigned long long)collab_last_eval_seq());
+    msg=RAW_EXPECT(&bob,"ack",10000);
+    cJSON_Delete(msg);
+    run_ticks(109.5,150);
+    {
+        TaggedKey keys[64];
+        int n=drain_tagged(keys,64), saw60=0, saw64=0;
+        for (i=0;i<n;i++) {
+            if (keys[i].slot!=1) continue;
+            if (keys[i].freq>261 && keys[i].freq<262) saw60=1;
+            if (keys[i].freq>329 && keys[i].freq<330) saw64=1;
+        }
+        if (!saw60 || !saw64) {
+            fprintf(stderr,"solos-off: %d events",n);
+            for (i=0;i<n && i<24;i++)
+                fprintf(stderr," (%.2f,%.1f,s%d)",keys[i].time,
+                    keys[i].freq,keys[i].slot);
+            fprintf(stderr,"\n");
+        }
+        CHECK(saw60 && saw64,"solos off plays both");
+    }
+    CHECK(collab_send_solos_off(0,err,sizeof(err)),"solos on send");
+    msg=RAW_EXPECT(&bob,"room_updated",10000);
+    cJSON_Delete(msg);
+    {
+        int tries;
+        for (tries=0;tries<20 && collab_solos_off();tries++)
+            CHECK(collab_poll(1000)>=0,"alice solos poll");
+        CHECK(!collab_solos_off(),"alice stores solos on");
+    }
+    {
+        /* Same body, new author seq: only the S1$ branch survives. */
+        char *json=ccr_eval_json(1,++bob_seq,
+            "$: note(60).s('sine')\nS1$: note(64).s('sine')");
+        uint8_t *enc=NULL, nonce[24];
+        size_t enclen=0, k;
+        cJSON *req=NULL;
+        char *b64;
+        CHECK(json!=NULL,"solo eval json");
+        for (k=0;k<sizeof(nonce);k++) nonce[k]=(uint8_t)(0xe0+k);
+        CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,CCR_CTRL_EVAL,1,
+            bob_pk,bob_sk,nonce,(const uint8_t *)json,strlen(json),&enc,
+            &enclen),"solo seal");
+        free(json);
+        b64=malloc(4*((enclen+2)/3)+1);
+        CHECK(b64!=NULL,"oom");
+        b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+        sodium_memzero(enc,enclen);
+        free(enc);
+        req=cJSON_CreateObject();
+        cJSON_AddStringToObject(req,"t","eval_req");
+        cJSON_AddNumberToObject(req,"slot",1);
+        cJSON_AddStringToObject(req,"enc",b64);
+        free(b64);
+        raw_send_json(&bob,req);
+        cJSON_Delete(req);
+    }
+    fprintf(stderr,"flow: resolo eval sent\n");
+    msg=RAW_EXPECT(&bob,"eval",10000);
+    cJSON_Delete(msg);
+    {
+        int tries;
+        uint64_t before=collab_last_eval_seq();
+        for (tries=0;tries<50 && collab_last_eval_seq()==before;tries++)
+            CHECK(collab_poll(2000)>=0,"alice resolo poll");
+    }
+    msg=RAW_EXPECT(&bob,"ack",10000);
+    cJSON_Delete(msg);
+    drain_tagged((TaggedKey[64]){0},0);
+    run_ticks(124.5,60);
+    {
+        TaggedKey keys[64];
+        int n=drain_tagged(keys,64), saw60=0, saw64=0;
+        for (i=0;i<n;i++) {
+            if (keys[i].slot!=1) continue;
+            if (keys[i].freq>261 && keys[i].freq<262) saw60=1;
+            if (keys[i].freq>329 && keys[i].freq<330) saw64=1;
+        }
+        if (!saw64 || saw60)
+            fprintf(stderr,"solos-on: %d events saw60=%d\n",n,saw60);
+        CHECK(saw64 && !saw60,"solos on filters");
+    }
+    /* Tempo: the owner's request takes effect (Bob sees the clock), a
+       non-owner request is refused. */
+    CHECK(collab_send_tempo(0.6,err,sizeof(err)),"tempo send");
+    msg=RAW_EXPECT(&bob,"clock",10000);
+    {
+        const cJSON *clock=cJSON_GetObjectItemCaseSensitive(msg,"clock");
+        const cJSON *next=cJSON_IsObject(clock)?
+            cJSON_GetObjectItemCaseSensitive(clock,"next"):NULL;
+        const cJSON *cps=cJSON_IsObject(next)?
+            cJSON_GetObjectItemCaseSensitive(next,"cps"):NULL;
+        if (!cJSON_IsNumber(cps) || cps->valuedouble!=0.6) {
+            char *dump=cJSON_PrintUnformatted(msg);
+            fprintf(stderr,"clock frame: %s\n",dump?dump:"null");
+            free(dump);
+        }
+        CHECK(cJSON_IsNumber(cps) && cps->valuedouble==0.6,"clock cps");
+    }
+    cJSON_Delete(msg);
+    {
+        cJSON *req=cJSON_CreateObject();
+        cJSON_AddStringToObject(req,"t","tempo_req");
+        cJSON_AddNumberToObject(req,"cps",0.7);
+        raw_send_json(&bob,req);
+        cJSON_Delete(req);
+        msg=RAW_EXPECT(&bob,"error",10000);
+        {
+            const cJSON *code=cJSON_GetObjectItemCaseSensitive(msg,"code");
+            CHECK(cJSON_IsString(code) &&
+                !strcmp(code->valuestring,"perm"),"tempo perm");
+        }
+        cJSON_Delete(msg);
+    }
+    /* Leave: Alice's departure relays to Bob. */
+    CHECK(collab_leave_room(),"leave");
+    msg=RAW_EXPECT(&bob,"member_left",10000);
+    {
+        const cJSON *member=cJSON_GetObjectItemCaseSensitive(msg,"member");
+        const cJSON *mid=cJSON_IsObject(member)?
+            cJSON_GetObjectItemCaseSensitive(member,"member"):NULL;
+        CHECK(cJSON_IsNumber(mid) && mid->valuedouble==1,"left id");
+    }
+    cJSON_Delete(msg);
+    /* Room id generation: shape-checked, distinct, valid. */
+    {
+        char id1[27], id2[27];
+        uint8_t key1[32], key2[32];
+        CHECK(collab_generate_room(id1,key1),"gen room");
+        CHECK(collab_generate_room(id2,key2),"gen room");
+        CHECK(strlen(id1)==26 && ccr_room_ok(id1),"room id shape");
+        CHECK(strcmp(id1,id2) && memcmp(key1,key2,sizeof(key1)),
+            "room ids unique");
+        sodium_memzero(key1,sizeof(key1));
+        sodium_memzero(key2,sizeof(key2));
+    }
     curl_easy_cleanup(bob.handle);
     collab_disconnect();
     sodium_memzero(bob_sk,sizeof(bob_sk));

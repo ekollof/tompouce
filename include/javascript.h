@@ -40,6 +40,9 @@ JsProfile js_profile_remote(void);
 JsProgram *javascript_compile_slots(const CollabSlotText *slots, int nslots,
     double bpm, JsProgram *previous, const JsProfile *profile,
     cJSON **metadata, char *error, int errorlen);
+JsProgram *javascript_compile_slots_ex(const CollabSlotText *slots,
+    int nslots, double bpm, JsProgram *previous, const JsProfile *profile,
+    int solos_off, cJSON **metadata, char *error, int errorlen);
 void javascript_free(JsProgram *program);
 void javascript_retain(JsProgram *program);
 /* Diagnostics: 1 when this program's queries run in a separate worker. */

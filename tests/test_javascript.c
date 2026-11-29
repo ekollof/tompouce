@@ -992,6 +992,33 @@ static void test_collab_slots(void) {
         assert(below && above);
         javascript_free(program);
     }
+    /* Room-wide solos override: with solos off every branch plays;
+       with solos on only S-branches play. */
+    {
+        CollabSlotText slots[]={{0,"$: note(60).s('sine')\nS1$: note(64).s('sine')"}};
+        cJSON *metadata=NULL;
+        JsProgram *program=javascript_compile_slots_ex(slots,1,120,NULL,
+            &remote,1,&metadata,error,sizeof(error));
+        if (!program) fprintf(stderr,"slots solos off: %s\n",error);
+        assert(program);
+        cJSON_Delete(metadata);
+        cJSON *haps=javascript_query(program,0,1);
+        assert(cJSON_IsArray(haps) && cJSON_GetArraySize(haps)==2);
+        cJSON_Delete(haps); javascript_free(program);
+        program=javascript_compile_slots_ex(slots,1,120,NULL,&remote,0,
+            &metadata,error,sizeof(error));
+        if (!program) fprintf(stderr,"slots solos on: %s\n",error);
+        assert(program);
+        cJSON_Delete(metadata);
+        haps=javascript_query(program,0,1);
+        assert(cJSON_IsArray(haps) && cJSON_GetArraySize(haps)==1);
+        {
+            const cJSON *value=cJSON_GetObjectItemCaseSensitive(
+                cJSON_GetArrayItem(haps,0),"value");
+            assert(cJSON_GetObjectItemCaseSensitive(value,"note")->valueint==64);
+        }
+        cJSON_Delete(haps); javascript_free(program);
+    }
     /* API misuse fails the whole compile. */
     {
         CollabSlotText dup[]={{0,"$: note(60)"},{0,"$: note(64)"}};

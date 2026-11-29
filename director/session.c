@@ -1158,6 +1158,30 @@ static void handle_slot_delete(DirectorSession *s, const CpMsg *msg) {
     }
     if (msg->has_id) send_ack(s,msg->id);
 }
+/* --- profile_update: sealed cosmetic rename; the director stores the
+   blob and relays it as member_updated without ever seeing the nick. */
+static void handle_profile_update(DirectorSession *s, const CpMsg *msg) {
+    const void *obj=msg->owned;
+    const char *enc=NULL;
+    char *copy;
+    size_t n;
+    if (!s->member) {
+        send_error(s,CP_E_PERM,"auth required",msg->has_id,msg->id);
+        return;
+    }
+    if (!cp_get_string(obj,"enc",&enc,DIRECTOR_PROFILE_MAX) || !enc) {
+        send_error(s,CP_E_SCHEMA,"enc required",msg->has_id,msg->id);
+        return;
+    }
+    n=strlen(enc);
+    copy=malloc(n+1);
+    if (!copy) return;
+    memcpy(copy,enc,n+1);
+    free(s->member->profile);
+    s->member->profile=copy;
+    send_member_event(s->room,"member_updated",s->member,s);
+    if (msg->has_id) send_ack(s,msg->id);
+}
 /* --- room_update / room_delete (owner only) --- */
 static void handle_room_update(DirectorSession *s, const CpMsg *msg) {
     const void *obj=msg->owned;
@@ -1317,7 +1341,7 @@ static int is_client_type(CpType type) {
     case CP_T_INVITE_REVOKE: case CP_T_INVITE_LIST: case CP_T_MEMBER_KICK:
     case CP_T_MEMBER_BAN: case CP_T_REKEY: case CP_T_REKEY_ACK:
     case CP_T_ROOM_UPDATE: case CP_T_ROOM_DELETE: case CP_T_SEALED_MSG:
-    case CP_T_LEAVE:
+    case CP_T_LEAVE: case CP_T_PROFILE_UPDATE:
         return 1;
     default:
         break;
@@ -1387,6 +1411,9 @@ static void dispatch_control(DirectorSession *s, const CpMsg *msg,
         break;
     case CP_T_LEAVE:
         handle_leave(s,msg);
+        break;
+    case CP_T_PROFILE_UPDATE:
+        handle_profile_update(s,msg);
         break;
     case CP_T_INVITE_CREATE: case CP_T_INVITE_REVOKE: case CP_T_INVITE_LIST:
     case CP_T_MEMBER_KICK: case CP_T_MEMBER_BAN: case CP_T_REKEY:

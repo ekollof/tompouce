@@ -1198,15 +1198,26 @@ green, docs updated. Milestones map to brief §19 phases.
 - [x] Provisional room→local cycle mapping at join (anchor epoch to the
       local cursor; past instants activate now). M4 replaces it with the
       clock filter (drift, tempo skew, cross-machine delay, late_by).
-- [ ] `/collab` command family and the F2 `/nick` command; `profile_update` /
-      `member_updated` flow; consent UI basics (allow/deny).
-- [ ] Room-wide solo union application incl. `solos_off`; no-plaintext-on-LAN
-      rules enforced client-side; MIDI output target plumbing (gate still
-      takes NULL and denies).
+- [ ] `/collab` command family and the F2 `/nick` command (done:
+      status/join/host/leave/allow/deny/tempo/solos + top-level `/nick`
+      with sealed `profile_update` send); `profile_update` /
+      `member_updated` flow (done: director relay added, client verify +
+      store, test covers forged-profile fallback); consent UI basics
+      (allow/deny) (done).
+- [x] Room-wide solo union application incl. `solos_off` (done:
+      `__compileSlots` flag, `collab_send_solos_off` owner command,
+      director broadcast, client apply; e2e flow test covers off/on).
+- [ ] No-plaintext-on-LAN rules enforced client-side; MIDI output target
+      plumbing (gate still takes NULL and denies); tempo grants (§14.2
+      owner-signed, needs M3 roles — director enforces owner-only now).
 - [ ] Acceptance: loopback two-client test (typing converges ≤ 200 ms,
       same `at_cycle`, `room_us` within 20 ms, bad-signature/tampered frames
       dropped), nick generation/persistence/propagation, `test-security`
-      extended.
+      extended. Covered so far: eval fan-out with the same instant (old +
+      new loopback), tamper drops (binary sig + sealed control/frame matrix
+      + flow drop paths), nick generation/persistence/propagation (incl. the
+      profile_update verify roundtrip). Typing convergence waits on the
+      shared document (M-later); `test-security` targets pass.
 
 ### M3 — Rooms and identity (later, brief Phase 2)
 

@@ -1105,7 +1105,7 @@ globalThis.__compile = async (code, bpm = 120, prebake = '') => {
    locationsBase maps each slot's local offsets into the composite source
    (slot texts joined with "\n"). A slot's all() transforms apply to the
    final stack in slot order; per-branch each() stays per slot. */
-globalThis.__compileSlots = async (slotsJson, bpm = 120, prebake = '') => {
+globalThis.__compileSlots = async (slotsJson, bpm = 120, prebake = '', solosOff = false) => {
   hydraWarned = false;
   resetPrebakes();
   midiMaps.clear();
@@ -1200,7 +1200,9 @@ globalThis.__compileSlots = async (slotsJson, bpm = 120, prebake = '') => {
       const label = bid.slice(bid.indexOf('/') + 1);
       return label.length > 1 && label.startsWith('S');
     };
-    const soloActive = merged.some(isSolo);
+    /* Room-wide solos override (§12.6): when the owner switched soloing
+       off, every branch plays and solo flags are inert. */
+    const soloActive = !solosOff && merged.some(isSolo);
     let pattern = merged.length
       ? core.stack(...merged.filter(branch => !soloActive || isSolo(branch)).map(([, p]) => p))
       : core.silence;

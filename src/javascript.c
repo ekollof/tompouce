@@ -1162,10 +1162,11 @@ static JsProgram *compile_program(const char *code, double bpm, JsProgram *previ
 /* Room composite compile for Jam mode (docs/multiplayer.md sections 6.2,
    9.4, 13.2). Texts are evaluated slot by slot in __compileSlots; a NULL
    profile fails safe to the remote profile. Bounds mirror the protocol caps
-   (§7): 1..32 slots, 256 KiB per slot, 1 MiB composite. */
-JsProgram *javascript_compile_slots(const CollabSlotText *slots, int nslots,
-    double bpm, JsProgram *previous, const JsProfile *profile,
-    cJSON **metadata, char *error, int errorlen) {
+   (§7): 1..32 slots, 256 KiB per slot, 1 MiB composite. solos_off carries
+   the owner's room-wide solo override (§12.6): solo flags go inert. */
+JsProgram *javascript_compile_slots_ex(const CollabSlotText *slots,
+    int nslots, double bpm, JsProgram *previous, const JsProfile *profile,
+    int solos_off, cJSON **metadata, char *error, int errorlen) {
     if (metadata) *metadata = NULL;
     if (error && errorlen > 0) snprintf(error, (size_t)errorlen, "could not initialize JavaScript runtime");
     JsProfile prof = profile ? *profile : js_profile_remote();
@@ -1258,13 +1259,14 @@ JsProgram *javascript_compile_slots(const CollabSlotText *slots, int nslots,
         if (!prebake) { javascript_free(p); free(slotstext); return NULL; }
         p->prebake_bytes = 0;
     }
-    JSValue args[3] = {JS_NewString(ctx, slotstext),JS_NewFloat64(ctx,isfinite(bpm) ? bpm : 120),
-        JS_NewStringLen(ctx,prebake,prebake_length)};
+    JSValue args[4] = {JS_NewString(ctx, slotstext),JS_NewFloat64(ctx,isfinite(bpm) ? bpm : 120),
+        JS_NewStringLen(ctx,prebake,prebake_length),
+        JS_NewBool(ctx,solos_off?1:0)};
     free(slotstext);
     /* Keep the confined text for the worker; javascript_free owns it now. */
     p->prebake_source = prebake;
     JsProgram *done = finish_compile(p, p->source, bpm, prof.force_quickjs,
-        "__compileSlots", args, 3, metadata, error, errorlen);
+        "__compileSlots", args, 4, metadata, error, errorlen);
     if (!done) return NULL;
     done->nslots = nslots;
     for (int i = 0; i < nslots; i++) {
@@ -1272,6 +1274,13 @@ JsProgram *javascript_compile_slots(const CollabSlotText *slots, int nslots,
         done->slot_bases[i] = bases[i];
     }
     return done;
+}
+
+JsProgram *javascript_compile_slots(const CollabSlotText *slots, int nslots,
+    double bpm, JsProgram *previous, const JsProfile *profile,
+    cJSON **metadata, char *error, int errorlen) {
+    return javascript_compile_slots_ex(slots,nslots,bpm,previous,profile,
+        0,metadata,error,errorlen);
 }
 
 JsProgram *javascript_compile(const char *code, double bpm, cJSON **metadata, char *error, int n) {

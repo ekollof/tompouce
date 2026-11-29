@@ -17,6 +17,9 @@
 #include "sampler.h"
 #include "midi.h"
 #include "songfile.h"
+#ifdef HAVE_COLLAB
+#include "collab.h"
+#endif
 #include "terminal_graphics.h"
 #include <cjson/cJSON.h>
 #include <poll.h>
@@ -3919,6 +3922,21 @@ static int do_evaluate(void) {
         snprintf(status_msg, sizeof(status_msg), "out of memory");
         return 0;
     }
+#ifdef HAVE_COLLAB
+    /* In a room, F5 is a shared eval: the director assigns the instant
+       and the broadcast stages it for everyone (M2). Local F5 stays. */
+    if (collab_joined()) {
+        char err[256]="";
+        int ok=collab_eval_send(0,buf,err,sizeof(err));
+        if (!ok)
+            snprintf(status_msg,sizeof(status_msg),"room eval failed: %s",
+                err[0]?err:"no reason");
+        else snprintf(status_msg,sizeof(status_msg),"eval sent to room");
+        note_synced(ok);
+        free(buf);
+        return ok;
+    }
+#endif
     if (!track_load_from_code(buf)) {
         snprintf(status_msg,sizeof(status_msg),"Evaluation failed; last playable pattern retained");
         note_synced(0);
@@ -4136,6 +4154,175 @@ static void state_save(void) {
     snprintf(project_path, sizeof(project_path), "%s", keep);
 }
 
+#ifdef HAVE_COLLAB
+/* Jam-mode commands (M2). Parsing stays trivial; the session logic
+   lives in collab.c and is covered by the loopback flow test. */
+static int collab_hex_key(const char *hex, uint8_t *out) {
+    size_t i;
+    if (!hex || strlen(hex)!=64) return 0;
+    for (i=0;i<32;i++) {
+        unsigned v=0;
+        int j;
+        for (j=0;j<2;j++) {
+            char c=hex[2*i+j];
+            unsigned d;
+            if (c>='0' && c<='9') d=(unsigned)(c-'0');
+            else if (c>='a' && c<='f') d=(unsigned)(c-'a'+10);
+            else if (c>='A' && c<='F') d=(unsigned)(c-'A'+10);
+            else return 0;
+            v=(v<<4)|d;
+        }
+        out[i]=(uint8_t)v;
+    }
+    return 1;
+}
+static CollabCap collab_cap_named(const char *name) {
+    if (!strcmp(name,"osc")) return COLLAB_CAP_OSC;
+    if (!strcmp(name,"midi")) return COLLAB_CAP_MIDI_OUT;
+    return (CollabCap)99;
+}
+static void collab_status_console(void) {
+    uint32_t members[16];
+    int slots[16];
+    int i, n, ns;
+    char nick[64];
+    log_console("Jam: state %s room %s self %u",
+        collab_state_string(collab_state()),
+        collab_room_id()[0]?collab_room_id():"-",
+        collab_joined()?collab_self_id():0);
+    if (!collab_joined()) return;
+    log_console("Jam: epoch %u solos %s eval_seq %llu",collab_key_epoch(),
+        collab_solos_off()?"off":"on",
+        (unsigned long long)collab_last_eval_seq());
+    n=collab_member_ids(members,16);
+    for (i=0;i<n;i++) {
+        collab_member_nick(members[i],nick,sizeof(nick));
+        log_console("Jam: member %u %s",members[i],nick);
+    }
+    ns=collab_room_slots(slots,16);
+    for (i=0;i<ns;i++) {
+        const char *e=collab_room_slot_error(slots[i]);
+        if (e) log_console("Jam: slot %d error: %s",slots[i],e);
+        else log_console("Jam: slot %d ok",slots[i]);
+    }
+    {
+        char targets[16][257];
+        int t, count=collab_allow_list(COLLAB_CAP_OSC,collab_room_tag(),
+            (char *)targets,sizeof(targets[0]),16);
+        for (t=0;t<count;t++)
+            log_console("Jam: allow osc %s",targets[t]);
+        count=collab_allow_list(COLLAB_CAP_MIDI_OUT,collab_room_tag(),
+            (char *)targets,sizeof(targets[0]),16);
+        for (t=0;t<count;t++)
+            log_console("Jam: allow midi %s",targets[t]);
+    }
+}
+static void collab_command(char *save) {
+    char *sub=strtok_r(NULL," \t",&save);
+    char err[256]="";
+    if (!sub) {
+        log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos");
+        return;
+    }
+    if (!strcmp(sub,"status")) {
+        collab_status_console();
+        return;
+    }
+    if (!strcmp(sub,"join")) {
+        char *room=strtok_r(NULL," \t",&save);
+        char *keyhex=strtok_r(NULL," \t",&save);
+        uint8_t key[32];
+        if (!room || !keyhex || strtok_r(NULL," \t",&save) ||
+            !collab_hex_key(keyhex,key)) {
+            log_console("usage: /collab join <room-id> <64-hex-key>");
+            return;
+        }
+        if (collab_join_room(room,key,0,err,sizeof(err)))
+            snprintf(status_msg,sizeof(status_msg),"joined %s",room);
+        else log_console("join failed: %s",err[0]?err:"no reason");
+        memset(key,0,sizeof(key));
+        return;
+    }
+    if (!strcmp(sub,"host")) {
+        if (strtok_r(NULL," \t",&save)) {
+            log_console("usage: /collab host");
+            return;
+        }
+        if (collab_host_room(err,sizeof(err))) {
+            log_console("hosting %s (share the room id plus the key out of band)",
+                collab_room_id());
+            snprintf(status_msg,sizeof(status_msg),"hosting %s",
+                collab_room_id());
+        } else log_console("host failed: %s",err[0]?err:"no reason");
+        return;
+    }
+    if (!strcmp(sub,"leave")) {
+        collab_leave_room();
+        snprintf(status_msg,sizeof(status_msg),"left the room");
+        return;
+    }
+    if (!strcmp(sub,"allow") || !strcmp(sub,"deny")) {
+        char *capname=strtok_r(NULL," \t",&save);
+        char *target=strtok_r(NULL," \t",&save);
+        CollabCap cap;
+        int ok;
+        if (!capname || !target || strtok_r(NULL," \t",&save)) {
+            log_console("usage: /collab %s <osc|midi> <target>",sub);
+            return;
+        }
+        cap=collab_cap_named(capname);
+        if ((int)cap>1) {
+            log_console("usage: /collab %s <osc|midi> <target>",sub);
+            return;
+        }
+        if (!collab_joined()) {
+            log_console("join a room first");
+            return;
+        }
+        ok=!strcmp(sub,"allow")?
+            collab_allow(cap,collab_room_tag(),target):
+            collab_deny(cap,collab_room_tag(),target);
+        if (ok)
+            snprintf(status_msg,sizeof(status_msg),"%sed %s %s",sub,capname,
+                target);
+        else log_console("%s failed",sub);
+        return;
+    }
+    if (!strcmp(sub,"tempo")) {
+        char *arg=strtok_r(NULL," \t",&save);
+        char *end=NULL;
+        double cps;
+        if (!arg || strtok_r(NULL," \t",&save)) {
+            log_console("usage: /collab tempo <cps 0..4>");
+            return;
+        }
+        cps=strtod(arg,&end);
+        if (end==arg || *end) {
+            log_console("usage: /collab tempo <cps 0..4>");
+            return;
+        }
+        if (collab_send_tempo(cps,err,sizeof(err)))
+            snprintf(status_msg,sizeof(status_msg),"tempo %.3g requested",
+                cps);
+        else log_console("tempo failed: %s",err[0]?err:"no reason");
+        return;
+    }
+    if (!strcmp(sub,"solos")) {
+        char *arg=strtok_r(NULL," \t",&save);
+        if (!arg || strtok_r(NULL," \t",&save) ||
+            (strcmp(arg,"on") && strcmp(arg,"off"))) {
+            log_console("usage: /collab solos on|off");
+            return;
+        }
+        if (collab_send_solos_off(!strcmp(arg,"off"),err,sizeof(err)))
+            snprintf(status_msg,sizeof(status_msg),"solos %s requested",arg);
+        else log_console("solos failed: %s",err[0]?err:"no reason");
+        return;
+    }
+    log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos");
+}
+#endif
+
 static void do_command_or_ai(const char *text) {
     if (text[0] == '/') {
         char tmp[1024];
@@ -4146,7 +4333,7 @@ static void do_command_or_ai(const char *text) {
             CMD_REFERENCE, CMD_BPM, CMD_VOLUME, CMD_TUTOR, CMD_PLAY,
             CMD_STOP, CMD_COMPANION, CMD_HYDRA, CMD_CLEAR, CMD_RESCAN,
             CMD_SAVE, CMD_LOAD, CMD_SONG, CMD_INLINE, CMD_GRAPHICS,
-            CMD_THEME, CMD_SCOPE, CMD_WRAP
+            CMD_THEME, CMD_SCOPE, CMD_WRAP, CMD_COLLAB, CMD_NICK
         };
         static const struct { const char *name; int command; } command_names[] = {
             {"reference",CMD_REFERENCE}, {"bpm",CMD_BPM},
@@ -4156,7 +4343,8 @@ static void do_command_or_ai(const char *text) {
             {"clear",CMD_CLEAR}, {"rescan",CMD_RESCAN}, {"save",CMD_SAVE},
             {"load",CMD_LOAD}, {"song",CMD_SONG}, {"inline",CMD_INLINE},
             {"graphics",CMD_GRAPHICS}, {"theme",CMD_THEME},
-            {"scope",CMD_SCOPE}, {"wrap",CMD_WRAP}
+            {"scope",CMD_SCOPE}, {"wrap",CMD_WRAP}, {"collab",CMD_COLLAB},
+            {"nick",CMD_NICK}
         };
         int command = -1;
         if (cmd)
@@ -4324,6 +4512,44 @@ static void do_command_or_ai(const char *text) {
             view_col = 0;
             save_editor_config();
             snprintf(status_msg, 256, editor_wrap ? "wrap on" : "wrap off (scroll)");
+            break;
+        }
+        case CMD_COLLAB: {
+#ifdef HAVE_COLLAB
+            collab_command(save);
+#else
+            (void)save;
+            log_console("collab support not built (WITH_COLLAB off)");
+#endif
+            break;
+        }
+        case CMD_NICK: {
+#ifdef HAVE_COLLAB
+            {
+                const char *rest=text+5;
+                char err[256]="";
+                while (*rest==' ' || *rest=='\t') rest++;
+                if (!*rest) {
+                    char current[64];
+                    if (collab_nick_get(current,sizeof(current)))
+                        log_console("nick is %s",current);
+                    else log_console("usage: /nick <name>");
+                } else if (collab_nick_set(rest,err,sizeof(err))) {
+                    snprintf(status_msg,sizeof(status_msg),"nick %s",
+                        rest);
+                    if (collab_joined() &&
+                        !collab_send_profile_update(err,sizeof(err)))
+                        log_console("nick saved, profile send failed: %s",
+                            err[0]?err:"no reason");
+                    else if (err[0]) {
+                        /* A save failure still keeps the session name. */
+                        log_console("%s",err);
+                    }
+                } else log_console("%s",err[0]?err:"invalid nick");
+            }
+#else
+            log_console("collab support not built (WITH_COLLAB off)");
+#endif
             break;
         }
         default: {
@@ -4786,6 +5012,13 @@ void tui_run(void) {
                 if (idle_ms > 17) idle_ms = 17;
             }
             mcp_wait_input(terminal_input_fd(),idle_ms);
+#ifdef HAVE_COLLAB
+            /* Room traffic lands through the normal staged path; a
+               nonblocking poll keeps the UI responsive. The background
+               collab thread arrives with the remaining M2 UI (eventfd
+               wakeup instead of polling). */
+            if (collab_joined()) collab_poll(0);
+#endif
             continue;
         }
         if (ch == -1) continue;

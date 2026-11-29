@@ -97,6 +97,28 @@ int collab_member_count(void);
 /* Display nick for a member: verified sealed profile, else "member-<id>".
    Returns 1 for a verified nick, 0 for the fallback. */
 int collab_member_nick(uint32_t id, char *buf, size_t cap);
+/* User-facing session actions (M2). All require a joined room unless
+   noted; they return nonzero on send. */
+int collab_send_profile_update(char *err, size_t errlen);
+int collab_send_solos_off(int off, char *err, size_t errlen);
+int collab_send_tempo(double cps, char *err, size_t errlen);
+int collab_leave_room(void);
+/* Room id of the joined room ("" when idle). Current key epoch and the
+   owner's room-wide solo override (from joined/room_updated). */
+const char *collab_room_id(void);
+uint16_t collab_key_epoch(void);
+int collab_solos_off(void);
+/* Member and slot roster for status output. Return counts. */
+int collab_member_ids(uint32_t *out, int cap);
+int collab_room_slots(int *out, int cap);
+/* Consent allowlist for status output: up to cap_n targets into out,
+   which is cap_n rows of outcap bytes (use 257+). Returns the count. */
+int collab_allow_list(CollabCap cap, const char *room, char *out,
+    size_t outcap, int cap_n);
+/* Random room id (26 base32 chars) plus a random room key, for
+   `/collab host`. Joins as owner. */
+int collab_generate_room(char *room_id_out, uint8_t key_out[32]);
+int collab_host_room(char *err, size_t errlen);
 #else
 static inline int collab_capability_allowed(uint16_t slot, CollabCap cap,
     const char *target) {
@@ -152,6 +174,36 @@ static inline uint32_t collab_self_id(void) { return 0; }
 static inline int collab_member_count(void) { return 0; }
 static inline int collab_member_nick(uint32_t id, char *buf, size_t cap) {
     (void)id; (void)buf; (void)cap; return 0;
+}
+static inline int collab_send_profile_update(char *err, size_t errlen) {
+    (void)err; (void)errlen; return 0;
+}
+static inline int collab_send_solos_off(int off, char *err, size_t errlen) {
+    (void)off; (void)err; (void)errlen; return 0;
+}
+static inline int collab_send_tempo(double cps, char *err, size_t errlen) {
+    (void)cps; (void)err; (void)errlen; return 0;
+}
+static inline int collab_leave_room(void) { return 1; }
+static inline const char *collab_room_id(void) { return ""; }
+static inline uint16_t collab_key_epoch(void) { return 0; }
+static inline int collab_solos_off(void) { return 0; }
+static inline int collab_member_ids(uint32_t *out, int cap) {
+    (void)out; (void)cap; return 0;
+}
+static inline int collab_room_slots(int *out, int cap) {
+    (void)out; (void)cap; return 0;
+}
+static inline int collab_allow_list(CollabCap cap, const char *room,
+    char *out, size_t outcap, int cap_n) {
+    (void)cap; (void)room; (void)out; (void)outcap; (void)cap_n; return 0;
+}
+static inline int collab_generate_room(char *room_id_out,
+    uint8_t key_out[32]) {
+    (void)room_id_out; (void)key_out; return 0;
+}
+static inline int collab_host_room(char *err, size_t errlen) {
+    (void)err; (void)errlen; return 0;
 }
 #endif
 #endif

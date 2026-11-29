@@ -904,6 +904,9 @@ typedef struct {
 } CollabRoomSlot;
 static CollabRoomSlot collab_room[COLLAB_ROOM_SLOTS_MAX];
 static int collab_room_n=0;
+/* Owner's room-wide solo override (§12.6), from joined/room_updated;
+   defined with the session state below. */
+static int collab_solos_off_flag;
 void collab_room_reset(void) {
     int i;
     for (i=0;i<collab_room_n;i++) {
@@ -986,8 +989,8 @@ static JsProgram *collab_room_compile(JsProfile profile, JsProgram *previous,
         texts[i].slot=collab_room[i].slot;
         texts[i].text=collab_room[i].body;
     }
-    program=javascript_compile_slots(texts,collab_room_n,audio_get_bpm(),
-        previous,&profile,&meta,fail,faillen);
+    program=javascript_compile_slots_ex(texts,collab_room_n,audio_get_bpm(),
+        previous,&profile,collab_solos_off_flag,&meta,fail,faillen);
     if (!program) return NULL;
     if (previous &&
         !javascript_prepare_csound_from(program,meta,previous,fail,faillen)) {
@@ -1033,9 +1036,9 @@ static JsProgram *collab_room_compile(JsProfile profile, JsProgram *previous,
         JsProgram *retry=NULL;
         cJSON *retry_meta=NULL;
         char retry_fail[256]="";
-        retry=javascript_compile_slots(texts,collab_room_n,
-            audio_get_bpm(),previous,&profile,&retry_meta,retry_fail,
-            sizeof(retry_fail));
+        retry=javascript_compile_slots_ex(texts,collab_room_n,
+            audio_get_bpm(),previous,&profile,collab_solos_off_flag,&retry_meta,
+            retry_fail,sizeof(retry_fail));
         if (retry) {
             if (previous && !javascript_prepare_csound_from(retry,
                     retry_meta,previous,retry_fail,sizeof(retry_fail))) {
@@ -1169,7 +1172,7 @@ static int collab_have_roomkey=0;
 static uint8_t collab_sub_frame[CCR_KEY_BYTES];
 static uint8_t collab_sub_ctrl[CCR_KEY_BYTES];
 static uint8_t collab_admission[CCR_KEY_BYTES];
-static uint16_t collab_key_epoch=0;
+static uint16_t collab_key_epoch_value=0;
 static uint8_t collab_opk[CCR_PK_BYTES];
 static int collab_have_opk=0;
 static char collab_roomid[CCR_ROOM_ID_LEN+1];
@@ -1184,15 +1187,17 @@ static struct {
     int seen;
 } collab_last_seen[CP_SLOTS_MAX];
 static uint64_t collab_last_eval_applied=0;
-static int collab_solos_off=0;
+static int collab_solos_off_flag=0;
 /* Provisional room→local cycle mapping (M4 replaces it with the clock
    filter). The join anchors the room epoch to the local cursor: later
    director at_cycle values land at local_cursor + (at - room_now), where
-   room_now advances at the room tempo from the join instant. Exact when
-   room and local tempo agree (the loopback/test case); tempo skew,
-   drift and cross-machine delay are M4's job. */
+   room_now advances with the wall clock from the join instant (audio time
+   can freeze while stopped; the wall clock never does, so late evals
+   still take the no-rewind path). Exact when room and local tempo agree
+   (the loopback/test case); tempo skew, drift and cross-machine delay
+   are M4's job. */
 static double collab_epoch_c=0.0;
-static double collab_join_audio=0.0;
+static double collab_join_wall=0.0;
 static double collab_room_cps=0.5;
 static void collab_session_reset(void) {
     int i;
@@ -1208,16 +1213,16 @@ static void collab_session_reset(void) {
     collab_have_self=0;
     collab_have_keys=0;
     collab_have_roomkey=0;
-    collab_key_epoch=0;
+    collab_key_epoch_value=0;
     collab_have_opk=0;
     collab_roomid[0]=0;
     collab_joined_flag=0;
     collab_synced_flag=0;
     collab_have_resume=0;
-    collab_solos_off=0;
+    collab_solos_off_flag=0;
     collab_last_eval_applied=0;
     collab_epoch_c=0.0;
-    collab_join_audio=0.0;
+    collab_join_wall=0.0;
     collab_room_cps=0.5;
     for (i=0;i<CP_SLOTS_MAX;i++) {
         collab_author_seq[i]=0;
@@ -1306,7 +1311,7 @@ static void collab_member_profile(int index, const char *sealed_b64) {
         free(enc);
         return;
     }
-    if (ccr_open_ctrl_typed(collab_sub_ctrl,collab_roomid,collab_key_epoch,
+    if (ccr_open_ctrl_typed(collab_sub_ctrl,collab_roomid,collab_key_epoch_value,
             CCR_CTRL_PROFILE,0,member->pk,enc,enclen,&plain,&plainlen,
             NULL,NULL,NULL)!=1) {
         free(enc);
@@ -1404,7 +1409,7 @@ static cJSON *collab_expect(const char *want, int timeout_ms, char *err,
    them at the next window without rewinding, like a late local load. */
 static double collab_pending_for(double at_cycle) {
     double room_now, local_cursor, pending;
-    room_now=collab_epoch_c+(audio_time_now()-collab_join_audio)*
+    room_now=collab_epoch_c+(now_seconds()-collab_join_wall)*
         collab_room_cps;
     pthread_mutex_lock(&tracks_lock);
     local_cursor=(track_count==1 && tracks[0].javascript)?
@@ -1494,7 +1499,7 @@ static int collab_handle_eval(cJSON *obj) {
             return 1;
         }
         rc=ccr_open_ctrl_typed(collab_sub_ctrl,collab_roomid,
-            collab_key_epoch,CCR_CTRL_EVAL,(uint16_t)slot,author_pk,raw,
+            collab_key_epoch_value,CCR_CTRL_EVAL,(uint16_t)slot,author_pk,raw,
             rawlen,&plain,&plainlen,NULL,NULL,NULL);
         free(raw);
         if (rc!=1) {
@@ -1581,7 +1586,7 @@ static int collab_handle_text(cJSON *obj) {
         const cJSON *room=cJSON_GetObjectItemCaseSensitive(obj,"room");
         const cJSON *solos=cJSON_IsObject(room)?
             cJSON_GetObjectItemCaseSensitive(room,"solos_off"):NULL;
-        if (cJSON_IsBool(solos)) collab_solos_off=cJSON_IsTrue(solos);
+        if (cJSON_IsBool(solos)) collab_solos_off_flag=cJSON_IsTrue(solos);
         return 1;
     }
     if (!strcmp(name,"synced")) {
@@ -1770,7 +1775,7 @@ static char *collab_sealed_profile(void) {
     if (!collab_nick_get(nick,sizeof(nick))) return NULL;
     json=ccr_profile_json(nick,NULL);
     if (!json) return NULL;
-    if (!ccr_seal_ctrl(collab_sub_ctrl,collab_roomid,collab_key_epoch,
+    if (!ccr_seal_ctrl(collab_sub_ctrl,collab_roomid,collab_key_epoch_value,
             CCR_CTRL_PROFILE,0,collab_self_pk,collab_self_sk,
             (const uint8_t *)json,strlen(json),&enc,&enclen)) {
         free(json);
@@ -1824,7 +1829,7 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
     ccr_admission_key(room_key,collab_admission);
     ccr_subkey(room_key,2,collab_sub_ctrl);
     ccr_subkey(room_key,1,collab_sub_frame);
-    collab_key_epoch=0;
+    collab_key_epoch_value=0;
     snprintf(collab_roomid,sizeof(collab_roomid),"%s",room_id);
     if (!collab_auth(room_id,as_owner,err,errlen)) {
         collab_session_reset();
@@ -1876,7 +1881,7 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
         size_t outlen=0;
         if (cJSON_IsNumber(epoch) && epoch->valuedouble>=0 &&
             epoch->valuedouble<65536)
-            collab_key_epoch=(uint16_t)epoch->valuedouble;
+            collab_key_epoch_value=(uint16_t)epoch->valuedouble;
         if (cJSON_IsString(opk) && opk->valuestring &&
             cp_b64_decode(opk->valuestring,collab_opk,sizeof(collab_opk),
                 &outlen) &&
@@ -1938,7 +1943,7 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
             cps->valuedouble<=4) {
             collab_room_cps=cps->valuedouble;
         }
-        collab_join_audio=audio_time_now();
+        collab_join_wall=now_seconds();
     }
     slots=cJSON_GetObjectItemCaseSensitive(joined,"slots");    if (cJSON_IsArray(slots)) {
         const cJSON *entry=NULL;
@@ -1985,7 +1990,7 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
                     continue;
                 }
                 rc=ccr_open_ctrl_typed(collab_sub_ctrl,collab_roomid,
-                    collab_key_epoch,CCR_CTRL_EVAL,(uint16_t)slot,apk,raw,
+                    collab_key_epoch_value,CCR_CTRL_EVAL,(uint16_t)slot,apk,raw,
                     rawlen,&plain,&plainlen,NULL,NULL,NULL);
                 free(raw);
                 if (rc!=1) {
@@ -2090,7 +2095,7 @@ int collab_eval_send(int slot, const char *body, char *err, size_t errlen) {
         collab_fail(err,errlen,"collab: bad eval record");
         return 0;
     }
-    if (!ccr_seal_ctrl(collab_sub_ctrl,collab_roomid,collab_key_epoch,
+    if (!ccr_seal_ctrl(collab_sub_ctrl,collab_roomid,collab_key_epoch_value,
             CCR_CTRL_EVAL,(uint16_t)slot,collab_self_pk,collab_self_sk,
             (const uint8_t *)json,strlen(json),&enc,&enclen)) {
         free(json);
@@ -2119,4 +2124,172 @@ int collab_eval_send(int slot, const char *body, char *err, size_t errlen) {
     cJSON_Delete(req);
     if (!ok) collab_fail(err,errlen,"collab: eval_req send failed");
     return ok;
+}
+/* --- user-facing session actions (M2) --- */
+int collab_send_profile_update(char *err, size_t errlen) {
+    char *sealed=NULL;
+    cJSON *msg=NULL;
+    int ok=0;
+    if (!collab_transport || !collab_joined_flag) {
+        collab_fail(err,errlen,"collab: join a room first");
+        return 0;
+    }
+    sealed=collab_sealed_profile();
+    if (!sealed) {
+        collab_fail(err,errlen,"collab: could not seal profile");
+        return 0;
+    }
+    msg=cJSON_CreateObject();
+    if (!msg) {
+        free(sealed);
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    cJSON_AddStringToObject(msg,"t","profile_update");
+    cJSON_AddStringToObject(msg,"enc",sealed);
+    free(sealed);
+    ok=collab_send_json(msg);
+    cJSON_Delete(msg);
+    if (!ok) collab_fail(err,errlen,"collab: profile_update send failed");
+    return ok;
+}
+int collab_send_solos_off(int off, char *err, size_t errlen) {
+    cJSON *msg=NULL;
+    int ok;
+    if (!collab_transport || !collab_joined_flag) {
+        collab_fail(err,errlen,"collab: join a room first");
+        return 0;
+    }
+    msg=cJSON_CreateObject();
+    if (!msg) {
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    cJSON_AddStringToObject(msg,"t","room_update");
+    if (off) cJSON_AddTrueToObject(msg,"solos_off");
+    else cJSON_AddFalseToObject(msg,"solos_off");
+    ok=collab_send_json(msg);
+    cJSON_Delete(msg);
+    if (!ok) collab_fail(err,errlen,"collab: room_update send failed");
+    return ok;
+}
+int collab_send_tempo(double cps, char *err, size_t errlen) {
+    cJSON *msg=NULL;
+    int ok;
+    if (!collab_transport || !collab_joined_flag) {
+        collab_fail(err,errlen,"collab: join a room first");
+        return 0;
+    }
+    if (!(cps>0) || cps>4 || !isfinite(cps)) {
+        collab_fail(err,errlen,"collab: cps in (0,4] required");
+        return 0;
+    }
+    msg=cJSON_CreateObject();
+    if (!msg) {
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    cJSON_AddStringToObject(msg,"t","tempo_req");
+    cJSON_AddNumberToObject(msg,"cps",cps);
+    ok=collab_send_json(msg);
+    cJSON_Delete(msg);
+    if (!ok) collab_fail(err,errlen,"collab: tempo_req send failed");
+    return ok;
+}
+int collab_leave_room(void) {
+    if (collab_transport && collab_joined_flag) {
+        cJSON *msg=cJSON_CreateObject();
+        if (msg) {
+            cJSON_AddStringToObject(msg,"t","leave");
+            collab_send_json(msg);
+            cJSON_Delete(msg);
+        }
+    }
+    collab_disconnect();
+    return 1;
+}
+/* Random room id: 16 bytes as 26 lowercase base32 chars (no padding). */
+static void collab_b32(const uint8_t *in, char *out) {
+    static const char alphabet[]="abcdefghijklmnopqrstuvwxyz234567";
+    uint32_t window=0;
+    int have=0, at=0, i;
+    for (i=0;i<16;i++) {
+        window=(window<<8)|in[i];
+        have+=8;
+        while (have>=5 && at<26) {
+            have-=5;
+            out[at++] = alphabet[(window>>have)&31];
+        }
+    }
+    if (at<26) out[at++] = alphabet[(window<<(5-have))&31];
+    out[at]=0;
+}
+int collab_generate_room(char *room_id_out, uint8_t key_out[32]) {
+    uint8_t raw[16];
+    if (!room_id_out || !key_out) return 0;
+    randombytes_buf(raw,sizeof(raw));
+    collab_b32(raw,room_id_out);
+    sodium_memzero(raw,sizeof(raw));
+    if (!ccr_room_ok(room_id_out)) return 0;
+    randombytes_buf(key_out,32);
+    return 1;
+}
+int collab_host_room(char *err, size_t errlen) {
+    char room_id[CCR_ROOM_ID_LEN+1];
+    uint8_t key[32];
+    int ok;
+    if (!collab_transport || collab_current_state!=COLLAB_CONNECTED) {
+        collab_fail(err,errlen,"collab: connect first");
+        return 0;
+    }
+    if (!collab_generate_room(room_id,key)) {
+        collab_fail(err,errlen,"collab: no randomness available");
+        return 0;
+    }
+    ok=collab_join_room(room_id,key,1,err,errlen);
+    sodium_memzero(key,sizeof(key));
+    return ok;
+}
+const char *collab_room_id(void) {
+    return collab_roomid[0]?collab_roomid:"";
+}
+int collab_solos_off(void) {
+    return collab_solos_off_flag?1:0;
+}
+uint16_t collab_key_epoch(void) {
+    return collab_key_epoch_value;
+}
+int collab_member_ids(uint32_t *out, int cap) {
+    int i, n=0;
+    if (!out || cap<=0) return 0;
+    for (i=0;i<collab_nmembers && n<cap;i++) out[n++]=collab_members[i].id;
+    return n;
+}
+int collab_room_slots(int *out, int cap) {
+    int i, n=0;
+    if (!out || cap<=0) return 0;
+    for (i=0;i<collab_room_n && n<cap;i++) out[n++]=collab_room[i].slot;
+    return n;
+}
+int collab_allow_list(CollabCap cap, const char *room, char *out,
+    size_t outcap, int cap_n) {
+    CollabAllowRoom *table=collab_allow_table(cap);
+    int ri, i, n=0;
+    /* out is cap_n rows of COLLAB_ALLOW_TARGET_MAX+1 bytes. */
+    if (!table || !out || !outcap || cap_n<=0) return 0;
+    if (!collab_allow_valid(room,"x")) return 0;
+    if (!collab_consent_loaded) collab_consent_load();
+    ri=-1;
+    for (i=0;i<COLLAB_ALLOW_ROOMS_MAX;i++) {
+        if (!strcmp(table[i].room,room)) {
+            ri=i;
+            break;
+        }
+    }
+    if (ri<0) return 0;
+    for (i=0;i<table[ri].ntargets && n<cap_n;i++) {
+        snprintf(out+(size_t)n*outcap,outcap,"%s",table[ri].targets[i]);
+        n++;
+    }
+    return n;
 }

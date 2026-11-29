@@ -1207,9 +1207,18 @@ green, docs updated. Milestones map to brief §19 phases.
 - [x] Room-wide solo union application incl. `solos_off` (done:
       `__compileSlots` flag, `collab_send_solos_off` owner command,
       director broadcast, client apply; e2e flow test covers off/on).
-- [ ] No-plaintext-on-LAN rules enforced client-side; MIDI output target
-      plumbing (gate still takes NULL and denies); tempo grants (§14.2
-      owner-signed, needs M3 roles — director enforces owner-only now).
+- [x] No-plaintext-on-LAN rules enforced client-side (verified, no new
+      code: `ws://` stays on loopback/RFC1918/link-local without the
+      explicit opt-in; the client never sends plaintext bodies — evals and
+      profiles are always sealed, and the director rejects a plaintext
+      `body` with `e2e_required`, now covered by a flow wire test).
+- [x] MIDI output target plumbing (done: gate resolves the exact port —
+      `midiport` value, `#N` number, or `broadcast` default — and the flow
+      test proves deny-by-default plus allow-`hw:1,0` end to end; caught a
+      real test bug where double-quoted mini-parsed strings mangled the
+      port).
+- [ ] Tempo grants (§14.2 owner-signed, needs M3 roles/certificates;
+      director enforces owner-only until then).
 - [ ] Acceptance: loopback two-client test (typing converges ≤ 200 ms,
       same `at_cycle`, `room_us` within 20 ms, bad-signature/tampered frames
       dropped), nick generation/persistence/propagation, `test-security`
@@ -1219,18 +1228,25 @@ green, docs updated. Milestones map to brief §19 phases.
       profile_update verify roundtrip). Typing convergence waits on the
       shared document (M-later); `test-security` targets pass.
 
-### M3 — Rooms and identity (later, brief Phase 2)
+### M3 — Rooms and identity (doing: slots first, then certs)
 
 - [ ] Master seed, per-room keys, owner key + invite certificates (§14.2),
       roles/ACLs from certificates, `joined` with verified member certs,
       `POST /v1/rooms`, key epochs in headers.
-- [ ] Tempo grants (owner-signed holder lists, Q2); multiple rooms and slots;
-      slot roster (F9) + Ctrl+N/B; per-slot write/commit attribution.
+- [x] Multiple rooms and slot ownership tracking (leave+join switches
+      rooms; per-slot author, owner, mute, verified name). Slot roster (F9
+      in Jam mode) + Ctrl+N/B focus + F5-to-focused + focus in status.
+      Per-slot write attribution via author ids (flow test asserts owners).
+- [ ] Tempo grants (owner-signed holder lists, Q2); needs the certificate
+      chain above.
+- [ ] Slot moderation UI (`slot create/mute`, `room_update` lock/quantum,
+      per-slot write ACLs from certificates — needs the cert chain above).
 - [ ] Opaque store + `--state-dir`, resume tokens, reconnect diffs (§10.4),
       rate limits and size caps.
 - [ ] Director native TLS + client certificate verification; plaintext refused
-      off loopback. Link joins (`:join`, `--join` + consent prompt). Slider
-      events (cap `sliders`).
+      off loopback. Link joins (`:join`, `--join` + consent prompt; the
+      `tompouce://` handler itself is M6/Phase 5 per §6.4). Slider events
+      (cap `sliders`; quantization needs the M4 clock).
 - [ ] Acceptance: brief §19 Phase 2 list (listener cannot write, ghost member
       detected, single-use invites, kick → rekey, 10-minute fuzz clean).
 

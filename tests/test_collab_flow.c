@@ -76,6 +76,8 @@ static void reset(const char *code) {
 typedef struct {
     double time, freq;
     int slot;
+    int midi;
+    char mport[32];
 } TaggedKey;
 static int tagged_cmp(const void *a, const void *b) {
     const TaggedKey *x=a, *y=b;
@@ -93,6 +95,9 @@ static int drain_tagged(TaggedKey *out, int cap) {
         out[n].time=node->ev.time;
         out[n].freq=node->ev.freq;
         out[n].slot=node->ev.slot;
+        out[n].midi=node->ev.midi_only?1:0;
+        snprintf(out[n].mport,sizeof(out[n].mport),"%s",
+            node->ev.midi_port);
         n++;
     }
     pthread_mutex_unlock(&tracks_lock);
@@ -717,7 +722,7 @@ int main(void) {
         (unsigned long long)collab_last_eval_seq());
     msg=RAW_EXPECT(&bob,"ack",10000);
     cJSON_Delete(msg);
-    run_ticks(109.5,150);
+    run_ticks(112.5,150);
     {
         TaggedKey keys[64];
         int n=drain_tagged(keys,64), saw60=0, saw64=0;
@@ -827,6 +832,154 @@ int main(void) {
                 !strcmp(code->valuestring,"perm"),"tempo perm");
         }
         cJSON_Delete(msg);
+    }
+    /* Plaintext bodies are rejected on the wire: eval code only travels
+       sealed in enc (E2E by default). */
+    {
+        cJSON *req=cJSON_CreateObject();
+        cJSON_AddStringToObject(req,"t","eval_req");
+        cJSON_AddNumberToObject(req,"slot",0);
+        cJSON_AddStringToObject(req,"body","$: note(60)");
+        raw_send_json(&bob,req);
+        cJSON_Delete(req);
+        msg=RAW_EXPECT(&bob,"error",10000);
+        {
+            const cJSON *code=cJSON_GetObjectItemCaseSensitive(msg,"code");
+            CHECK(cJSON_IsString(code) &&
+                !strcmp(code->valuestring,"e2e_required"),"plaintext body");
+        }
+        cJSON_Delete(msg);
+    }
+    /* MIDI output gate: denied by default, allowed per exact target.
+       Bob's slot-1 midi eval is dropped until Alice allows hw:1,0. */
+    {
+        TaggedKey keys[64];
+        int n=drain_tagged(keys,64);
+        (void)n;
+    }
+    {
+        char *json=NULL, *b64=NULL;
+        uint8_t *enc=NULL, nonce[24];
+        size_t enclen=0, k;
+        cJSON *req=NULL;
+        for (k=0;k<sizeof(nonce);k++) nonce[k]=(uint8_t)(0xf0+k);
+        json=ccr_eval_json(1,++bob_seq,
+            "$: note(60).midi().midiport('hw:1,0')");
+        CHECK(json!=NULL,"midi eval json");
+        CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,CCR_CTRL_EVAL,1,
+            bob_pk,bob_sk,nonce,(const uint8_t *)json,strlen(json),&enc,
+            &enclen),"midi seal");
+        free(json);
+        b64=malloc(4*((enclen+2)/3)+1);
+        CHECK(b64!=NULL,"oom");
+        b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+        sodium_memzero(enc,enclen);
+        free(enc);
+        req=cJSON_CreateObject();
+        cJSON_AddStringToObject(req,"t","eval_req");
+        cJSON_AddNumberToObject(req,"slot",1);
+        cJSON_AddStringToObject(req,"enc",b64);
+        free(b64);
+        raw_send_json(&bob,req);
+        cJSON_Delete(req);
+    }
+    msg=RAW_EXPECT(&bob,"eval",10000);
+    cJSON_Delete(msg);
+    {
+        int tries;
+        uint64_t before=collab_last_eval_seq();
+        for (tries=0;tries<50 && collab_last_eval_seq()==before;tries++)
+            CHECK(collab_poll(2000)>=0,"alice midi poll");
+        CHECK(collab_last_eval_seq()>before,"midi eval staged");
+    }
+    msg=RAW_EXPECT(&bob,"ack",10000);
+    cJSON_Delete(msg);
+    run_ticks(130.5,60);
+    {
+        TaggedKey keys[64];
+        int n=drain_tagged(keys,64), i, midi_hits=0;
+        for (i=0;i<n;i++) {
+            if (keys[i].slot==1 && keys[i].midi) midi_hits++;
+        }
+        if (midi_hits)
+            fprintf(stderr,"midi without consent: %d hits\n",midi_hits);
+        CHECK(!midi_hits,"midi denied without consent");
+    }
+    CHECK(collab_allow(COLLAB_CAP_MIDI_OUT,collab_room_tag(),"hw:1,0"),
+        "midi allow");
+    {
+        int allowed=collab_capability_allowed(1,COLLAB_CAP_MIDI_OUT,
+            "hw:1,0");
+        fprintf(stderr,"flow: direct gate check=%d room='%s'\n",allowed,
+            collab_room_tag());
+        CHECK(allowed,"gate honors allow");
+    }
+    {
+        char *json=NULL, *b64=NULL;
+        uint8_t *enc=NULL, nonce[24];
+        size_t enclen=0, k;
+        cJSON *req=NULL;
+        for (k=0;k<sizeof(nonce);k++) nonce[k]=(uint8_t)(0xf1+k);
+        json=ccr_eval_json(1,++bob_seq,
+            "$: note(64).midi().midiport('hw:1,0')");
+        CHECK(json!=NULL,"midi eval json");
+        CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,CCR_CTRL_EVAL,1,
+            bob_pk,bob_sk,nonce,(const uint8_t *)json,strlen(json),&enc,
+            &enclen),"midi seal");
+        free(json);
+        b64=malloc(4*((enclen+2)/3)+1);
+        CHECK(b64!=NULL,"oom");
+        b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+        sodium_memzero(enc,enclen);
+        free(enc);
+        req=cJSON_CreateObject();
+        cJSON_AddStringToObject(req,"t","eval_req");
+        cJSON_AddNumberToObject(req,"slot",1);
+        cJSON_AddStringToObject(req,"enc",b64);
+        free(b64);
+        raw_send_json(&bob,req);
+        cJSON_Delete(req);
+    }
+    msg=RAW_EXPECT(&bob,"eval",10000);
+    cJSON_Delete(msg);
+    {
+        int tries;
+        uint64_t before=collab_last_eval_seq();
+        for (tries=0;tries<50 && collab_last_eval_seq()==before;tries++)
+            CHECK(collab_poll(2000)>=0,"alice midi2 poll");
+        CHECK(collab_last_eval_seq()>before,"midi eval staged");
+    }
+    msg=RAW_EXPECT(&bob,"ack",10000);
+    cJSON_Delete(msg);
+    run_ticks(136.5,60);
+    {
+        TaggedKey keys[64];
+        int n=drain_tagged(keys,64), i, midi_hits=0;
+        for (i=0;i<n;i++) {
+            if (keys[i].slot==1 && keys[i].midi &&
+                !strcmp(keys[i].mport,"hw:1,0"))
+                midi_hits++;
+        }
+        if (!midi_hits) {
+            fprintf(stderr,"midi with consent: %d events\n",n);
+            for (i=0;i<n && i<10;i++)
+                fprintf(stderr," (%.1f,%.1f,s%d,m%d,%s)",keys[i].time,
+                    keys[i].freq,keys[i].slot,keys[i].midi,keys[i].mport);
+            fprintf(stderr,"\n");
+        }
+        CHECK(midi_hits,"midi allowed with consent");
+    }
+    CHECK(collab_deny(COLLAB_CAP_MIDI_OUT,collab_room_tag(),"hw:1,0"),
+        "midi deny");
+    /* Roster attribution: authors tracked per slot from verified evals. */
+    CHECK(collab_slot_owner(0)==1,"alice owns slot 0");
+    CHECK(collab_slot_owner(1)==2,"bob owns slot 1");
+    CHECK(!collab_slot_muted(0) && !collab_slot_muted(1),"unmuted");
+    CHECK(!collab_slot_name(0) && !collab_slot_name(1),"unnamed");
+    {
+        int slots[16], n=collab_room_slots(slots,16);
+        CHECK(n==2 && slots[0]==0 && slots[1]==1,"room slots");
+        CHECK(collab_room_slot_body(1)!=NULL,"slot 1 body");
     }
     /* Leave: Alice's departure relays to Bob. */
     CHECK(collab_leave_room(),"leave");

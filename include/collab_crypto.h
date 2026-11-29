@@ -27,6 +27,10 @@
    5 manifest, 6 slider. */
 #define CCR_CTRL_EVAL 1
 #define CCR_CTRL_PROFILE 2
+#define CCR_CTRL_SLOT_NAME 3
+#define CCR_CTRL_CHAT 4
+#define CCR_CTRL_MANIFEST 5
+#define CCR_CTRL_SLIDER 6
 int ccr_init(void);
 /* Room id shape: 26 chars [a-z2-7]. */
 int ccr_room_ok(const char *room_id);

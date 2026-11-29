@@ -922,7 +922,7 @@ when the room is E2E.
 | `eval_req` | `slot`, `q?` (`[n,d]`, defaults to the room quantum, which defaults to `live`), `enc` (sealed, signed eval record, §14.5) | The director assigns `at_cycle` and `eval_seq`, then fans out `eval`. The sealed record carries the body and the author's per-slot monotonic `seq`. |
 | `tempo_req` | `cps` (finite, 0 < cps ≤ 4), `q?` | Needs the `tempo` permission. Uses the same activation rule as an eval (§8.7). |
 | `transport_req` | `action:"start"|"stop"` | Owner only. `start` creates a clock epoch with `c_e = 0` at the activation instant. |
-| `slot_create` | `slot_name` (sealed, `enc`), `owner?` (defaults to self), `acl?` | Editor or owner. |
+| `slot_create` | `slot`, `slot_name` (sealed type-3 blob, base64url), `owner?` (defaults to self), `acl?` | Editor or owner. |
 | `slot_update` | `slot`, `slot_name?` (`enc`), `acl?`, `muted?` | Slot owner or room owner. `muted` here is room-wide, for moderation; set it with `/collab slot mute|unmute` (owner only). It composes with, and is distinct from, the local-only `/collab mute` monitor mute. |
 | `slot_delete` | `slot` | Slot owner or room owner. Clients drop it from the composite at the next activation. |
 | `ack` | `ref`, `late_by?` (ms) | Client acknowledgement of `eval` activation (§9.4). `late_by` is how far past `at_cycle` the client actually activated; omit it when on time. |

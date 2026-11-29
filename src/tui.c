@@ -19,6 +19,7 @@
 #include "songfile.h"
 #ifdef HAVE_COLLAB
 #include "collab.h"
+#include "collab_proto.h"
 #endif
 #include "terminal_graphics.h"
 #include <cjson/cJSON.h>
@@ -3828,9 +3829,75 @@ static void draw_state_at(int r0, int c0, int h, int w) {
     while (row < maxrow) { blank_inner(row, c0+1, w-2); row++; }
 }
 
+static int collab_focus_slot=0;
+#ifdef HAVE_COLLAB
+/* Room slot roster for the F9 pane: id, owner, focus, mute/error and the
+   first body line. Single slots stay local-only; remote bodies render
+   exactly as evaluated. */
+static void draw_room_slots_at(int r0, int c0, int h, int w) {
+    int slots[16], muted[16], i, n, focus;
+    int visible=h-2;
+    terminal_move(r0,c0+2);
+    terminal_write(" room (F9:hide) ");
+    n=collab_room_slots(slots,16);
+    focus=collab_focus_slot;
+    for (i=0;i<visible;i++) blank_inner(r0+1+i,c0+1,w-2);
+    for (i=0;i<n && i<visible;i++) {
+        int id=slots[i];
+        int owner=collab_slot_owner(id);
+        const char *err=collab_room_slot_error(id);
+        const char *body=collab_room_slot_body(id);
+        char nick[64]="?", line[128]="";
+        char b[256];
+        size_t k;
+        if (owner>=0) collab_member_nick((uint32_t)owner,nick,sizeof(nick));
+        if (body) {
+            for (k=0;k<sizeof(line)-1 && body[k] && body[k]!='\n';k++)
+                line[k]=body[k];
+            line[k]=0;
+        }
+        muted[i]=collab_slot_muted(id);
+        snprintf(b,sizeof(b),"%c%-3d %-12.12s %s%s%.100s",
+            id==focus?'>':' ',id,nick,
+            muted[i]?"[muted] ":"",
+            err?"! ":"",err?err:line);
+        terminal_move(r0+1+i,c0+1);
+        if (id==focus) terminal_style_reverse();
+        {
+            int used=draw_text(r0+1+i,c0+1,b,w-2,0);
+            if (used<w-2) blank_inner(r0+1+i,c0+1+used,w-2-used);
+        }
+        if (id==focus) terminal_style_reset();
+    }
+}
+static void collab_focus_step(int direction) {
+    int slots[16], n=collab_room_slots(slots,16), i, at=-1;
+    if (n<=0) {
+        snprintf(status_msg,sizeof(status_msg),"no room slots yet");
+        return;
+    }
+    for (i=0;i<n;i++) if (slots[i]==collab_focus_slot) at=i;
+    if (at<0) at=0;
+    else at=(at+direction+n)%n;
+    collab_focus_slot=slots[at];
+    {
+        char nick[64]="";
+        int owner=collab_slot_owner(collab_focus_slot);
+        if (owner>=0) collab_member_nick((uint32_t)owner,nick,sizeof(nick));
+        snprintf(status_msg,sizeof(status_msg),"room slot %d (%s)",
+            collab_focus_slot,nick[0]?nick:"?");
+    }
+}
+#endif
 static void draw_tracks_at(int r0, int c0, int h, int w) {
     if (h < 4 || w < 12) return;
     terminal_box(r0, c0, h, w);
+#ifdef HAVE_COLLAB
+    if (collab_joined()) {
+        draw_room_slots_at(r0,c0,h,w);
+        return;
+    }
+#endif
     terminal_move(r0, c0+2);
     char title[64];
     snprintf(title, sizeof(title), " tracks%s%s (F9:hide) ",
@@ -3927,11 +3994,16 @@ static int do_evaluate(void) {
        and the broadcast stages it for everyone (M2). Local F5 stays. */
     if (collab_joined()) {
         char err[256]="";
-        int ok=collab_eval_send(0,buf,err,sizeof(err));
+        int slot=collab_focus_slot;
+        int ok;
+        if (slot<0) slot=0;
+        if (slot>=CP_SLOTS_MAX) slot=CP_SLOTS_MAX-1;
+        ok=collab_eval_send(slot,buf,err,sizeof(err));
         if (!ok)
             snprintf(status_msg,sizeof(status_msg),"room eval failed: %s",
                 err[0]?err:"no reason");
-        else snprintf(status_msg,sizeof(status_msg),"eval sent to room");
+        else snprintf(status_msg,sizeof(status_msg),"eval sent to room (slot %d)",
+                slot);
         note_synced(ok);
         free(buf);
         return ok;
@@ -5406,6 +5478,12 @@ void tui_run(void) {
             continue;
         }
         case 14:
+#ifdef HAVE_COLLAB
+            if (collab_joined()) {
+                collab_focus_step(1);
+                continue;
+            }
+#endif
             if (scheduler_song_count() <= 0) {
                 snprintf(status_msg, 256, "no tracks (Ctrl+T copies current)");
             } else {
@@ -5414,6 +5492,12 @@ void tui_run(void) {
             }
             continue;
         case 2:
+#ifdef HAVE_COLLAB
+            if (collab_joined()) {
+                collab_focus_step(-1);
+                continue;
+            }
+#endif
             if (scheduler_song_count() <= 0) {
                 snprintf(status_msg, 256, "no tracks (Ctrl+T copies current)");
             } else {

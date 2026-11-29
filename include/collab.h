@@ -72,6 +72,13 @@ int collab_room_set_slot(int slot, const char *body, size_t bodylen,
 const char *collab_room_slot_error(int slot);
 int collab_room_apply(double at_cycle, unsigned eval_seq, char *err,
     size_t errlen);
+/* Slot roster (M3): owner member id or -1 when unknown, room-wide mute,
+   verified name or NULL, last evaluated body or NULL. */
+void collab_room_note_author(int slot, uint32_t author);
+int collab_slot_owner(int slot);
+int collab_slot_muted(int slot);
+const char *collab_slot_name(int slot);
+const char *collab_room_slot_body(int slot);
 /* Room session: auth/join/eval flow (M2, sections 7.3, 10.3, 14.5).
    Requires a connected transport. Keys live only in memory; the room key
    never leaves the client. All control records are sealed; the director
@@ -149,6 +156,21 @@ static inline int collab_room_set_slot(int slot, const char *body,
     (void)slot; (void)body; (void)bodylen; (void)remote; return 0;
 }
 static inline const char *collab_room_slot_error(int slot) {
+    (void)slot; return NULL;
+}
+static inline void collab_room_note_author(int slot, uint32_t author) {
+    (void)slot; (void)author;
+}
+static inline int collab_slot_owner(int slot) {
+    (void)slot; return -1;
+}
+static inline int collab_slot_muted(int slot) {
+    (void)slot; return 0;
+}
+static inline const char *collab_slot_name(int slot) {
+    (void)slot; return NULL;
+}
+static inline const char *collab_room_slot_body(int slot) {
     (void)slot; return NULL;
 }
 static inline int collab_room_apply(double at_cycle, unsigned eval_seq,

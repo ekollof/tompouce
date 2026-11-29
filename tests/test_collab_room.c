@@ -204,6 +204,15 @@ static void test_room_reject(void) {
     assert(!collab_room_apply(HUGE_VAL,1,err,sizeof(err)));
     assert(collab_room_set_slot(0,"$: note(60)",strlen("$: note(60)"),0));
     assert(collab_room_apply(music_cursor_now()+1.0,1,err,sizeof(err)));
+    /* Roster accessors: unknown author until noted, body always readable. */
+    assert(collab_slot_owner(0)==-1);
+    assert(!collab_slot_muted(0));
+    assert(!collab_slot_name(0));
+    assert(collab_room_slot_body(0) &&
+        !strcmp(collab_room_slot_body(0),"$: note(60)"));
+    assert(!collab_room_slot_body(3));
+    collab_room_note_author(0,7);
+    assert(collab_slot_owner(0)==7);
     puts("room reject ok");
 }
 int main(void) {

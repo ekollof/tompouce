@@ -2509,6 +2509,27 @@ static int midi_prepare_dominant(JsProgram *program, const cJSON *value,
     return event->midi_note >= 0 || extras || event->midi_map_count || event->midi_cycle_start ||
         event->midi_cmd || event->midi_has_post_prog || event->midi_has_post_sysex;
 }
+#ifdef HAVE_COLLAB
+/* Consent target for MIDI output (section 13.2): the exact port
+   selector, mirroring midi_prepare_dominant's resolution. No selector
+   means the default broadcast. */
+static void collab_midi_target(const cJSON *value, char *out, size_t cap) {
+    const cJSON *settings=cJSON_GetObjectItemCaseSensitive(value,
+        "_midiOptions");
+    const cJSON *port=cJSON_GetObjectItemCaseSensitive(value,"midiport");
+    if (!cJSON_IsString(port) && !cJSON_IsNumber(port))
+        port=cJSON_GetObjectItemCaseSensitive(settings,"port");
+    if (cJSON_IsString(port) && port->valuestring && port->valuestring[0]) {
+        snprintf(out,cap,"%s",port->valuestring);
+        return;
+    }
+    if (cJSON_IsNumber(port) && isfinite(port->valuedouble)) {
+        snprintf(out,cap,"#%ld",lround(port->valuedouble));
+        return;
+    }
+    snprintf(out,cap,"broadcast");
+}
+#endif
 
 static void commit_immediate_hap(JsProgram *program, const HapPlan *plan, unsigned generation) {
     if (plan->time+1/SR<audio_time_now()) return;
@@ -2554,11 +2575,15 @@ static void commit_immediate_hap(JsProgram *program, const HapPlan *plan, unsign
             if (osc_output_prepare(&event.osc,value,cycle,1/plan->seconds,event.duration)) {
                 event.osc_only=1; event.generation=generation;
 #ifdef HAVE_COLLAB
-                if (midi && !collab_capability_allowed(event.slot,
-                        COLLAB_CAP_MIDI_OUT,NULL)) {
-                    javascript_warn_once(program,"collab-cap",
-                        "MIDI output is disabled for room code (see /collab allow)");
-                    midi=0;
+                if (midi) {
+                    char target[256];
+                    collab_midi_target(value,target,sizeof(target));
+                    if (!collab_capability_allowed(event.slot,
+                            COLLAB_CAP_MIDI_OUT,target)) {
+                        javascript_warn_once(program,"collab-cap",
+                            "MIDI output is disabled for room code (see /collab allow)");
+                        midi=0;
+                    }
                 }
 #endif
                 if (midi && midi_prepare_dominant(program,value,hap,plan->seconds,&event)) event.midi_only=1;
@@ -2589,11 +2614,15 @@ static void commit_immediate_hap(JsProgram *program, const HapPlan *plan, unsign
     event.generation=generation; event.duck_mask=0;
     if (midi) {
 #ifdef HAVE_COLLAB
-        if (!collab_capability_allowed(event.slot,COLLAB_CAP_MIDI_OUT,
-                NULL)) {
-            javascript_warn_once(program,"collab-cap",
-                "MIDI output is disabled for room code (see /collab allow)");
-            return;
+        {
+            char target[256];
+            collab_midi_target(value,target,sizeof(target));
+            if (!collab_capability_allowed(event.slot,COLLAB_CAP_MIDI_OUT,
+                    target)) {
+                javascript_warn_once(program,"collab-cap",
+                    "MIDI output is disabled for room code (see /collab allow)");
+                return;
+            }
         }
 #endif
         if (!midi_prepare_dominant(program,value,hap,plan->seconds,&event)) return;

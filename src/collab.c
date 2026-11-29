@@ -894,6 +894,7 @@ int collab_slot_from_id(const char *id) {
 /* --- room composite (sections 9.4, 10.3) --- */
 #define COLLAB_ROOM_SLOTS_MAX 32
 #define COLLAB_ROOM_BODY_MAX (256*1024)
+#define COLLAB_ROOM_NAME_MAX 64
 typedef struct {
     int slot;
     int remote;
@@ -901,6 +902,10 @@ typedef struct {
     char *last_good; /* last body that compiled clean */
     char error[256];
     int ok;
+    uint32_t owner;  /* last author member id, UINT32_MAX when unknown */
+    int muted;       /* room-wide mute from slot objects */
+    char name[COLLAB_ROOM_NAME_MAX+1]; /* verified slot name, "" when none */
+    int has_name;
 } CollabRoomSlot;
 static CollabRoomSlot collab_room[COLLAB_ROOM_SLOTS_MAX];
 static int collab_room_n=0;
@@ -922,6 +927,34 @@ static int collab_room_find(int slot) {
         if (collab_room[i].slot==slot) return i;
     }
     return -1;
+}
+/* Ensures a roster entry for slots known without a body yet (joined slot
+   list, slot_created). Bodiless entries are skipped at compile time. */
+static int collab_room_ensure_slot(int slot) {
+    int at, i;
+    if (slot<0 || slot>=CP_SLOTS_MAX) return -1;
+    at=collab_room_find(slot);
+    if (at>=0) return at;
+    if (collab_room_n>=COLLAB_ROOM_SLOTS_MAX) return -1;
+    for (at=0;at<collab_room_n;at++) {
+        if (collab_room[at].slot>slot) break;
+    }
+    for (i=collab_room_n;i>at;i--) collab_room[i]=collab_room[i-1];
+    memset(&collab_room[at],0,sizeof(collab_room[at]));
+    collab_room[at].slot=slot;
+    collab_room[at].owner=UINT32_MAX;
+    collab_room_n++;
+    return at;
+}
+static void collab_room_remove_slot(int slot) {
+    int at=collab_room_find(slot), i;
+    if (at<0) return;
+    free(collab_room[at].body);
+    free(collab_room[at].last_good);
+    for (i=at;i+1<collab_room_n;i++) collab_room[i]=collab_room[i+1];
+    memset(&collab_room[collab_room_n-1],0,
+        sizeof(collab_room[collab_room_n-1]));
+    collab_room_n--;
 }
 int collab_room_set_slot(int slot, const char *body, size_t bodylen,
     int remote) {
@@ -957,8 +990,36 @@ int collab_room_set_slot(int slot, const char *body, size_t bodylen,
     collab_room[at].last_good=NULL;
     collab_room[at].error[0]=0;
     collab_room[at].ok=0;
+    collab_room[at].owner=UINT32_MAX;
+    collab_room[at].muted=0;
+    collab_room[at].name[0]=0;
+    collab_room[at].has_name=0;
     collab_room_n++;
     return 1;
+}
+/* Records the last author (for the F9 roster and write attribution). */
+void collab_room_note_author(int slot, uint32_t author) {
+    int at=collab_room_find(slot);
+    if (at>=0) collab_room[at].owner=author;
+}
+int collab_slot_owner(int slot) {
+    int at=collab_room_find(slot);
+    if (at<0 || collab_room[at].owner==UINT32_MAX) return -1;
+    return (int)collab_room[at].owner;
+}
+int collab_slot_muted(int slot) {
+    int at=collab_room_find(slot);
+    return at>=0 && collab_room[at].muted;
+}
+const char *collab_slot_name(int slot) {
+    int at=collab_room_find(slot);
+    if (at<0 || !collab_room[at].has_name) return NULL;
+    return collab_room[at].name;
+}
+const char *collab_room_slot_body(int slot) {
+    int at=collab_room_find(slot);
+    if (at<0) return NULL;
+    return collab_room[at].body;
 }
 const char *collab_room_slot_error(int slot) {
     int at=collab_room_find(slot);
@@ -980,16 +1041,25 @@ static JsProgram *collab_room_compile(JsProfile profile, JsProgram *previous,
     CollabSlotText texts[COLLAB_ROOM_SLOTS_MAX];
     JsProgram *program=NULL;
     cJSON *meta=NULL, *slots=NULL;
-    int i, ok=0, substituted_any=0;
+    int i, ok=0, substituted_any=0, ntexts=0;
     int substituted[COLLAB_ROOM_SLOTS_MAX]={0};
     int audible[COLLAB_ROOM_SLOTS_MAX]={0};
     *n_ok=0;
     if (metadata) *metadata=NULL;
+    /* Only slots with an evaluated body join the composite; bodiless
+       roster entries (joined list, slot_created) wait for their first
+       eval. All per-slot bookkeeping below is by room index. */
     for (i=0;i<collab_room_n;i++) {
-        texts[i].slot=collab_room[i].slot;
-        texts[i].text=collab_room[i].body;
+        if (!collab_room[i].body) continue;
+        texts[ntexts].slot=collab_room[i].slot;
+        texts[ntexts].text=collab_room[i].body;
+        ntexts++;
     }
-    program=javascript_compile_slots_ex(texts,collab_room_n,audio_get_bpm(),
+    if (!ntexts) {
+        snprintf(fail,faillen,"room has no evaluated slots");
+        return NULL;
+    }
+    program=javascript_compile_slots_ex(texts,ntexts,audio_get_bpm(),
         previous,&profile,collab_solos_off_flag,&meta,fail,faillen);
     if (!program) return NULL;
     if (previous &&
@@ -1000,7 +1070,7 @@ static JsProgram *collab_room_compile(JsProfile profile, JsProgram *previous,
     }
     slots=meta?cJSON_GetObjectItemCaseSensitive(meta,"slots"):NULL;
     if (!cJSON_IsArray(slots) ||
-        cJSON_GetArraySize(slots)!=collab_room_n) {
+        cJSON_GetArraySize(slots)!=ntexts) {
         snprintf(fail,faillen,"room compile returned no slot report");
         javascript_free(program);
         cJSON_Delete(meta);
@@ -1008,8 +1078,9 @@ static JsProgram *collab_room_compile(JsProfile profile, JsProgram *previous,
     }
     /* Substitute last-good bodies for failing slots and compile once more:
        every client derives the same composite from the same input, and one
-       member's typo never silences the room. */
-    for (i=0;i<collab_room_n;i++) {
+       member's typo never silences the room. Metadata order matches texts
+       order; room bookkeeping is by room index. */
+    for (i=0;i<ntexts;i++) {
         const cJSON *entry=cJSON_GetArrayItem(slots,i);
         const cJSON *entry_ok=entry?cJSON_GetObjectItemCaseSensitive(entry,
             "ok"):NULL;
@@ -1028,7 +1099,7 @@ static JsProgram *collab_room_compile(JsProfile profile, JsProgram *previous,
         audible[at]=collab_room[at].ok;
         if (!collab_room[at].ok && collab_room[at].last_good) {
             texts[i].text=collab_room[at].last_good;
-            substituted[i]=1;
+            substituted[at]=1;
             substituted_any=1;
         }
     }
@@ -1036,7 +1107,7 @@ static JsProgram *collab_room_compile(JsProfile profile, JsProgram *previous,
         JsProgram *retry=NULL;
         cJSON *retry_meta=NULL;
         char retry_fail[256]="";
-        retry=javascript_compile_slots_ex(texts,collab_room_n,
+        retry=javascript_compile_slots_ex(texts,ntexts,
             audio_get_bpm(),previous,&profile,collab_solos_off_flag,&retry_meta,
             retry_fail,sizeof(retry_fail));
         if (retry) {
@@ -1050,7 +1121,7 @@ static JsProgram *collab_room_compile(JsProfile profile, JsProgram *previous,
                 program=retry;
                 meta=retry_meta;
                 slots=cJSON_GetObjectItemCaseSensitive(meta,"slots");
-                for (i=0;i<collab_room_n && cJSON_IsArray(slots);i++) {
+                for (i=0;i<ntexts && cJSON_IsArray(slots);i++) {
                     const cJSON *entry=cJSON_GetArrayItem(slots,i);
                     const cJSON *entry_ok=entry?
                         cJSON_GetObjectItemCaseSensitive(entry,"ok"):NULL;
@@ -1061,7 +1132,7 @@ static JsProgram *collab_room_compile(JsProfile profile, JsProgram *previous,
                     const cJSON *entry_err=entry?
                         cJSON_GetObjectItemCaseSensitive(entry,"error"):NULL;
                     if (at<0) continue;
-                    if (substituted[i]) {
+                    if (substituted[at]) {
                         /* The current body stays failed for the author;
                            the room plays the substituted last-good. */
                         if (cJSON_IsTrue(entry_ok)) audible[at]=1;
@@ -1432,6 +1503,7 @@ static int collab_apply_eval_text(uint32_t author, int slot,
             (unsigned long long)eval_seq,author);
         return 0;
     }
+    collab_room_note_author(slot,author);
     if (!collab_room_apply(collab_pending_for(at_cycle),(unsigned)capped,
             fail,sizeof(fail))) {
         log_console("Jam: eval #%llu did not stage: %s",
@@ -1452,6 +1524,57 @@ static int collab_send_ack(uint64_t eval_seq) {
     cJSON_Delete(ack);
     return ok;
 }
+/* Applies a slot object from joined/slot_created/slot_updated: ensures
+   the roster entry, stores owner/muted, and verifies+stores the sealed
+   type-3 name against the owner's key (raw name bytes, not JSON). */
+static void collab_apply_slot_object(const cJSON *entry) {
+    const cJSON *slot_item, *owner_item, *muted_item, *name_item;
+    int slot, at, owner=-1;
+    if (!cJSON_IsObject(entry)) return;
+    slot_item=cJSON_GetObjectItemCaseSensitive(entry,"slot");
+    if (!cJSON_IsNumber(slot_item) || slot_item->valuedouble<0 ||
+        slot_item->valuedouble>=CP_SLOTS_MAX ||
+        slot_item->valuedouble!=(double)(int)slot_item->valuedouble) {
+        return;
+    }
+    slot=(int)slot_item->valuedouble;
+    at=collab_room_ensure_slot(slot);
+    if (at<0) return;
+    owner_item=cJSON_GetObjectItemCaseSensitive(entry,"owner");
+    if (cJSON_IsNumber(owner_item) && owner_item->valuedouble>=0) {
+        owner=(int)owner_item->valuedouble;
+        collab_room[at].owner=(uint32_t)owner;
+    }
+    muted_item=cJSON_GetObjectItemCaseSensitive(entry,"muted");
+    if (cJSON_IsBool(muted_item))
+        collab_room[at].muted=cJSON_IsTrue(muted_item);
+    name_item=cJSON_GetObjectItemCaseSensitive(entry,"slot_name");
+    if (cJSON_IsString(name_item) && name_item->valuestring && owner>=0) {
+        int owner_at=collab_member_find((uint32_t)owner);
+        size_t b64len=strlen(name_item->valuestring);
+        if (owner_at>=0 && b64len && b64len<=2048) {
+            uint8_t *raw=malloc(b64len*3/4+4), *plain=NULL;
+            size_t rawlen=0, plainlen=0;
+            if (raw && cp_b64_decode(name_item->valuestring,raw,
+                    b64len*3/4+4,&rawlen) &&
+                ccr_open_ctrl_typed(collab_sub_ctrl,collab_roomid,
+                    collab_key_epoch_value,CCR_CTRL_SLOT_NAME,(uint16_t)slot,
+                    collab_members[owner_at].pk,raw,rawlen,&plain,
+                    &plainlen,NULL,NULL,NULL)==1 &&
+                plainlen>0 && plainlen<=COLLAB_ROOM_NAME_MAX) {
+                memcpy(collab_room[at].name,plain,plainlen);
+                collab_room[at].name[plainlen]=0;
+                collab_room[at].has_name=1;
+            }
+            if (plain) {
+                sodium_memzero(plain,plainlen);
+                free(plain);
+            }
+            free(raw);
+        }
+    }
+}
+
 static int collab_handle_eval(cJSON *obj) {
     const void *vo=obj;
     uint32_t slot32=0, author32=0;
@@ -1580,6 +1703,15 @@ static int collab_handle_text(cJSON *obj) {
             collab_members[at].has_nick=0;
             collab_members[at].nick[0]=0;
         }
+        return 1;
+    }
+    if (!strcmp(name,"slot_created") || !strcmp(name,"slot_updated")) {
+        collab_apply_slot_object(obj);
+        return 1;
+    }
+    if (!strcmp(name,"slot_deleted")) {
+        const cJSON *slot=cJSON_GetObjectItemCaseSensitive(obj,"slot");
+        if (cJSON_IsNumber(slot)) collab_room_remove_slot((int)slot->valuedouble);
         return 1;
     }
     if (!strcmp(name,"room_updated")) {
@@ -1961,6 +2093,9 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
             int body_slot=-1;
             uint64_t body_seq=0;
             int slot;
+            /* Roster data first: owner, mute, verified name. Slots
+               without a last eval stay bodiless until one arrives. */
+            collab_apply_slot_object(entry);
             if (!cJSON_IsObject(last) || !cJSON_IsNumber(slot_item))
                 continue;
             slot=(int)slot_item->valuedouble;
@@ -2019,6 +2154,7 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
                 continue;
             }
             free(body);
+            collab_room_note_author(slot,(uint32_t)author->valuedouble);
             collab_last_seen[slot].author=(uint32_t)author->valuedouble;
             collab_last_seen[slot].seq=body_seq;
             collab_last_seen[slot].seen=1;

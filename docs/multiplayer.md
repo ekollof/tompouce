@@ -928,8 +928,8 @@ when the room is E2E.
 | `slot_delete` | `slot` | Slot owner or room owner. Clients drop it from the composite at the next activation. |
 | `ack` | `ref`, `late_by?` (ms) | Client acknowledgement of `eval` activation (§9.4). `late_by` is how far past `at_cycle` the client actually activated; omit it when on time. |
 | `slider` | `slot`, `enc` | Phase 2, cap `sliders` (§9.4). The sealed record holds `site`, `value`, `at_cycle?`. |
-| `invite_create` | `invite:{id, ipk, role, epoch, expires, max_uses}`, `osig`, `code?:{code, w, kdf}` | Owner only. `osig` is the owner's signature over the invite certificate (§14.2). `code` registers a passphrase-wrapped copy for the join-code method (§14.4). |
-| `invite_revoke` | `id` | Owner only. Takes effect immediately for new joins; existing members stay (use kick + rotate). |
+| `invite_create` | `invite_id`, `ipk`, `role`, `epoch`, `expires` (Unix s), `max_uses`, `osig`, `code?:{code, w, kdf}` | Owner only. `osig` is the owner's signature over the invite certificate (§14.2). `code` registers a passphrase-wrapped copy for the join-code method (§14.4). The invite id is top-level `invite_id` (not `id`, which is the message correlator). |
+| `invite_revoke` | `invite_id` | Owner only. Takes effect immediately for new joins; existing members stay (use kick + rotate). |
 | `invite_list` | — | Owner only. The reply lists id, role, expires, uses, max_uses, revoked. No secrets are stored on the director to return. |
 | `member_kick` / `member_ban` | `member`, `kcert` (owner-signed kick certificate, §14.6), `reason?` | Owner only. A ban is keyed by `pk` and optionally by IP prefix. Always followed by `rekey`. |
 | `rekey` | `epoch`, `entries:[{member, sealed}]`, `osig` | Owner only. One sealed copy of `K_epoch` per remaining member (§14.6). |
@@ -2248,9 +2248,11 @@ icert_body = "tpc-invite-v1" ‖ room_id(16) ‖ invite_id(16, random) ‖ ipk(3
 osig       = Ed25519_sign(osk, icert_body)
 ```
 
-The owner sends `invite_create {id, ipk, role, epoch, expires, max_uses, osig}`
+The owner sends `invite_create {invite_id, ipk, role, epoch, expires, max_uses, osig}`
 to the director. The director verifies `osig` against the room's `opk` and
-stores the invite. **It never receives `isk`.**
+stores the invite. **It never receives `isk`.** (`invite_id` is top-level:
+`id` at the top level is the numeric message correlator, so the invite id
+cannot use that name.)
 
 **Redeeming.** The invitee derives their per-room key `pk`, then sends `auth`
 with `invite:{id, ipk, msig}` where (all ids raw 16 bytes, base32 on the
@@ -2302,7 +2304,7 @@ sequenceDiagram
   participant I as Invitee (browser)
   participant C as Invitee's Tompouce client
   O->>O: make (isk, ipk), invite_id; sign icert (osig)
-  O->>D: invite_create {id, ipk, role, epoch, expires, max_uses, osig}
+  O->>D: invite_create {invite_id, ipk, role, epoch, expires, max_uses, osig}
   Note over D: stores public parts only
   O->>I: invite link (https://…/j/room#o,n,i,k,e) over any channel
   I->>D: GET /j/room (static page) and GET /v1/invites/n (public status)

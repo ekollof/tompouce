@@ -6,6 +6,7 @@
 #include <sodium.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #define DIRECTOR_SESSIONS_MAX 4096
 #define DIRECTOR_HELLO_TIMEOUT_US 5000000u
 #define DIRECTOR_PROFILE_MAX 4096
@@ -469,8 +470,166 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
         const cJSON *node=cJSON_GetObjectItemCaseSensitive(
             (const cJSON *)obj,"invite");
         if (node) {
-            send_error(s,CP_E_INVITE_INVALID,"invites are phase 2",
-                msg->has_id,msg->id);
+            /* Invite redemption (§14.2): verify the stored certificate and
+               the member proof, bind the invite key, consume one use. */
+            const cJSON *id_item=cJSON_GetObjectItemCaseSensitive(node,
+                "id");
+            const cJSON *ipk_item=cJSON_GetObjectItemCaseSensitive(node,
+                "ipk");
+            const cJSON *msig_item=cJSON_GetObjectItemCaseSensitive(node,
+                "msig");
+            uint8_t invite_id[16], ipk[32], msig[64], room_bytes[16];
+            uint8_t icert[90], mad[13+16+16+32];
+            size_t outlen=0;
+            DirectorInvite *inv=NULL;
+            DirectorMember *member=NULL;
+            unsigned i;
+            static const char icert_context[]="tpc-invite-v1";
+            static const char member_context[]="tpc-member-v1";
+            if (!room) {
+                send_error(s,CP_E_NOT_FOUND,"no such room",
+                    msg->has_id,msg->id);
+                return;
+            }
+            if (!cJSON_IsString(id_item) || !id_item->valuestring ||
+                !cJSON_IsString(ipk_item) || !cJSON_IsString(msig_item)) {
+                send_error(s,CP_E_SCHEMA,"invite needs id, ipk, msig",
+                    msg->has_id,msg->id);
+                return;
+            }
+            if (!cp_b32_decode(id_item->valuestring,invite_id,
+                    sizeof(invite_id),&outlen) ||
+                outlen!=sizeof(invite_id) ||
+                !cp_b64_decode(ipk_item->valuestring,ipk,sizeof(ipk),
+                    &outlen) ||
+                outlen!=sizeof(ipk) ||
+                !cp_b64_decode(msig_item->valuestring,msig,sizeof(msig),
+                    &outlen) ||
+                outlen!=sizeof(msig) ||
+                !cp_b32_decode(room_id,room_bytes,sizeof(room_bytes),
+                    &outlen) ||
+                outlen!=sizeof(room_bytes)) {
+                send_error(s,CP_E_SCHEMA,"bad invite encoding",
+                    msg->has_id,msg->id);
+                return;
+            }
+            for (i=0;i<DIRECTOR_INVITES_MAX;i++) {
+                if (room->invites[i].used &&
+                    !strcmp(room->invites[i].id,id_item->valuestring)) {
+                    inv=&room->invites[i];
+                    break;
+                }
+            }
+            if (!inv) {
+                send_error(s,CP_E_INVITE_INVALID,"unknown invite",
+                    msg->has_id,msg->id);
+                return;
+            }
+            if (inv->revoked) {
+                send_error(s,CP_E_INVITE_INVALID,"invite revoked",
+                    msg->has_id,msg->id);
+                return;
+            }
+            {
+                /* Unix seconds per §14.2 (director_now_us is monotonic). */
+                uint64_t now_s=(uint64_t)time(NULL);
+                if (now_s>=inv->expires) {
+                    send_error(s,CP_E_INVITE_INVALID,"invite expired",
+                        msg->has_id,msg->id);
+                    return;
+                }
+            }
+            if (inv->uses>=inv->max_uses) {
+                send_error(s,CP_E_INVITE_INVALID,"invite exhausted",
+                    msg->has_id,msg->id);
+                return;
+            }
+            if (inv->epoch!=(uint16_t)room->key_epoch) {
+                send_error(s,CP_E_EPOCH,"stale invite epoch",
+                    msg->has_id,msg->id);
+                return;
+            }
+            if (!room->has_opk) {
+                send_error(s,CP_E_AUTH,"no owner key",msg->has_id,msg->id);
+                return;
+            }
+            if (sodium_memcmp(inv->ipk,ipk,sizeof(ipk))!=0) {
+                send_error(s,CP_E_AUTH,"invite key mismatch",
+                    msg->has_id,msg->id);
+                return;
+            }
+            memcpy(icert,icert_context,sizeof(icert_context)-1);
+            memcpy(icert+sizeof(icert_context)-1,room_bytes,
+                sizeof(room_bytes));
+            memcpy(icert+sizeof(icert_context)-1+sizeof(room_bytes),
+                invite_id,sizeof(invite_id));
+            memcpy(icert+sizeof(icert_context)-1+sizeof(room_bytes)+
+                sizeof(invite_id),inv->ipk,sizeof(inv->ipk));
+            icert[sizeof(icert_context)-1+16+16+32]=(uint8_t)inv->role;
+            icert[sizeof(icert_context)-1+16+16+32+1]=
+                (uint8_t)(inv->epoch>>8);
+            icert[sizeof(icert_context)-1+16+16+32+2]=(uint8_t)inv->epoch;
+            for (i=0;i<8;i++)
+                icert[sizeof(icert_context)-1+16+16+32+3+i]=
+                    (uint8_t)(inv->expires>>(56-8*i));
+            icert[sizeof(icert_context)-1+16+16+32+3+8]=
+                (uint8_t)(inv->max_uses>>8);
+            icert[sizeof(icert_context)-1+16+16+32+3+8+1]=
+                (uint8_t)inv->max_uses;
+            if (crypto_sign_verify_detached(inv->osig,icert,sizeof(icert),
+                    room->opk)!=0) {
+                send_error(s,CP_E_AUTH,"bad invite certificate",
+                    msg->has_id,msg->id);
+                return;
+            }
+            memcpy(mad,member_context,sizeof(member_context)-1);
+            memcpy(mad+sizeof(member_context)-1,room_bytes,
+                sizeof(room_bytes));
+            memcpy(mad+sizeof(member_context)-1+sizeof(room_bytes),
+                invite_id,sizeof(invite_id));
+            memcpy(mad+sizeof(member_context)-1+sizeof(room_bytes)+
+                sizeof(invite_id),pk,sizeof(pk));
+            if (crypto_sign_verify_detached(msig,mad,sizeof(mad),
+                    inv->ipk)!=0) {
+                send_error(s,CP_E_AUTH,"bad member proof",
+                    msg->has_id,msg->id);
+                return;
+            }
+            if (inv->role!=1 && inv->role!=2) {
+                send_error(s,CP_E_AUTH,"bad invite role",msg->has_id,
+                    msg->id);
+                return;
+            }
+            member=director_member_by_pk(room,pk);
+            if (!member) {
+                unsigned count=0;
+                for (i=0;i<DIRECTOR_MEMBERS_MAX;i++)
+                    if (room->members[i].used) count++;
+                if (count>=room->max_members) {
+                    send_error(s,CP_E_ROOM_FULL,"room is full",
+                        msg->has_id,msg->id);
+                    return;
+                }
+                member=director_member_add(room,pk,0,
+                    director_now_us());
+                if (!member) {
+                    send_error(s,CP_E_ROOM_FULL,"room is full",
+                        msg->has_id,msg->id);
+                    return;
+                }
+            }
+            member->is_listener=inv->role==2;
+            memcpy(member->cert_id,inv->id,sizeof(member->cert_id));
+            memcpy(member->cert_ipk,inv->ipk,sizeof(member->cert_ipk));
+            member->cert_role=inv->role;
+            member->cert_epoch=inv->epoch;
+            member->cert_expires=inv->expires;
+            member->cert_max_uses=inv->max_uses;
+            memcpy(member->cert_osig,inv->osig,sizeof(member->cert_osig));
+            memcpy(member->cert_msig,msig,sizeof(member->cert_msig));
+            member->has_cert=1;
+            inv->uses++;
+            auth_success(s,room,member,msg);
             return;
         }
     }
@@ -529,6 +688,8 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
         msg->id);
 }
 /* --- join --- */
+static void add_member_cert(cJSON *entry, const DirectorMember *m);
+static const char *member_role_name(const DirectorMember *m);
 static void send_member_event(DirectorRoom *room, const char *type,
     DirectorMember *member, DirectorSession *except) {
     cJSON *obj, *entry;
@@ -544,15 +705,52 @@ static void send_member_event(DirectorRoom *room, const char *type,
     cJSON_AddStringToObject(obj,"t",type);
     cJSON_AddNumberToObject(entry,"member",(double)member->id);
     cJSON_AddStringToObject(entry,"pk",pk);
-    cJSON_AddStringToObject(entry,"role",member->is_owner?"owner":"editor");
+    cJSON_AddStringToObject(entry,"role",member_role_name(member));
     cJSON_AddNumberToObject(entry,"color_idx",(double)(member->id%8));
     if (member->profile)
         cJSON_AddStringToObject(entry,"profile",member->profile);
+    add_member_cert(entry,member);
     cJSON_AddItemToObject(obj,"member",entry);
     text=json_print(obj);
     if (!text) return;
     director_broadcast_text(room,except,text,strlen(text));
     free(text);
+}
+/* Verified invite certificate for peer checks (§14.2, §14.7).
+   Owners and preshared members have none. */
+static void add_member_cert(cJSON *entry, const DirectorMember *m) {
+    cJSON *cert;
+    char b64[128];
+    if (!m->has_cert) return;
+    cert=cJSON_CreateObject();
+    if (!cert) return;
+    cJSON_AddStringToObject(cert,"id",m->cert_id);
+    if (!cp_b64_encode(m->cert_ipk,sizeof(m->cert_ipk),b64,sizeof(b64)) ||
+        !cJSON_AddStringToObject(cert,"ipk",b64)) {
+        cJSON_Delete(cert);
+        return;
+    }
+    cJSON_AddNumberToObject(cert,"role",(double)m->cert_role);
+    cJSON_AddNumberToObject(cert,"epoch",(double)m->cert_epoch);
+    cJSON_AddNumberToObject(cert,"expires",(double)m->cert_expires);
+    cJSON_AddNumberToObject(cert,"max_uses",(double)m->cert_max_uses);
+    if (!cp_b64_encode(m->cert_osig,sizeof(m->cert_osig),b64,
+            sizeof(b64)) ||
+        !cJSON_AddStringToObject(cert,"osig",b64)) {
+        cJSON_Delete(cert);
+        return;
+    }
+    if (!cp_b64_encode(m->cert_msig,sizeof(m->cert_msig),b64,
+            sizeof(b64)) ||
+        !cJSON_AddStringToObject(cert,"msig",b64)) {
+        cJSON_Delete(cert);
+        return;
+    }
+    cJSON_AddItemToObject(entry,"cert",cert);
+}
+static const char *member_role_name(const DirectorMember *m) {
+    if (m->is_owner) return "owner";
+    return m->is_listener ? "listener" : "editor";
 }
 static void build_clock(cJSON *obj, const DirectorRoom *room) {
     cJSON *epoch=cJSON_CreateObject();
@@ -642,10 +840,10 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
         cp_b64_encode(m->pk,sizeof(m->pk),pk,sizeof(pk));
         cJSON_AddNumberToObject(entry,"member",(double)m->id);
         cJSON_AddStringToObject(entry,"pk",pk);
-        cJSON_AddStringToObject(entry,"role",
-            m->is_owner?"owner":"editor");
+        cJSON_AddStringToObject(entry,"role",member_role_name(m));
         cJSON_AddNumberToObject(entry,"color_idx",(double)(m->id%8));
         if (m->profile) cJSON_AddStringToObject(entry,"profile",m->profile);
+        add_member_cert(entry,m);
         cJSON_AddItemToArray(members,entry);
     }
     cJSON_AddItemToObject(out,"members",members);
@@ -860,6 +1058,11 @@ static void handle_eval_req(DirectorSession *s, const CpMsg *msg) {
     if (cJSON_GetObjectItemCaseSensitive((const cJSON *)obj,"body")) {
         send_error(s,CP_E_E2E_REQUIRED,"body must travel sealed in enc",
             msg->has_id,msg->id);
+        return;
+    }
+    /* Listeners may read but never write (roles, Phase 2). */
+    if (s->member->is_listener) {
+        send_error(s,CP_E_PERM,"listeners cannot eval",msg->has_id,msg->id);
         return;
     }
     if (!cp_get_string(obj,"enc",&enc,CP_COMPOSITE_MAX) || !enc) {
@@ -1148,6 +1351,7 @@ static void handle_slot_create(DirectorSession *s, const CpMsg *msg) {
 static int slot_may_edit(DirectorSession *s, unsigned slot) {
     DirectorSlot *state=&s->room->slots[slot];
     if (s->member->is_owner) return 1;
+    if (s->member->is_listener) return 0;
     return state->owner==s->member->id;
 }
 static void handle_slot_update(DirectorSession *s, const CpMsg *msg) {
@@ -1366,6 +1570,195 @@ static void handle_room_delete(DirectorSession *s, const CpMsg *msg) {
     }
     director_room_destroy(room);
 }
+/* --- invites (owner managed, section 14.2) --- */
+static int invite_room_bytes(const char *room_id, uint8_t out[16]) {
+    size_t outlen=0;
+    if (!cp_b32_decode(room_id,out,16,&outlen) || outlen!=16) return 0;
+    return 1;
+}
+static void handle_invite_create(DirectorSession *s, const CpMsg *msg) {
+    const void *obj=msg->owned;
+    const cJSON *id_item, *ipk_item, *role_item, *epoch_item, *exp_item,
+        *uses_item, *osig_item;
+    uint8_t ipk[32], osig[64], room_bytes[16], icert[90];
+    uint8_t invite_id[16];
+    size_t outlen=0;
+    unsigned i, slot=DIRECTOR_INVITES_MAX;
+    uint64_t expires=0;
+    static const char context[]="tpc-invite-v1";
+    if (!s->member->is_owner) {
+        send_error(s,CP_E_PERM,"invites are owner-only",msg->has_id,
+            msg->id);
+        return;
+    }
+    if (!s->room->has_opk) {
+        send_error(s,CP_E_AUTH,"no owner key",msg->has_id,msg->id);
+        return;
+    }
+    id_item=cJSON_GetObjectItemCaseSensitive((const cJSON *)obj,"invite_id");
+    ipk_item=cJSON_GetObjectItemCaseSensitive((const cJSON *)obj,"ipk");
+    role_item=cJSON_GetObjectItemCaseSensitive((const cJSON *)obj,"role");
+    epoch_item=cJSON_GetObjectItemCaseSensitive((const cJSON *)obj,"epoch");
+    exp_item=cJSON_GetObjectItemCaseSensitive((const cJSON *)obj,"expires");
+    uses_item=cJSON_GetObjectItemCaseSensitive((const cJSON *)obj,
+        "max_uses");
+    osig_item=cJSON_GetObjectItemCaseSensitive((const cJSON *)obj,"osig");
+    if (!cJSON_IsString(id_item) || !id_item->valuestring ||
+        !cJSON_IsString(ipk_item) || !cJSON_IsNumber(role_item) ||
+        !cJSON_IsNumber(epoch_item) || !cJSON_IsNumber(exp_item) ||
+        !cJSON_IsNumber(uses_item) || !cJSON_IsString(osig_item)) {
+        send_error(s,CP_E_SCHEMA,
+            "invite needs invite_id, ipk, role, epoch, expires, max_uses, osig",
+            msg->has_id,msg->id);
+        return;
+    }
+    if (!cp_b32_decode(id_item->valuestring,invite_id,sizeof(invite_id),
+            &outlen) ||
+        outlen!=sizeof(invite_id) ||
+        !cp_b64_decode(ipk_item->valuestring,ipk,sizeof(ipk),&outlen) ||
+        outlen!=sizeof(ipk) ||
+        !cp_b64_decode(osig_item->valuestring,osig,sizeof(osig),&outlen) ||
+        outlen!=sizeof(osig)) {
+        send_error(s,CP_E_SCHEMA,"bad invite encoding",msg->has_id,
+            msg->id);
+        return;
+    }
+    {
+        int role=(int)role_item->valuedouble;
+        double epoch=epoch_item->valuedouble, max_uses=uses_item->valuedouble;
+        double expires_value=exp_item->valuedouble;
+        if ((role!=1 && role!=2) || epoch<0 || epoch>65535 ||
+            epoch!=(double)(int)epoch || max_uses<1 ||
+            max_uses>65535 || max_uses!=(double)(int)max_uses ||
+            !(expires_value>0) || expires_value>=9007199254740992.0 ||
+            expires_value!=(double)(uint64_t)expires_value) {
+            send_error(s,CP_E_SCHEMA,"bad invite fields",msg->has_id,
+                msg->id);
+            return;
+        }
+        if (!invite_room_bytes(s->room->id,room_bytes)) {
+            send_error(s,CP_E_INTERNAL,"bad room id",msg->has_id,msg->id);
+            return;
+        }
+        memcpy(icert,context,sizeof(context)-1);
+        memcpy(icert+sizeof(context)-1,room_bytes,sizeof(room_bytes));
+        memcpy(icert+sizeof(context)-1+sizeof(room_bytes),invite_id,
+            sizeof(invite_id));
+        memcpy(icert+sizeof(context)-1+sizeof(room_bytes)+
+            sizeof(invite_id),ipk,sizeof(ipk));
+        icert[sizeof(context)-1+16+16+32]=(uint8_t)role;
+        icert[sizeof(context)-1+16+16+32+1]=
+            (uint8_t)((unsigned)epoch>>8);
+        icert[sizeof(context)-1+16+16+32+2]=(uint8_t)epoch;
+        expires=(uint64_t)expires_value;
+        for (i=0;i<8;i++)
+            icert[sizeof(context)-1+16+16+32+3+i]=
+                (uint8_t)(expires>>(56-8*i));
+        icert[sizeof(context)-1+16+16+32+3+8]=
+            (uint8_t)((unsigned)max_uses>>8);
+        icert[sizeof(context)-1+16+16+32+3+8+1]=(uint8_t)max_uses;
+        if (crypto_sign_verify_detached(osig,icert,sizeof(icert),
+                s->room->opk)!=0) {
+            send_error(s,CP_E_AUTH,"bad invite signature",msg->has_id,
+                msg->id);
+            return;
+        }
+        for (i=0;i<DIRECTOR_INVITES_MAX;i++) {
+            if (s->room->invites[i].used &&
+                !strcmp(s->room->invites[i].id,id_item->valuestring)) {
+                slot=i;
+                break;
+            }
+            if (slot>=DIRECTOR_INVITES_MAX && !s->room->invites[i].used)
+                slot=i;
+        }
+        if (slot>=DIRECTOR_INVITES_MAX) {
+            send_error(s,CP_E_QUOTA,"too many invites",msg->has_id,msg->id);
+            return;
+        }
+        {
+            DirectorInvite *entry=&s->room->invites[slot];
+            entry->used=1;
+            snprintf(entry->id,sizeof(entry->id),"%s",id_item->valuestring);
+            memcpy(entry->ipk,ipk,sizeof(entry->ipk));
+            entry->role=role;
+            entry->epoch=(uint16_t)epoch;
+            entry->expires=expires;
+            entry->max_uses=(uint32_t)max_uses;
+            entry->uses=0;
+            entry->revoked=0;
+            memcpy(entry->osig,osig,sizeof(entry->osig));
+        }
+    }
+    if (msg->has_id) send_ack(s,msg->id);
+}
+static void handle_invite_list(DirectorSession *s, const CpMsg *msg) {
+    cJSON *out, *list;
+    unsigned i;
+    if (!s->member->is_owner) {
+        send_error(s,CP_E_PERM,"invites are owner-only",msg->has_id,
+            msg->id);
+        return;
+    }
+    out=cJSON_CreateObject();
+    list=cJSON_CreateArray();
+    if (!out || !list) {
+        cJSON_Delete(out);
+        cJSON_Delete(list);
+        return;
+    }
+    cJSON_AddStringToObject(out,"t","invites");
+    for (i=0;i<DIRECTOR_INVITES_MAX;i++) {
+        const DirectorInvite *entry=&s->room->invites[i];
+        cJSON *item;
+        if (!entry->used) continue;
+        item=cJSON_CreateObject();
+        if (!item) continue;
+        cJSON_AddStringToObject(item,"id",entry->id);
+        cJSON_AddNumberToObject(item,"role",(double)entry->role);
+        cJSON_AddNumberToObject(item,"epoch",(double)entry->epoch);
+        cJSON_AddNumberToObject(item,"expires",(double)entry->expires);
+        cJSON_AddNumberToObject(item,"uses",(double)entry->uses);
+        cJSON_AddNumberToObject(item,"max_uses",(double)entry->max_uses);
+        cJSON_AddBoolToObject(item,"revoked",entry->revoked);
+        if (!cJSON_AddItemToArray(list,item)) cJSON_Delete(item);
+    }
+    cJSON_AddItemToObject(out,"invites",list);
+    if (msg->has_id) cJSON_AddNumberToObject(out,"ref",(double)msg->id);
+    {
+        /* json_print takes ownership of out. */
+        char *text=json_print(out);
+        if (text) {
+            director_session_send(s,text,strlen(text));
+            free(text);
+        }
+    }
+}
+static void handle_invite_revoke(DirectorSession *s, const CpMsg *msg) {
+    const void *obj=msg->owned;
+    const cJSON *id_item=cJSON_GetObjectItemCaseSensitive(
+        (const cJSON *)obj,"invite_id");
+    unsigned i;
+    if (!s->member->is_owner) {
+        send_error(s,CP_E_PERM,"invites are owner-only",msg->has_id,
+            msg->id);
+        return;
+    }
+    if (!cJSON_IsString(id_item) || !id_item->valuestring) {
+        send_error(s,CP_E_SCHEMA,"invite id required",msg->has_id,
+            msg->id);
+        return;
+    }
+    for (i=0;i<DIRECTOR_INVITES_MAX;i++) {
+        if (s->room->invites[i].used &&
+            !strcmp(s->room->invites[i].id,id_item->valuestring)) {
+            s->room->invites[i].revoked=1;
+            if (msg->has_id) send_ack(s,msg->id);
+            return;
+        }
+    }
+    send_error(s,CP_E_NOT_FOUND,"unknown invite",msg->has_id,msg->id);
+}
 /* --- ack (late-activation relay to the eval author) --- */
 static void handle_ack(DirectorSession *s, const CpMsg *msg) {
     const void *obj=msg->owned;
@@ -1499,7 +1892,15 @@ static void dispatch_control(DirectorSession *s, const CpMsg *msg,
     case CP_T_PROFILE_UPDATE:
         handle_profile_update(s,msg);
         break;
-    case CP_T_INVITE_CREATE: case CP_T_INVITE_REVOKE: case CP_T_INVITE_LIST:
+    case CP_T_INVITE_CREATE:
+        handle_invite_create(s,msg);
+        break;
+    case CP_T_INVITE_LIST:
+        handle_invite_list(s,msg);
+        break;
+    case CP_T_INVITE_REVOKE:
+        handle_invite_revoke(s,msg);
+        break;
     case CP_T_MEMBER_KICK: case CP_T_MEMBER_BAN: case CP_T_REKEY:
         if (!s->member->is_owner) {
             send_error(s,CP_E_PERM,"owner only",msg->has_id,msg->id);
@@ -1577,8 +1978,9 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
        writes and a malicious member cannot forge another member's. */
     {
         DirectorSlot *state=&s->room->slots[hdr.slot];
-        int writable=s->member->is_owner || hdr.slot==0 ||
-            (state->used && state->owner==s->member->id);
+        int writable=!s->member->is_listener && (s->member->is_owner ||
+            hdr.slot==0 ||
+            (state->used && state->owner==s->member->id));
         if (!writable) {
             send_error(s,CP_E_PERM,"slot owner or room owner",0,0);
             return;

@@ -3850,16 +3850,21 @@ static void draw_room_slots_at(int r0, int c0, int h, int w) {
         char nick[64]="?", line[128]="";
         char b[256];
         size_t k;
-        if (owner>=0) collab_member_nick((uint32_t)owner,nick,sizeof(nick));
+        int ghost=0;
+        if (owner>=0) {
+            collab_member_nick((uint32_t)owner,nick,sizeof(nick));
+            ghost=!collab_member_verified((uint32_t)owner);
+        }
         if (body) {
             for (k=0;k<sizeof(line)-1 && body[k] && body[k]!='\n';k++)
                 line[k]=body[k];
             line[k]=0;
         }
         muted[i]=collab_slot_muted(id);
-        snprintf(b,sizeof(b),"%c%-3d %-12.12s %s%s%.100s",
+        snprintf(b,sizeof(b),"%c%-3d %-12.12s %s%s%s%.100s",
             id==focus?'>':' ',id,nick,
             muted[i]?"[muted] ":"",
+            ghost?"[ghost] ":"",
             err?"! ":"",err?err:line);
         terminal_move(r0+1+i,c0+1);
         if (id==focus) terminal_style_reverse();
@@ -4269,7 +4274,8 @@ static void collab_status_console(void) {
     n=collab_member_ids(members,16);
     for (i=0;i<n;i++) {
         collab_member_nick(members[i],nick,sizeof(nick));
-        log_console("Jam: member %u %s",members[i],nick);
+        log_console("Jam: member %u %s%s",members[i],nick,
+            collab_member_verified(members[i])?"":" UNVERIFIED");
     }
     ns=collab_room_slots(slots,16);
     for (i=0;i<ns;i++) {
@@ -4293,7 +4299,7 @@ static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
     if (!sub) {
-        log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos|grant");
+        log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos|grant|invite|join-invite");
         return;
     }
     if (!strcmp(sub,"status")) {
@@ -4422,35 +4428,82 @@ static void collab_command(char *save) {
         else log_console("grant failed: %s",err[0]?err:"no reason");
         return;
     }
-    if (!strcmp(sub,"grant")) {
-        char *arg=strtok_r(NULL," \t",&save);
-        uint32_t holders[16];
-        int n=0;
-        if (!arg || strcmp(arg,"tempo")) {
-            log_console("usage: /collab grant tempo <member> [...] (empty list revokes all)");
+    if (!strcmp(sub,"invite")) {
+        /* Owner-only: mint a certificate and print the out-of-band link
+           material (id plus secret). Only the id ever reaches the
+           director; the secret travels via the user. */
+        char *role_arg=strtok_r(NULL," \t",&save);
+        char *uses_arg=strtok_r(NULL," \t",&save);
+        char *ttl_arg=strtok_r(NULL," \t",&save);
+        char invite_id[27], invite_isk[88];
+        int role=0;
+        unsigned long max_uses=1, ttl=86400;
+        if (!role_arg || strtok_r(NULL," \t",&save)) {
+            log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds]");
             return;
         }
-        while ((arg=strtok_r(NULL," \t",&save))!=NULL) {
-            char *end=NULL;
-            unsigned long id;
-            if (n>=16) {
-                log_console("at most 16 holders");
-                return;
-            }
-            id=strtoul(arg,&end,10);
-            if (end==arg || *end || id==0 || id>UINT32_MAX) {
-                log_console("usage: /collab grant tempo <member> [...] (empty list revokes all)");
-                return;
-            }
-            holders[n++]=(uint32_t)id;
+        if (!strcmp(role_arg,"editor")) role=1;
+        else if (!strcmp(role_arg,"listener")) role=2;
+        else {
+            log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds]");
+            return;
         }
-        if (collab_send_tempo_grant(n?holders:NULL,(size_t)n,err,
-                sizeof(err)))
-            snprintf(status_msg,sizeof(status_msg),"tempo grant updated (%d holders)",n);
-        else log_console("grant failed: %s",err[0]?err:"no reason");
+        if (uses_arg) {
+            char *end=NULL;
+            max_uses=strtoul(uses_arg,&end,10);
+            if (end==uses_arg || *end || max_uses<1 || max_uses>65535) {
+                log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds]");
+                return;
+            }
+        }
+        if (ttl_arg) {
+            char *end=NULL;
+            ttl=strtoul(ttl_arg,&end,10);
+            if (end==ttl_arg || *end || ttl<1) {
+                log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds]");
+                return;
+            }
+        }
+        if (collab_invite_create(role,(unsigned)max_uses,(unsigned long)ttl,
+                invite_id,invite_isk,err,sizeof(err))) {
+            log_console("invite %s secret %s (send both out of band; secret never goes to the server)",
+                invite_id,invite_isk);
+            snprintf(status_msg,sizeof(status_msg),"invite %s created",
+                invite_id);
+        } else log_console("invite failed: %s",err[0]?err:"no reason");
         return;
     }
-    log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos|grant");
+    if (!strcmp(sub,"join-invite")) {
+        char *room=strtok_r(NULL," \t",&save);
+        char *keyhex=strtok_r(NULL," \t",&save);
+        char *invite_id=strtok_r(NULL," \t",&save);
+        char *isk_b64=strtok_r(NULL," \t",&save);
+        char *opkhex=strtok_r(NULL," \t",&save);
+        uint8_t key[32], isk[64], opk[32];
+        size_t outlen=0;
+        if (!room || !keyhex || !invite_id || !isk_b64 ||
+            strtok_r(NULL," \t",&save) ||
+            (opkhex && strlen(opkhex)!=64) ||
+            !collab_hex_key(keyhex,key) ||
+            !cp_b64_decode(isk_b64,isk,sizeof(isk),&outlen) ||
+            outlen!=sizeof(isk) ||
+            (opkhex && !collab_hex_key(opkhex,opk))) {
+            log_console("usage: /collab join-invite <room-id> <64-hex-key> <invite-id> <isk-b64> [opk-64-hex]");
+            memset(key,0,sizeof(key));
+            memset(isk,0,sizeof(isk));
+            memset(opk,0,sizeof(opk));
+            return;
+        }
+        if (collab_join_invite(room,key,invite_id,isk,
+                opkhex?opk:NULL,err,sizeof(err)))
+            snprintf(status_msg,sizeof(status_msg),"joined %s",room);
+        else log_console("join failed: %s",err[0]?err:"no reason");
+        memset(key,0,sizeof(key));
+        memset(isk,0,sizeof(isk));
+        memset(opk,0,sizeof(opk));
+        return;
+    }
+    log_console("usage: /collab status|join|host|leave|allow|deny|tempo|solos|grant|invite|join-invite");
 }
 #endif
 

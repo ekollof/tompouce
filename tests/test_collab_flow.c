@@ -215,23 +215,42 @@ static void raw_send_json(RawClient *c, cJSON *obj) {
 }
 static cJSON *raw_expect(RawClient *c, const char *want, int timeout_ms,
     int line) {
-    cJSON *obj=raw_recv(c,timeout_ms);
-    const cJSON *type;
-    if (!obj) {
-        fprintf(stderr,"collab flow: timed out waiting for %s (line %d)\n",
-            want,line);
-        exit(1);
+    /* Scheduled tempo activation broadcasts clock asynchronously (the
+       sweep applies has_next whenever it next runs); a strict-order
+       scripted client must not trip over it. Skip clock frames when some
+       other type is wanted, but never skip anything else. */
+    int skips=0;
+    for (;;) {
+        cJSON *obj=raw_recv(c,timeout_ms);
+        const cJSON *type;
+        if (!obj) {
+            fprintf(stderr,"collab flow: timed out waiting for %s (line %d)\n",
+                want,line);
+            exit(1);
+        }
+        type=cJSON_GetObjectItemCaseSensitive(obj,"t");
+        if (!cJSON_IsString(type) || strcmp(type->valuestring,want)) {
+            if (strcmp(want,"clock") && cJSON_IsString(type) &&
+                !strcmp(type->valuestring,"clock") && skips<20) {
+                char *dump=cJSON_PrintUnformatted(obj);
+                fprintf(stderr,"flow: skipping async clock (line %d): %s\n",
+                    line,dump?dump:"null");
+                free(dump);
+                cJSON_Delete(obj);
+                skips++;
+                continue;
+            }
+            {
+                char *dump=cJSON_PrintUnformatted(obj);
+                fprintf(stderr,"expected %s, got %s (line %d)\n",want,
+                    dump?dump:"null",line);
+                free(dump);
+                cJSON_Delete(obj);
+                exit(1);
+            }
+        }
+        return obj;
     }
-    type=cJSON_GetObjectItemCaseSensitive(obj,"t");
-    if (!cJSON_IsString(type) || strcmp(type->valuestring,want)) {
-        char *dump=cJSON_PrintUnformatted(obj);
-        fprintf(stderr,"expected %s, got %s (line %d)\n",want,
-            dump?dump:"null",line);
-        free(dump);
-        cJSON_Delete(obj);
-        exit(1);
-    }
-    return obj;
 }
 #define RAW_EXPECT(c, want, ms) (fprintf(stderr,"flow: await %s\n",want), raw_expect(c, want, ms, __LINE__))
 static void b64e(const uint8_t *in, size_t len, char *out, size_t cap) {
@@ -869,6 +888,23 @@ int main(void) {
             "granted tempo applies");
     }
     cJSON_Delete(msg);
+    /* The scheduled activation broadcasts the applied epoch
+       asynchronously (sweep, ~1 s); drain it here so no later expect
+       trips over the stray frame. */
+    msg=RAW_EXPECT(&bob,"clock",15000);
+    {
+        const cJSON *clock=cJSON_GetObjectItemCaseSensitive(msg,"clock");
+        const cJSON *epoch=cJSON_IsObject(clock)?
+            cJSON_GetObjectItemCaseSensitive(clock,"epoch"):NULL;
+        const cJSON *cps=cJSON_IsObject(epoch)?
+            cJSON_GetObjectItemCaseSensitive(epoch,"cps"):NULL;
+        const cJSON *seq=cJSON_IsObject(clock)?
+            cJSON_GetObjectItemCaseSensitive(clock,"seq"):NULL;
+        CHECK(cJSON_IsNumber(cps) && cps->valuedouble==0.7,
+            "applied tempo epoch");
+        CHECK(cJSON_IsNumber(seq) && seq->valuedouble==1,"applied seq");
+    }
+    cJSON_Delete(msg);
     /* An empty holder list revokes everyone: Bob is refused again. */
     CHECK(collab_send_tempo_grant(NULL,0,err,sizeof(err)),"grant revoke");
     {
@@ -1049,16 +1085,141 @@ int main(void) {
         CHECK(n==2 && slots[0]==0 && slots[1]==1,"room slots");
         CHECK(collab_room_slot_body(1)!=NULL,"slot 1 body");
     }
-    /* Leave: Alice's departure relays to Bob. */
-    CHECK(collab_leave_room(),"leave");
-    msg=RAW_EXPECT(&bob,"member_left",10000);
+    /* Owner invites via the public API (§14.2): link material is
+       shape-checked, the owner self-verifies, and Bob (preshared, no
+       certificate) still verifies while the pin is trust-on-first-use.
+       Alice then leaves and redeems her own invite with the owner key
+       pinned: the pin goes strong, Bob becomes an unverified ghost, and
+       his fresh evals never stage. */
     {
-        const cJSON *member=cJSON_GetObjectItemCaseSensitive(msg,"member");
-        const cJSON *mid=cJSON_IsObject(member)?
-            cJSON_GetObjectItemCaseSensitive(member,"member"):NULL;
-        CHECK(cJSON_IsNumber(mid) && mid->valuedouble==1,"left id");
+        char invite_id[27], invite_isk_b64[88];
+        uint8_t isk[64];
+        size_t outlen=0;
+        uint32_t alice_new=0;
+        uint64_t before=0;
+        CHECK(collab_invite_create(1,4,3600,invite_id,invite_isk_b64,err,
+            sizeof(err)),err);
+        CHECK(strlen(invite_id)==26,"invite id shape");
+        CHECK(cp_b64_decode(invite_isk_b64,isk,sizeof(isk),&outlen) &&
+            outlen==sizeof(isk),"invite secret shape");
+        CHECK(collab_member_verified(collab_self_id()),
+            "owner self verified");
+        CHECK(collab_member_verified(2),"preshared bob verified under TOFU");
+        CHECK(collab_leave_room(),"invite leave");
+        msg=RAW_EXPECT(&bob,"member_left",10000);
+        cJSON_Delete(msg);
+        {
+            int tries, connected=0;
+            for (tries=0;tries<50 && !connected;tries++) {
+                if (tries>0) usleep(100000);
+                memset(err,0,sizeof(err));
+                connected=collab_connect(&cfg,err,sizeof(err));
+                if (!connected) collab_disconnect();
+            }
+            CHECK(connected,"alice reconnect");
+        }
+        CHECK(collab_join_invite(TEST_ROOM,room_key,invite_id,isk,
+            have_alice_pk?alice_pk:NULL,err,sizeof(err)),err);
+        sodium_memzero(isk,sizeof(isk));
+        CHECK(collab_joined() && collab_synced(),"alice rejoined");
+        alice_new=collab_self_id();
+        CHECK(alice_new!=0 && alice_new!=2,"alice new member id");
+        CHECK(collab_member_verified(alice_new),"owner verified via pin");
+        {
+            int tries;
+            for (tries=0;tries<50 && collab_member_count()<2;tries++)
+                CHECK(collab_poll(2000)>=0,"rejoin member poll");
+            CHECK(collab_member_count()==2,"two members after rejoin");
+        }
+        CHECK(!collab_member_verified(2),"bob is a ghost under strong pin");
+        before=collab_last_eval_seq();
+        /* Drain Alice's rejoin announcement from Bob's queue so the
+           eval expect below sees the broadcast, not the roster. */
+        msg=RAW_EXPECT(&bob,"member_joined",10000);
+        cJSON_Delete(msg);
+        {
+            char *json=NULL, *b64=NULL;
+            uint8_t *enc=NULL, nonce[24];
+            size_t enclen=0, k;
+            cJSON *req=NULL;
+            for (k=0;k<sizeof(nonce);k++) nonce[k]=(uint8_t)(0xe0+k);
+            json=ccr_eval_json(1,++bob_seq,"$: note(69).s('sine')");
+            CHECK(json!=NULL,"ghost eval json");
+            CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,CCR_CTRL_EVAL,1,
+                bob_pk,bob_sk,nonce,(const uint8_t *)json,strlen(json),
+                &enc,&enclen),"ghost seal");
+            free(json);
+            b64=malloc(4*((enclen+2)/3)+1);
+            CHECK(b64!=NULL,"oom");
+            b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+            sodium_memzero(enc,enclen);
+            free(enc);
+            req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","eval_req");
+            cJSON_AddNumberToObject(req,"slot",1);
+            cJSON_AddStringToObject(req,"enc",b64);
+            free(b64);
+            raw_send_json(&bob,req);
+            cJSON_Delete(req);
+        }
+        msg=RAW_EXPECT(&bob,"eval",10000);
+        cJSON_Delete(msg);
+        {
+            int tries;
+            for (tries=0;tries<5;tries++)
+                CHECK(collab_poll(1000)>=0,"ghost poll");
+        }
+        CHECK(collab_last_eval_seq()==before,"ghost eval dropped");
+        /* No ack follows a dropped eval. The scheduled 0.7 tempo
+           activation may broadcast its clock here; drain clocks, fail
+           on anything else. */
+        {
+            int quiet=0, guard=0;
+            while (guard++<10) {
+                cJSON *extra=raw_recv(&bob,1500);
+                const cJSON *t;
+                if (!extra) {
+                    quiet=1;
+                    break;
+                }
+                t=cJSON_GetObjectItemCaseSensitive(extra,"t");
+                if (cJSON_IsString(t) &&
+                    !strcmp(t->valuestring,"clock")) {
+                    char *dump=cJSON_PrintUnformatted(extra);
+                    fprintf(stderr,"flow: draining async clock: %s\n",
+                        dump?dump:"null");
+                    free(dump);
+                    cJSON_Delete(extra);
+                    continue;
+                }
+                {
+                    char *dump=cJSON_PrintUnformatted(extra);
+                    fprintf(stderr,"unexpected frame after ghost eval: %s\n",
+                        dump?dump:"null");
+                    free(dump);
+                    cJSON_Delete(extra);
+                    break;
+                }
+            }
+            CHECK(quiet,"no ack for ghost eval");
+        }
     }
-    cJSON_Delete(msg);
+    /* Leave: Alice's departure relays to Bob. */
+    {
+        uint32_t leaving=collab_self_id();
+        CHECK(leaving!=0,"alice still joined");
+        CHECK(collab_leave_room(),"leave");
+        msg=RAW_EXPECT(&bob,"member_left",10000);
+        {
+            const cJSON *member=cJSON_GetObjectItemCaseSensitive(msg,
+                "member");
+            const cJSON *mid=cJSON_IsObject(member)?
+                cJSON_GetObjectItemCaseSensitive(member,"member"):NULL;
+            CHECK(cJSON_IsNumber(mid) &&
+                (uint32_t)mid->valuedouble==leaving,"left id");
+        }
+        cJSON_Delete(msg);
+    }
     /* Room id generation: shape-checked, distinct, valid. */
     {
         char id1[27], id2[27];

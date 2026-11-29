@@ -31,7 +31,19 @@ typedef struct {
     uint32_t id;
     uint8_t pk[32];
     int is_owner;
+    int is_listener; /* role 2: may read, never write */
     char *profile;
+    /* Verified invite certificate (owner has none; preshared members
+       have none). Re-emitted in joined/member_joined for peer checks. */
+    char cert_id[27];
+    uint8_t cert_ipk[32];
+    int cert_role;
+    uint16_t cert_epoch;
+    uint64_t cert_expires;
+    uint32_t cert_max_uses;
+    uint8_t cert_osig[64];
+    uint8_t cert_msig[64];
+    int has_cert;
     uint64_t delay_us;
     int has_delay;
     uint64_t min_rtt_us;
@@ -71,6 +83,21 @@ typedef struct {
     unsigned last_den;
     int has_last;
 } DirectorSlot;
+/* Owner-managed invites (§14.2): the director verifies osig at create
+   time and both osig and msig at redeem time. isk never reaches it. */
+#define DIRECTOR_INVITES_MAX 16
+typedef struct {
+    int used;
+    char id[27]; /* base32 invite id */
+    uint8_t ipk[32];
+    int role; /* 1 editor, 2 listener */
+    uint16_t epoch;
+    uint64_t expires;
+    uint32_t max_uses;
+    uint32_t uses;
+    int revoked;
+    uint8_t osig[64];
+} DirectorInvite;
 typedef struct {
     int used;
     char id[27];
@@ -97,6 +124,7 @@ typedef struct {
     double next_cps;
     DirectorMember members[DIRECTOR_MEMBERS_MAX];
     DirectorSlot slots[DIRECTOR_SLOTS_MAX];
+    DirectorInvite invites[DIRECTOR_INVITES_MAX];
     uint64_t created_us;
     /* Room policy (room_update, owner only). Quantum [0,1] means live. */
     uint64_t quantum_num;

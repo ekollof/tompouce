@@ -1228,7 +1228,7 @@ green, docs updated. Milestones map to brief §19 phases.
       profile_update verify roundtrip). Typing convergence waits on the
       shared document (M-later); `test-security` targets pass.
 
-### M3 — Rooms and identity (doing: slots + grants done, certs next)
+### M3 — Rooms and identity (doing: invites + cert verification done, store/resume/TLS next)
 
 - [x] Owner key storage (`rooms/<room>.json`, 0600, load-or-create) and
       per-room member keys (M0/M1).
@@ -1242,10 +1242,26 @@ green, docs updated. Milestones map to brief §19 phases.
       rooms; per-slot author, owner, mute, verified name). Slot roster (F9
       in Jam mode) + Ctrl+N/B focus + F5-to-focused + focus in status.
       Per-slot write attribution via author ids (flow test asserts owners).
-- [ ] Master seed, owner key + invite certificates (§14.2),
-      roles/ACLs from certificates, `joined` with verified member certs,
-      `POST /v1/rooms`, key epochs in headers.
-- [ ] Per-slot write ACLs from certificates; slot moderation UI
+- [x] Invite certificates (§14.2): owner-signed `tpc-invite-v1` minting
+      (`collab_invite_create`, `/collab invite`), director table
+      (create/list/revoke, `osig` checked at create), `auth{invite}`
+      redemption (`osig` + `msig`, expiry/revocation/epoch/uses checked,
+      uses consumed atomically), `auth` sig still required first.
+      Listener invites redeem but cannot write (`eval_req` + binary relay
+      refused with `perm`). `expires` is Unix seconds on both sides.
+- [x] Client cert-chain verification (§14.7, §14.11): `opk` pinned from the
+      invite link, else trust-on-first-use (fingerprint logged for
+      out-of-band comparison); owner (`pk == opk`) and chained members
+      verified, preshared members verified only under a weak pin; ghosts
+      (no chain under a strong pin) are flagged (`UNVERIFIED` in
+      `/collab status`, `[ghost]` in the F9 roster) and their evals are
+      dropped. Member certs re-emitted in `joined`/`member_joined`.
+      Covered by loopback (redeem, single-use exhaustion, revoke,
+      listener bans) and flow (create shape, self/TOFU verify, rejoin via
+      invite with pinned `opk`, ghost eval drop) tests.
+- [ ] Master seed, `POST /v1/rooms`, key epochs in headers.
+- [ ] Roles/ACLs from certificates beyond the listener write ban;
+      per-slot write ACLs from certificates; slot moderation UI
       (`slot create/mute`, `room_update` lock/quantum).
 - [ ] Opaque store + `--state-dir`, resume tokens, reconnect diffs (§10.4),
       rate limits and size caps.

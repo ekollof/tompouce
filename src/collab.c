@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <time.h>
 #include <unistd.h>
 /* Engine version claim, matching src/mcp.c. */
 #define COLLAB_CLIENT_VERSION "0.1.0"
@@ -1229,6 +1230,17 @@ typedef struct {
     char role[8];
     char nick[64];
     int has_nick;
+    int verified; /* member key or certificate chain checks out */
+    int is_owner; /* pk matches the room opk */
+    int has_cert;
+    uint8_t cert_invite_id[16];
+    uint8_t cert_ipk[CCR_PK_BYTES];
+    int cert_role;
+    uint16_t cert_epoch;
+    uint64_t cert_expires;
+    uint32_t cert_max_uses;
+    uint8_t cert_osig[CCR_SIG_BYTES];
+    uint8_t cert_msig[CCR_SIG_BYTES];
 } CollabMember;
 static CollabMember collab_members[COLLAB_MAX_MEMBERS];
 static int collab_nmembers=0;
@@ -1246,6 +1258,18 @@ static uint8_t collab_admission[CCR_KEY_BYTES];
 static uint16_t collab_key_epoch_value=0;
 static uint8_t collab_opk[CCR_PK_BYTES];
 static int collab_have_opk=0;
+/* Pinned trust root (section 14.7, 14.11): set from the invite link when
+   given, else trust-on-first-use from the first joined frame (logged for
+   out-of-band comparison). strength 1=TOFU, 2=explicit. */
+static uint8_t collab_pinned_opk[CCR_PK_BYTES];
+static int collab_pin_strength=0;
+/* Pending invite auth (M3): set by collab_join_invite, consumed by the
+   auth step. mode 0 = preshared bootstrap (owner:true or proof). */
+static int collab_join_mode=0;
+static uint8_t collab_invite_ipk[CCR_PK_BYTES];
+static uint8_t collab_invite_msk[CCR_SK_BYTES];
+static uint8_t collab_invite_buf[16];
+static int collab_have_invite=0;
 static char collab_roomid[CCR_ROOM_ID_LEN+1];
 static int collab_joined_flag=0;
 static int collab_synced_flag=0;
@@ -1293,6 +1317,11 @@ static void collab_session_reset(void) {
     collab_have_resume=0;
     collab_solos_off_flag=0;
     collab_last_eval_applied=0;
+    collab_join_mode=0;
+    collab_have_invite=0;
+    sodium_memzero(collab_invite_msk,sizeof(collab_invite_msk));
+    sodium_memzero(collab_invite_ipk,sizeof(collab_invite_ipk));
+    sodium_memzero(collab_invite_buf,sizeof(collab_invite_buf));
     collab_epoch_c=0.0;
     collab_join_wall=0.0;
     collab_room_cps=0.5;
@@ -1581,6 +1610,7 @@ static void collab_member_profile(int index, const char *sealed_b64) {
     sodium_memzero(plain,plainlen);
     free(plain);
 }
+static void collab_verify_member(int at);
 static void collab_member_add(uint32_t id, const uint8_t *pk,
     const char *role, const char *profile_b64) {
     CollabMember *member;
@@ -1595,7 +1625,113 @@ static void collab_member_add(uint32_t id, const uint8_t *pk,
     snprintf(member->role,sizeof(member->role),"%s",role?role:"editor");
     member->has_nick=0;
     member->nick[0]=0;
+    member->verified=0;
+    member->is_owner=0;
+    member->has_cert=0;
     if (profile_b64) collab_member_profile(at,profile_b64);
+    collab_verify_member(at);
+}
+/* Trust decision per member (§14.2, §14.7, §14.11): the owner (pk matches
+   the room opk) and holders of a certificate chain that verifies against
+   the pinned root are verified. Preshared members without certificates
+   stay verified unless a strong (link-pinned) root exists that they do
+   not chain to — that is the ghost case, shown as unverified. */
+static void collab_verify_member(int at) {
+    CollabMember *m;
+    const uint8_t *opk;
+    if (at<0 || at>=collab_nmembers) return;
+    m=&collab_members[at];
+    m->verified=0;
+    m->is_owner=0;
+    if (!collab_have_opk) return;
+    opk=collab_pin_strength>0?collab_pinned_opk:collab_opk;
+    if (!memcmp(m->pk,collab_opk,CCR_PK_BYTES)) {
+        m->is_owner=1;
+        m->verified=1;
+        snprintf(m->role,sizeof(m->role),"owner");
+        return;
+    }
+    if (m->has_cert) {
+        CollabInvite cert;
+        uint8_t msig[CCR_SIG_BYTES];
+        memcpy(cert.invite_id,m->cert_invite_id,sizeof(cert.invite_id));
+        memcpy(cert.ipk,m->cert_ipk,sizeof(cert.ipk));
+        cert.role=m->cert_role;
+        cert.epoch=m->cert_epoch;
+        cert.expires=m->cert_expires;
+        cert.max_uses=(uint16_t)(m->cert_max_uses>65535?65535:
+            m->cert_max_uses);
+        memcpy(cert.osig,m->cert_osig,sizeof(cert.osig));
+        memcpy(msig,m->cert_msig,sizeof(msig));
+        if (ccr_invite_verify(opk,collab_roomid,&cert,msig,m->pk,
+                (uint64_t)time(NULL),0)) {
+            m->verified=1;
+            snprintf(m->role,sizeof(m->role),"%s",
+                cert.role==CCR_ROLE_LISTENER?"listener":"editor");
+        }
+        sodium_memzero(&cert,sizeof(cert));
+        sodium_memzero(msig,sizeof(msig));
+        return;
+    }
+    if (collab_pin_strength<2) m->verified=1;
+}
+/* Stores a member certificate from joined/member_joined and re-checks
+   trust. Returns nonzero when the object was well-formed. */
+static int collab_member_set_cert(int at, const cJSON *cert) {
+    const cJSON *id_item, *ipk_item, *role_item, *epoch_item, *exp_item,
+        *uses_item, *osig_item, *msig_item;
+    size_t outlen=0;
+    CollabMember *m;
+    if (at<0 || at>=collab_nmembers || !cJSON_IsObject(cert)) return 0;
+    m=&collab_members[at];
+    id_item=cJSON_GetObjectItemCaseSensitive(cert,"id");
+    ipk_item=cJSON_GetObjectItemCaseSensitive(cert,"ipk");
+    role_item=cJSON_GetObjectItemCaseSensitive(cert,"role");
+    epoch_item=cJSON_GetObjectItemCaseSensitive(cert,"epoch");
+    exp_item=cJSON_GetObjectItemCaseSensitive(cert,"expires");
+    uses_item=cJSON_GetObjectItemCaseSensitive(cert,"max_uses");
+    osig_item=cJSON_GetObjectItemCaseSensitive(cert,"osig");
+    msig_item=cJSON_GetObjectItemCaseSensitive(cert,"msig");
+    if (!cJSON_IsString(id_item) || !id_item->valuestring ||
+        strlen(id_item->valuestring)!=26 ||
+        !cJSON_IsString(ipk_item) ||
+        !cJSON_IsNumber(role_item) ||
+        !cJSON_IsNumber(epoch_item) || !cJSON_IsNumber(exp_item) ||
+        !cJSON_IsNumber(uses_item) || !cJSON_IsString(osig_item) ||
+        !cJSON_IsString(msig_item)) {
+        return 0;
+    }
+    {
+        uint8_t iid[16];
+        if (!cp_b32_decode(id_item->valuestring,iid,sizeof(iid),
+                &outlen) ||
+            outlen!=sizeof(iid)) {
+            return 0;
+        }
+        memcpy(m->cert_invite_id,iid,sizeof(iid));
+        sodium_memzero(iid,sizeof(iid));
+    }
+    if (!cp_b64_decode(ipk_item->valuestring,m->cert_ipk,
+            sizeof(m->cert_ipk),&outlen) ||
+        outlen!=sizeof(m->cert_ipk)) {
+        return 0;
+    }
+    if (!cp_b64_decode(osig_item->valuestring,m->cert_osig,
+            sizeof(m->cert_osig),&outlen) ||
+        outlen!=sizeof(m->cert_osig) ||
+        !cp_b64_decode(msig_item->valuestring,m->cert_msig,
+            sizeof(m->cert_msig),&outlen) ||
+        outlen!=sizeof(m->cert_msig)) {
+        return 0;
+    }
+    m->cert_role=(int)role_item->valuedouble;
+    m->cert_epoch=(uint16_t)epoch_item->valuedouble;
+    m->cert_expires=(uint64_t)exp_item->valuedouble;
+    m->cert_max_uses=(uint32_t)uses_item->valuedouble;
+    m->has_cert=m->cert_role==CCR_ROLE_EDITOR ||
+        m->cert_role==CCR_ROLE_LISTENER;
+    collab_verify_member(at);
+    return m->has_cert;
 }
 /* Forward declarations for the expect loop. */
 static int collab_handle_text(cJSON *obj);
@@ -1795,6 +1931,9 @@ static int collab_handle_eval(cJSON *obj) {
             /* Unknown author: not in the verified member set. */
             return 1;
         }
+        /* Ghost members (no chain to the pinned root) may stay listed
+           but their evals never apply. */
+        if (!collab_members[at].verified) return 1;
         author_pk=collab_members[at].pk;
         b64len=strlen(enc);
         raw=malloc(b64len*3/4+4);
@@ -1871,6 +2010,15 @@ static int collab_handle_text(cJSON *obj) {
         collab_member_add(id,pk,
             cJSON_IsString(role)?role->valuestring:"editor",
             cJSON_IsString(profile)?profile->valuestring:NULL);
+        {
+            const cJSON *cert=cJSON_IsObject(member)?
+                cJSON_GetObjectItemCaseSensitive(member,"cert"):NULL;
+            int at=collab_member_find(id);
+            if (at>=0 && cJSON_IsObject(cert))
+                collab_member_set_cert(at,cert);
+            else if (at>=0)
+                collab_verify_member(at);
+        }
         if (id==collab_self_member) collab_have_self=1;
         return 1;
     }
@@ -2030,13 +2178,11 @@ static int collab_auth(const char *room_id, int as_owner, char *err,
     }
     pk_b64=collab_b64enc(collab_self_pk,sizeof(collab_self_pk));
     sig_b64=collab_b64enc(sig,sizeof(sig));
-    proof_b64=collab_b64enc(mac,sizeof(mac));
-    sodium_memzero(sig,sizeof(sig));
-    sodium_memzero(mac,sizeof(mac));
-    if (!pk_b64 || !sig_b64 || !proof_b64) {
+    if (!pk_b64 || !sig_b64) {
         free(pk_b64);
         free(sig_b64);
-        free(proof_b64);
+        sodium_memzero(sig,sizeof(sig));
+        sodium_memzero(mac,sizeof(mac));
         collab_fail(err,errlen,"collab: out of memory");
         return 0;
     }
@@ -2044,7 +2190,8 @@ static int collab_auth(const char *room_id, int as_owner, char *err,
     if (!auth) {
         free(pk_b64);
         free(sig_b64);
-        free(proof_b64);
+        sodium_memzero(sig,sizeof(sig));
+        sodium_memzero(mac,sizeof(mac));
         collab_fail(err,errlen,"collab: out of memory");
         return 0;
     }
@@ -2052,11 +2199,75 @@ static int collab_auth(const char *room_id, int as_owner, char *err,
     cJSON_AddStringToObject(auth,"room",room_id);
     cJSON_AddStringToObject(auth,"pk",pk_b64);
     cJSON_AddStringToObject(auth,"sig",sig_b64);
-    cJSON_AddStringToObject(auth,"proof",proof_b64);
-    if (as_owner) cJSON_AddTrueToObject(auth,"owner");
-    free(pk_b64);
-    free(sig_b64);
-    free(proof_b64);
+    if (collab_join_mode==1) {
+        /* Invite redemption: msig over (room, invite, pk) instead of the
+           preshared proof. The director checks the stored certificate. */
+        uint8_t msig[CCR_SIG_BYTES];
+        char *msig_b64=NULL, *ipk_b64=NULL;
+        char id_text[27];
+        cJSON *invite=NULL;
+        int done=0;
+        if (!collab_have_invite ||
+            !ccr_invite_member_sign(collab_invite_msk,room_id,
+                collab_invite_buf,collab_self_pk,msig)) {
+            collab_fail(err,errlen,"collab: could not sign invite");
+            goto auth_done;
+        }
+        if (cp_b32_encode(collab_invite_buf,sizeof(collab_invite_buf),
+                id_text,sizeof(id_text))!=26) {
+            sodium_memzero(msig,sizeof(msig));
+            collab_fail(err,errlen,"collab: bad invite id");
+            goto auth_done;
+        }
+        msig_b64=collab_b64enc(msig,sizeof(msig));
+        ipk_b64=collab_b64enc(collab_invite_ipk,
+            sizeof(collab_invite_ipk));
+        sodium_memzero(msig,sizeof(msig));
+        if (!msig_b64 || !ipk_b64) {
+            free(msig_b64);
+            free(ipk_b64);
+            collab_fail(err,errlen,"collab: out of memory");
+            goto auth_done;
+        }
+        invite=cJSON_CreateObject();
+        if (!invite) {
+            free(msig_b64);
+            free(ipk_b64);
+            collab_fail(err,errlen,"collab: out of memory");
+            goto auth_done;
+        }
+        cJSON_AddStringToObject(invite,"id",id_text);
+        cJSON_AddStringToObject(invite,"ipk",ipk_b64);
+        cJSON_AddStringToObject(invite,"msig",msig_b64);
+        free(msig_b64);
+        free(ipk_b64);
+        cJSON_AddItemToObject(auth,"invite",invite);
+        done=1;
+    auth_done:
+        sodium_memzero(sig,sizeof(sig));
+        sodium_memzero(mac,sizeof(mac));
+        free(pk_b64);
+        free(sig_b64);
+        free(proof_b64);
+        if (!done) {
+            cJSON_Delete(auth);
+            return 0;
+        }
+    } else {
+        proof_b64=collab_b64enc(mac,sizeof(mac));
+        sodium_memzero(sig,sizeof(sig));
+        sodium_memzero(mac,sizeof(mac));
+        free(pk_b64);
+        free(sig_b64);
+        if (!proof_b64) {
+            cJSON_Delete(auth);
+            collab_fail(err,errlen,"collab: out of memory");
+            return 0;
+        }
+        cJSON_AddStringToObject(auth,"proof",proof_b64);
+        free(proof_b64);
+        if (as_owner) cJSON_AddTrueToObject(auth,"owner");
+    }
     if (!collab_send_json(auth)) {
         cJSON_Delete(auth);
         collab_fail(err,errlen,"collab: auth send failed");
@@ -2101,8 +2312,9 @@ static char *collab_sealed_profile(void) {
     free(enc);
     return out;
 }
-int collab_join_room(const char *room_id, const uint8_t room_key[32],
-    int as_owner, char *err, size_t errlen) {
+static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
+    int as_owner, int use_invite, const uint8_t *invite_id,
+    const uint8_t *isk, const uint8_t *pinned_opk, char *err, size_t errlen) {
     uint8_t master[CCR_SEED_BYTES];
     uint8_t pk[CCR_PK_BYTES], sk[CCR_SK_BYTES];
     cJSON *join=NULL, *joined=NULL;
@@ -2124,6 +2336,24 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
     }
     collab_session_reset();
     collab_room_reset();
+    collab_join_mode=use_invite?1:0;
+    if (use_invite) {
+        if (!invite_id || !isk) {
+            collab_fail(err,errlen,"collab: invite required");
+            return 0;
+        }
+        memcpy(collab_invite_buf,invite_id,CCR_INVITE_ID_BYTES);
+        if (crypto_sign_ed25519_sk_to_pk(collab_invite_ipk,isk)!=0) {
+            collab_fail(err,errlen,"collab: bad invite secret");
+            return 0;
+        }
+        memcpy(collab_invite_msk,isk,CCR_SK_BYTES);
+        collab_have_invite=1;
+        if (pinned_opk) {
+            memcpy(collab_pinned_opk,pinned_opk,CCR_PK_BYTES);
+            collab_pin_strength=2;
+        }
+    }
     if (!ccr_identity_load_or_create(master,NULL,0)) {
         collab_fail(err,errlen,"collab: no identity seed");
         return 0;
@@ -2201,6 +2431,23 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
                 &outlen) &&
             outlen==sizeof(collab_opk)) {
             collab_have_opk=1;
+            if (collab_pin_strength==0) {
+                memcpy(collab_pinned_opk,collab_opk,
+                    sizeof(collab_pinned_opk));
+                collab_pin_strength=1;
+                {
+                    char fp[17];
+                    ccr_fingerprint(collab_opk,fp);
+                    log_console("Jam: owner key %s (verify out-of-band)",
+                        fp);
+                }
+            } else if (sodium_memcmp(collab_pinned_opk,collab_opk,
+                    sizeof(collab_opk))!=0) {
+                cJSON_Delete(joined);
+                collab_fail(err,errlen,"collab: owner key changed");
+                collab_session_reset();
+                return 0;
+            }
         }
     }
     {
@@ -2240,6 +2487,15 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
             collab_member_add((uint32_t)mid->valuedouble,pk,
                 cJSON_IsString(role)?role->valuestring:"editor",
                 cJSON_IsString(profile)?profile->valuestring:NULL);
+            {
+                int at=collab_member_find((uint32_t)mid->valuedouble);
+                const cJSON *cert=cJSON_GetObjectItemCaseSensitive(entry,
+                    "cert");
+                if (at>=0 && cJSON_IsObject(cert))
+                    collab_member_set_cert(at,cert);
+                else if (at>=0)
+                    collab_verify_member(at);
+            }
         }
     }
     /* Anchor the provisional room→local mapping (M4 owns the real
@@ -2387,6 +2643,28 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
         }
     }
     return 1;
+}
+int collab_join_room(const char *room_id, const uint8_t room_key[32],
+    int as_owner, char *err, size_t errlen) {
+    return collab_join_inner(room_id,room_key,as_owner,0,NULL,NULL,NULL,
+        err,errlen);
+}
+int collab_join_invite(const char *room_id, const uint8_t room_key[32],
+    const char *invite_id, const uint8_t isk[32],
+    const uint8_t *pinned_opk, char *err, size_t errlen) {
+    uint8_t decoded[16];
+    size_t outlen=0;
+    if (!room_id || !room_key || !invite_id || !isk) {
+        collab_fail(err,errlen,"collab: room, key and invite required");
+        return 0;
+    }
+    if (!cp_b32_decode(invite_id,decoded,sizeof(decoded),&outlen) ||
+        outlen!=sizeof(decoded)) {
+        collab_fail(err,errlen,"collab: bad invite id");
+        return 0;
+    }
+    return collab_join_inner(room_id,room_key,0,1,decoded,isk,pinned_opk,
+        err,errlen);
 }
 int collab_eval_send(int slot, const char *body, char *err, size_t errlen) {
     char *json=NULL;
@@ -2640,6 +2918,124 @@ int collab_leave_room(void) {
         }
     }
     collab_disconnect();
+    return 1;
+}
+int collab_member_verified(uint32_t id) {
+    int at=collab_member_find(id);
+    if (at<0 || at>=collab_nmembers) return 0;
+    return collab_members[at].verified?1:0;
+}
+/* Owner-only invite creation (§14.2): mints a certificate with the room
+   owner key, registers it with the director, and returns the link
+   material. The invite secret never leaves this machine except through
+   the returned out-of-band string. */
+int collab_invite_create(int role, unsigned max_uses, unsigned long ttl_s,
+    char out_id[27], char out_isk_b64[88], char *err, size_t errlen) {
+    CollabInvite invite;
+    uint8_t isk[CCR_SK_BYTES], osk[CCR_SK_BYTES];
+    uint8_t file_opk[CCR_PK_BYTES];
+    uint64_t now_s, expires;
+    unsigned long ttl;
+    uint16_t uses;
+    int have_osk=0;
+    cJSON *msg=NULL;
+    char *ipk_b64=NULL, *osig_b64=NULL, *isk_b64=NULL;
+    char id_text[27];
+    if (!collab_transport || !collab_joined_flag) {
+        collab_fail(err,errlen,"collab: join a room first");
+        return 0;
+    }
+    if (!collab_am_owner) {
+        collab_fail(err,errlen,"collab: only the owner makes invites");
+        return 0;
+    }
+    if (role!=CCR_ROLE_EDITOR && role!=CCR_ROLE_LISTENER) {
+        collab_fail(err,errlen,"collab: role is 1 (editor) or 2 (listener)");
+        return 0;
+    }
+    if (!out_id || !out_isk_b64) {
+        collab_fail(err,errlen,"collab: no invite output");
+        return 0;
+    }
+    ttl=ttl_s<1?1:ttl_s;
+    if (ttl>7ul*24ul*3600ul) ttl=7ul*24ul*3600ul;
+    uses=max_uses<1?1:max_uses>65535?65535:(uint16_t)max_uses;
+    /* Unix seconds per §14.2 (now_seconds is monotonic uptime). */
+    now_s=(uint64_t)time(NULL);
+    expires=now_s+(uint64_t)ttl;
+    if (expires<now_s+1) expires=now_s+1;
+    if (collab_have_opk && collab_owner_read(collab_roomid,osk,
+            file_opk) &&
+        !memcmp(file_opk,collab_opk,sizeof(file_opk))) {
+        have_osk=1;
+    } else if (collab_am_owner && collab_have_keys && collab_have_opk &&
+        !memcmp(collab_opk,collab_self_pk,sizeof(collab_opk))) {
+        memcpy(osk,collab_self_sk,sizeof(osk));
+        have_osk=1;
+    } else {
+        collab_fail(err,errlen,"collab: no signing key for this room");
+    }
+    sodium_memzero(file_opk,sizeof(file_opk));
+    if (!have_osk) return 0;
+    if (!ccr_invite_create(osk,collab_roomid,role,
+            collab_key_epoch_value,expires,uses,&invite,isk)) {
+        sodium_memzero(osk,sizeof(osk));
+        collab_fail(err,errlen,"collab: could not mint invite");
+        return 0;
+    }
+    sodium_memzero(osk,sizeof(osk));
+    if (cp_b32_encode(invite.invite_id,sizeof(invite.invite_id),id_text,
+            sizeof(id_text))!=26) {
+        sodium_memzero(&invite,sizeof(invite));
+        sodium_memzero(isk,sizeof(isk));
+        collab_fail(err,errlen,"collab: bad invite id");
+        return 0;
+    }
+    ipk_b64=collab_b64enc(invite.ipk,sizeof(invite.ipk));
+    osig_b64=collab_b64enc(invite.osig,sizeof(invite.osig));
+    isk_b64=collab_b64enc(isk,sizeof(isk));
+    if (!ipk_b64 || !osig_b64 || !isk_b64) {
+        free(ipk_b64);
+        free(osig_b64);
+        free(isk_b64);
+        sodium_memzero(&invite,sizeof(invite));
+        sodium_memzero(isk,sizeof(isk));
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    msg=cJSON_CreateObject();
+    if (!msg) {
+        free(ipk_b64);
+        free(osig_b64);
+        free(isk_b64);
+        sodium_memzero(&invite,sizeof(invite));
+        sodium_memzero(isk,sizeof(isk));
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    cJSON_AddStringToObject(msg,"t","invite_create");
+    cJSON_AddStringToObject(msg,"invite_id",id_text);
+    cJSON_AddStringToObject(msg,"ipk",ipk_b64);
+    cJSON_AddNumberToObject(msg,"role",(double)role);
+    cJSON_AddNumberToObject(msg,"epoch",(double)collab_key_epoch_value);
+    cJSON_AddNumberToObject(msg,"expires",(double)expires);
+    cJSON_AddNumberToObject(msg,"max_uses",(double)uses);
+    cJSON_AddStringToObject(msg,"osig",osig_b64);
+    free(ipk_b64);
+    free(osig_b64);
+    sodium_memzero(&invite,sizeof(invite));
+    if (!collab_send_json(msg)) {
+        cJSON_Delete(msg);
+        free(isk_b64);
+        sodium_memzero(isk,sizeof(isk));
+        collab_fail(err,errlen,"collab: invite_create send failed");
+        return 0;
+    }
+    cJSON_Delete(msg);
+    snprintf(out_id,27,"%s",id_text);
+    snprintf(out_isk_b64,88,"%s",isk_b64);
+    free(isk_b64);
+    sodium_memzero(isk,sizeof(isk));
     return 1;
 }
 /* Random room id: 16 bytes as 26 lowercase base32 chars (no padding). */

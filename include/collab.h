@@ -116,6 +116,20 @@ int collab_send_tempo(double cps, char *err, size_t errlen);
 int collab_send_tempo_grant(const uint32_t *member_ids, size_t n,
     char *err, size_t errlen);
 int collab_leave_room(void);
+/* Invites (section 14.2, owner only). Creates a single invite and returns
+   the link material: base32 id plus base64 invite secret for out-of-band
+   delivery. TTL is clamped to 1s..7d. */
+int collab_invite_create(int role, unsigned max_uses, unsigned long ttl_s,
+    char out_id[27], char out_isk_b64[88], char *err, size_t errlen);
+/* Join with an invite instead of the preshared proof. pinned_opk pins the
+   room trust root (from the link); NULL falls back to trust-on-first-use
+   with the fingerprint logged for out-of-band comparison. */
+int collab_join_invite(const char *room_id, const uint8_t room_key[32],
+    const char *invite_id, const uint8_t isk[32],
+    const uint8_t *pinned_opk, char *err, size_t errlen);
+/* 1 when the member's certificate chain verifies (or the member is the
+   pinned owner / proof-admitted with no pinned root to check against). */
+int collab_member_verified(uint32_t id);
 /* Room id of the joined room ("" when idle). Current key epoch and the
    owner's room-wide solo override (from joined/room_updated). */
 const char *collab_room_id(void);
@@ -219,6 +233,21 @@ static inline int collab_send_tempo(double cps, char *err, size_t errlen) {
 static inline int collab_send_tempo_grant(const uint32_t *member_ids,
     size_t n, char *err, size_t errlen) {
     (void)member_ids; (void)n; (void)err; (void)errlen; return 0;
+}
+static inline int collab_invite_create(int role, unsigned max_uses,
+    unsigned long ttl_s, char *out_id, char *out_isk_b64, char *err,
+    size_t errlen) {
+    (void)role; (void)max_uses; (void)ttl_s; (void)out_id; (void)out_isk_b64;
+    (void)err; (void)errlen; return 0;
+}
+static inline int collab_join_invite(const char *room_id,
+    const uint8_t room_key[32], const char *invite_id, const uint8_t isk[32],
+    const uint8_t *pinned_opk, char *err, size_t errlen) {
+    (void)room_id; (void)room_key; (void)invite_id; (void)isk;
+    (void)pinned_opk; (void)err; (void)errlen; return 0;
+}
+static inline int collab_member_verified(uint32_t id) {
+    (void)id; return 0;
 }
 static inline int collab_leave_room(void) { return 1; }
 static inline const char *collab_room_id(void) { return ""; }

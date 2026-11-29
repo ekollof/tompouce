@@ -21,7 +21,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
-#define TEST_ROOM "testroomabcdefghijklmnopqr"
+#define TEST_ROOM "aaaaaaaaaaaaaaaaaaaaaaaaaa"
 #define TEST_CPS 0.5
 typedef struct {
     CURL *handle;
@@ -360,7 +360,7 @@ int main(void) {
         uint8_t zero[32]={0};
         uint64_t num, before, act;
         unsigned den;
-        room=director_room_create("testroomabcdefghijklmnopqr",zero,
+        room=director_room_create("aaaaaaaaaaaaaaaaaaaaaaaaaa",zero,
             director_now_us());
         CHECK(room!=NULL,"room create");
         CHECK(room->key_epoch==0 && room->clock_seq==0,"epochs fresh");
@@ -960,6 +960,473 @@ int main(void) {
             send_json(mallory.handle,leave);
         }
         client_close(&mallory);
+    }
+    /* Owner-managed invites: create, list, redeem, single-use, revoke,
+       expiry and listener write bans (§14.2). Alice is the bootstrap
+       owner, so her member key signs the certificates. */
+    {
+        uint8_t isk[64], ipk[32], iid[16], osig[64], icert[90];
+        uint8_t room_bytes[16];
+        char iid_b32[27], ipk_b64[64], osig_b64[128];
+        size_t outlen=0;
+        cJSON *create, *list, *invites, *entry;
+        /* Invite 1: editor, single use. */
+        CHECK(crypto_sign_keypair(ipk,isk)==0,"invite keypair");
+        randombytes_buf(iid,sizeof(iid));
+        CHECK(cp_b32_decode(TEST_ROOM,room_bytes,sizeof(room_bytes),
+            &outlen) && outlen==sizeof(room_bytes),"room b32");
+        memcpy(icert,"tpc-invite-v1",13);
+        memcpy(icert+13,room_bytes,16);
+        memcpy(icert+13+16,iid,16);
+        memcpy(icert+13+16+16,ipk,32);
+        icert[13+16+16+32]=1;
+        icert[13+16+16+32+1]=0;
+        icert[13+16+16+32+2]=0;
+        {
+            uint64_t exp=(uint64_t)time(NULL)+3600u;
+            int k;
+            for (k=0;k<8;k++)
+                icert[13+16+16+32+3+k]=(uint8_t)(exp>>(56-8*k));
+            icert[13+16+16+32+3+8]=0;
+            icert[13+16+16+32+3+8+1]=1;
+        }
+        CHECK(crypto_sign_detached(osig,NULL,icert,sizeof(icert),
+            alice.sk)==0,"invite sign");
+        CHECK(cp_b32_encode(iid,sizeof(iid),iid_b32,sizeof(iid_b32))==26,
+            "invite b32");
+        b64e(ipk,32,ipk_b64,sizeof(ipk_b64));
+        b64e(osig,64,osig_b64,sizeof(osig_b64));
+        create=cJSON_CreateObject();
+        cJSON_AddStringToObject(create,"t","invite_create");
+        cJSON_AddStringToObject(create,"invite_id",iid_b32);
+        cJSON_AddStringToObject(create,"ipk",ipk_b64);
+        cJSON_AddNumberToObject(create,"role",1);
+        cJSON_AddNumberToObject(create,"epoch",0);
+        cJSON_AddNumberToObject(create,"expires",
+            (double)((uint64_t)time(NULL)+3600u));
+        cJSON_AddNumberToObject(create,"max_uses",1);
+        cJSON_AddStringToObject(create,"osig",osig_b64);
+        send_json(alice.handle,create);
+        /* Non-owners cannot mint invites. */
+        {
+            cJSON *denied=cJSON_CreateObject();
+            cJSON_AddStringToObject(denied,"t","invite_create");
+            cJSON_AddStringToObject(denied,"invite_id",iid_b32);
+            cJSON_AddStringToObject(denied,"ipk",ipk_b64);
+            cJSON_AddNumberToObject(denied,"role",1);
+            cJSON_AddNumberToObject(denied,"epoch",0);
+            cJSON_AddNumberToObject(denied,"expires",
+                (double)((uint64_t)time(NULL)+3600u));
+            cJSON_AddNumberToObject(denied,"max_uses",1);
+            cJSON_AddStringToObject(denied,"osig",osig_b64);
+            send_json(bob.handle,denied);
+            expect_error(bob.handle,"perm");
+        }
+        list=cJSON_CreateObject();
+        cJSON_AddStringToObject(list,"t","invite_list");
+        send_json(alice.handle,list);
+        {
+            cJSON *got=expect_type(alice.handle,"invites");
+            invites=cJSON_GetObjectItemCaseSensitive(got,"invites");
+            CHECK(cJSON_IsArray(invites) &&
+                cJSON_GetArraySize(invites)>=1,"invite listed");
+            entry=cJSON_GetArrayItem(invites,0);
+            CHECK(!strcmp(require_string(entry,"id"),iid_b32),
+                "invite id listed");
+            cJSON_Delete(got);
+        }
+        /* Carol redeems the invite: auth carries invite{ipk,msig}, no
+           preshared proof. The joined frame echoes her certificate. */
+        {
+            TestClient carol;
+            uint8_t msig[64], mad[13+16+16+32];
+            char msig_b64[128];
+            cJSON *hello, *welcome, *auth, *join;
+            const char *ch;
+            size_t chlen=0;
+            memset(&carol,0,sizeof(carol));
+            carol.handle=ws_open(url);
+            CHECK(carol.handle!=NULL,"carol connect");
+            crypto_sign_keypair(carol.pk,carol.sk);
+            hello=cJSON_CreateObject();
+            {
+                cJSON *proto=cJSON_CreateArray(),
+                    *caps=cJSON_CreateArray();
+                cJSON_AddStringToObject(hello,"t","hello");
+                cJSON_AddItemToArray(proto,cJSON_CreateNumber(1));
+                cJSON_AddItemToObject(hello,"proto",proto);
+                cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
+                cJSON_AddItemToObject(hello,"caps",caps);
+                send_json(carol.handle,hello);
+            }
+            welcome=expect_type(carol.handle,"welcome");
+            ch=require_string(welcome,"challenge");
+            CHECK(cp_b64_decode(ch,challenge,sizeof(challenge),&chlen) &&
+                chlen==32,"carol challenge");
+            cJSON_Delete(welcome);
+            {
+                uint8_t m[18+32+26+32];
+                cJSON *invite;
+                memcpy(m,"tompouce-collab-v1",18);
+                memcpy(m+18,challenge,32);
+                memcpy(m+18+32,TEST_ROOM,26);
+                memcpy(m+18+32+26,carol.pk,32);
+                CHECK(crypto_sign_detached(sig,NULL,m,sizeof(m),
+                    carol.sk)==0,"carol sign");
+                memcpy(mad,"tpc-member-v1",13);
+                memcpy(mad+13,room_bytes,16);
+                memcpy(mad+13+16,iid,16);
+                memcpy(mad+13+16+16,carol.pk,32);
+                CHECK(crypto_sign_detached(msig,NULL,mad,sizeof(mad),
+                    isk)==0,"carol msig");
+                b64e(carol.pk,32,pk_b64,sizeof(pk_b64));
+                b64e(sig,64,sig_b64,sizeof(sig_b64));
+                b64e(msig,64,msig_b64,sizeof(msig_b64));
+                auth=cJSON_CreateObject();
+                cJSON_AddStringToObject(auth,"t","auth");
+                cJSON_AddStringToObject(auth,"room",TEST_ROOM);
+                cJSON_AddStringToObject(auth,"pk",pk_b64);
+                cJSON_AddStringToObject(auth,"sig",sig_b64);
+                invite=cJSON_CreateObject();
+                cJSON_AddStringToObject(invite,"id",iid_b32);
+                cJSON_AddStringToObject(invite,"ipk",ipk_b64);
+                cJSON_AddStringToObject(invite,"msig",msig_b64);
+                cJSON_AddItemToObject(auth,"invite",invite);
+                send_json(carol.handle,auth);
+            }
+            msg=expect_type(carol.handle,"auth_ok");
+            cJSON_Delete(msg);
+            join=cJSON_CreateObject();
+            cJSON_AddStringToObject(join,"t","join");
+            cJSON_AddStringToObject(join,"room",TEST_ROOM);
+            send_json(carol.handle,join);
+            msg=expect_type(carol.handle,"joined");
+            {
+                const cJSON *members=cJSON_GetObjectItemCaseSensitive(msg,
+                    "members");
+                int found=0;
+                if (cJSON_IsArray(members)) {
+                    const cJSON *e=NULL;
+                    cJSON_ArrayForEach(e,members) {
+                        const cJSON *cert=cJSON_GetObjectItemCaseSensitive(
+                            e,"cert");
+                        if (cJSON_IsObject(cert) &&
+                            !strcmp(require_string(cert,"id"),iid_b32))
+                            found=1;
+                    }
+                }
+                CHECK(found,"carol cert echoed");
+            }
+            cJSON_Delete(msg);
+            msg=expect_type(carol.handle,"synced");
+            cJSON_Delete(msg);
+            /* Single use: a second redemption of the same invite fails. */
+            {
+                TestClient dave;
+                uint8_t dmsig[64], dmad[13+16+16+32];
+                char dmsig_b64[128];
+                cJSON *hello, *welcome, *auth;
+                const char *ch;
+                size_t chlen=0;
+                memset(&dave,0,sizeof(dave));
+                dave.handle=ws_open(url);
+                CHECK(dave.handle!=NULL,"dave connect");
+                crypto_sign_keypair(dave.pk,dave.sk);
+                hello=cJSON_CreateObject();
+                {
+                    cJSON *proto=cJSON_CreateArray(),
+                        *caps=cJSON_CreateArray();
+                    cJSON_AddStringToObject(hello,"t","hello");
+                    cJSON_AddItemToArray(proto,cJSON_CreateNumber(1));
+                    cJSON_AddItemToObject(hello,"proto",proto);
+                    cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
+                    cJSON_AddItemToObject(hello,"caps",caps);
+                    send_json(dave.handle,hello);
+                }
+                welcome=expect_type(dave.handle,"welcome");
+                ch=require_string(welcome,"challenge");
+                CHECK(cp_b64_decode(ch,challenge,sizeof(challenge),
+                    &chlen) && chlen==32,"dave challenge");
+                cJSON_Delete(welcome);
+                {
+                    uint8_t m[18+32+26+32];
+                    cJSON *invite;
+                    memcpy(m,"tompouce-collab-v1",18);
+                    memcpy(m+18,challenge,32);
+                    memcpy(m+18+32,TEST_ROOM,26);
+                    memcpy(m+18+32+26,dave.pk,32);
+                    CHECK(crypto_sign_detached(sig,NULL,m,sizeof(m),
+                        dave.sk)==0,"dave sign");
+                    memcpy(dmad,"tpc-member-v1",13);
+                    memcpy(dmad+13,room_bytes,16);
+                    memcpy(dmad+13+16,iid,16);
+                    memcpy(dmad+13+16+16,dave.pk,32);
+                    CHECK(crypto_sign_detached(dmsig,NULL,dmad,
+                        sizeof(dmad),isk)==0,"dave msig");
+                    b64e(dave.pk,32,pk_b64,sizeof(pk_b64));
+                    b64e(sig,64,sig_b64,sizeof(sig_b64));
+                    b64e(dmsig,64,dmsig_b64,sizeof(dmsig_b64));
+                    auth=cJSON_CreateObject();
+                    cJSON_AddStringToObject(auth,"t","auth");
+                    cJSON_AddStringToObject(auth,"room",TEST_ROOM);
+                    cJSON_AddStringToObject(auth,"pk",pk_b64);
+                    cJSON_AddStringToObject(auth,"sig",sig_b64);
+                    invite=cJSON_CreateObject();
+                    cJSON_AddStringToObject(invite,"id",iid_b32);
+                    cJSON_AddStringToObject(invite,"ipk",ipk_b64);
+                    cJSON_AddStringToObject(invite,"msig",dmsig_b64);
+                    cJSON_AddItemToObject(auth,"invite",invite);
+                    send_json(dave.handle,auth);
+                }
+                expect_error(dave.handle,"invite_invalid");
+                client_close(&dave);
+            }
+            /* Revoked invites fail even with fresh uses left: create a
+               second invite, revoke it, then redeem. */
+            {
+                uint8_t isk2[64], ipk2[32], iid2[16], osig2[64],
+                    icert2[90];
+                char iid2_b32[27], ipk2_b64[64], osig2_b64[128];
+                cJSON *create2, *revoke;
+                CHECK(crypto_sign_keypair(ipk2,isk2)==0,"invite2 keypair");
+                randombytes_buf(iid2,sizeof(iid2));
+                memcpy(icert2,"tpc-invite-v1",13);
+                memcpy(icert2+13,room_bytes,16);
+                memcpy(icert2+13+16,iid2,16);
+                memcpy(icert2+13+16+16,ipk2,32);
+                icert2[13+16+16+32]=1;
+                icert2[13+16+16+32+1]=0;
+                icert2[13+16+16+32+2]=0;
+                {
+                    uint64_t exp=(uint64_t)time(NULL)+3600u;
+                    int k;
+                    for (k=0;k<8;k++)
+                        icert2[13+16+16+32+3+k]=
+                            (uint8_t)(exp>>(56-8*k));
+                    icert2[13+16+16+32+3+8]=0;
+                    icert2[13+16+16+32+3+8+1]=4;
+                }
+                CHECK(crypto_sign_detached(osig2,NULL,icert2,
+                    sizeof(icert2),alice.sk)==0,"invite2 sign");
+                CHECK(cp_b32_encode(iid2,sizeof(iid2),iid2_b32,
+                    sizeof(iid2_b32))==26,"invite2 b32");
+                b64e(ipk2,32,ipk2_b64,sizeof(ipk2_b64));
+                b64e(osig2,64,osig2_b64,sizeof(osig2_b64));
+                create2=cJSON_CreateObject();
+                cJSON_AddStringToObject(create2,"t","invite_create");
+                cJSON_AddStringToObject(create2,"invite_id",iid2_b32);
+                cJSON_AddStringToObject(create2,"ipk",ipk2_b64);
+                cJSON_AddNumberToObject(create2,"role",1);
+                cJSON_AddNumberToObject(create2,"epoch",0);
+                cJSON_AddNumberToObject(create2,"expires",
+                    (double)((uint64_t)time(NULL)+3600u));
+                cJSON_AddNumberToObject(create2,"max_uses",4);
+                cJSON_AddStringToObject(create2,"osig",osig2_b64);
+                send_json(alice.handle,create2);
+                usleep(200000);
+                revoke=cJSON_CreateObject();
+                cJSON_AddStringToObject(revoke,"t","invite_revoke");
+                cJSON_AddStringToObject(revoke,"invite_id",iid2_b32);
+                send_json(alice.handle,revoke);
+                usleep(200000);
+                {
+                    TestClient erin;
+                    uint8_t emsig[64], emad[13+16+16+32];
+                    char emsig_b64[128];
+                    cJSON *hello, *welcome, *auth;
+                    const char *ch;
+                    size_t chlen=0;
+                    memset(&erin,0,sizeof(erin));
+                    erin.handle=ws_open(url);
+                    CHECK(erin.handle!=NULL,"erin connect");
+                    crypto_sign_keypair(erin.pk,erin.sk);
+                    hello=cJSON_CreateObject();
+                    {
+                        cJSON *proto=cJSON_CreateArray(),
+                            *caps=cJSON_CreateArray();
+                        cJSON_AddStringToObject(hello,"t","hello");
+                        cJSON_AddItemToArray(proto,cJSON_CreateNumber(1));
+                        cJSON_AddItemToObject(hello,"proto",proto);
+                        cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
+                        cJSON_AddItemToObject(hello,"caps",caps);
+                        send_json(erin.handle,hello);
+                    }
+                    welcome=expect_type(erin.handle,"welcome");
+                    ch=require_string(welcome,"challenge");
+                    CHECK(cp_b64_decode(ch,challenge,sizeof(challenge),
+                        &chlen) && chlen==32,"erin challenge");
+                    cJSON_Delete(welcome);
+                    {
+                        uint8_t m[18+32+26+32];
+                        cJSON *invite;
+                        memcpy(m,"tompouce-collab-v1",18);
+                        memcpy(m+18,challenge,32);
+                        memcpy(m+18+32,TEST_ROOM,26);
+                        memcpy(m+18+32+26,erin.pk,32);
+                        CHECK(crypto_sign_detached(sig,NULL,m,sizeof(m),
+                            erin.sk)==0,"erin sign");
+                        memcpy(emad,"tpc-member-v1",13);
+                        memcpy(emad+13,room_bytes,16);
+                        memcpy(emad+13+16,iid2,16);
+                        memcpy(emad+13+16+16,erin.pk,32);
+                        CHECK(crypto_sign_detached(emsig,NULL,emad,
+                            sizeof(emad),isk2)==0,"erin msig");
+                        b64e(erin.pk,32,pk_b64,sizeof(pk_b64));
+                        b64e(sig,64,sig_b64,sizeof(sig_b64));
+                        b64e(emsig,64,emsig_b64,sizeof(emsig_b64));
+                        auth=cJSON_CreateObject();
+                        cJSON_AddStringToObject(auth,"t","auth");
+                        cJSON_AddStringToObject(auth,"room",TEST_ROOM);
+                        cJSON_AddStringToObject(auth,"pk",pk_b64);
+                        cJSON_AddStringToObject(auth,"sig",sig_b64);
+                        invite=cJSON_CreateObject();
+                        cJSON_AddStringToObject(invite,"id",iid2_b32);
+                        cJSON_AddStringToObject(invite,"ipk",ipk2_b64);
+                        cJSON_AddStringToObject(invite,"msig",emsig_b64);
+                        cJSON_AddItemToObject(auth,"invite",invite);
+                        send_json(erin.handle,auth);
+                    }
+                    expect_error(erin.handle,"invite_invalid");
+                    client_close(&erin);
+                }
+            }
+            /* Listener invites redeem but may not write: eval_req and
+               binary frames are both refused with perm. */
+            {
+                uint8_t isk3[64], ipk3[32], iid3[16], osig3[64],
+                    icert3[90];
+                char iid3_b32[27], ipk3_b64[64], osig3_b64[128];
+                cJSON *create3;
+                TestClient fred;
+                uint8_t fmsig[64], fmad[13+16+16+32];
+                char fmsig_b64[128];
+                CHECK(crypto_sign_keypair(ipk3,isk3)==0,"invite3 keypair");
+                randombytes_buf(iid3,sizeof(iid3));
+                memcpy(icert3,"tpc-invite-v1",13);
+                memcpy(icert3+13,room_bytes,16);
+                memcpy(icert3+13+16,iid3,16);
+                memcpy(icert3+13+16+16,ipk3,32);
+                icert3[13+16+16+32]=2;
+                icert3[13+16+16+32+1]=0;
+                icert3[13+16+16+32+2]=0;
+                {
+                    uint64_t exp=(uint64_t)time(NULL)+3600u;
+                    int k;
+                    for (k=0;k<8;k++)
+                        icert3[13+16+16+32+3+k]=
+                            (uint8_t)(exp>>(56-8*k));
+                    icert3[13+16+16+32+3+8]=0;
+                    icert3[13+16+16+32+3+8+1]=4;
+                }
+                CHECK(crypto_sign_detached(osig3,NULL,icert3,
+                    sizeof(icert3),alice.sk)==0,"invite3 sign");
+                CHECK(cp_b32_encode(iid3,sizeof(iid3),iid3_b32,
+                    sizeof(iid3_b32))==26,"invite3 b32");
+                b64e(ipk3,32,ipk3_b64,sizeof(ipk3_b64));
+                b64e(osig3,64,osig3_b64,sizeof(osig3_b64));
+                create3=cJSON_CreateObject();
+                cJSON_AddStringToObject(create3,"t","invite_create");
+                cJSON_AddStringToObject(create3,"invite_id",iid3_b32);
+                cJSON_AddStringToObject(create3,"ipk",ipk3_b64);
+                cJSON_AddNumberToObject(create3,"role",2);
+                cJSON_AddNumberToObject(create3,"epoch",0);
+                cJSON_AddNumberToObject(create3,"expires",
+                    (double)((uint64_t)time(NULL)+3600u));
+                cJSON_AddNumberToObject(create3,"max_uses",4);
+                cJSON_AddStringToObject(create3,"osig",osig3_b64);
+                send_json(alice.handle,create3);
+                usleep(200000);
+                memset(&fred,0,sizeof(fred));
+                fred.handle=ws_open(url);
+                CHECK(fred.handle!=NULL,"fred connect");
+                crypto_sign_keypair(fred.pk,fred.sk);
+                {
+                    cJSON *hello=cJSON_CreateObject(),
+                        *welcome, *auth, *join;
+                    const char *ch;
+                    size_t chlen=0;
+                    cJSON *proto=cJSON_CreateArray(),
+                        *caps=cJSON_CreateArray();
+                    cJSON_AddStringToObject(hello,"t","hello");
+                    cJSON_AddItemToArray(proto,cJSON_CreateNumber(1));
+                    cJSON_AddItemToObject(hello,"proto",proto);
+                    cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
+                    cJSON_AddItemToObject(hello,"caps",caps);
+                    send_json(fred.handle,hello);
+                    welcome=expect_type(fred.handle,"welcome");
+                    ch=require_string(welcome,"challenge");
+                    CHECK(cp_b64_decode(ch,challenge,sizeof(challenge),
+                        &chlen) && chlen==32,"fred challenge");
+                    cJSON_Delete(welcome);
+                    {
+                        uint8_t m[18+32+26+32];
+                        cJSON *invite;
+                        memcpy(m,"tompouce-collab-v1",18);
+                        memcpy(m+18,challenge,32);
+                        memcpy(m+18+32,TEST_ROOM,26);
+                        memcpy(m+18+32+26,fred.pk,32);
+                        CHECK(crypto_sign_detached(sig,NULL,m,sizeof(m),
+                            fred.sk)==0,"fred sign");
+                        memcpy(fmad,"tpc-member-v1",13);
+                        memcpy(fmad+13,room_bytes,16);
+                        memcpy(fmad+13+16,iid3,16);
+                        memcpy(fmad+13+16+16,fred.pk,32);
+                        CHECK(crypto_sign_detached(fmsig,NULL,fmad,
+                            sizeof(fmad),isk3)==0,"fred msig");
+                        b64e(fred.pk,32,pk_b64,sizeof(pk_b64));
+                        b64e(sig,64,sig_b64,sizeof(sig_b64));
+                        b64e(fmsig,64,fmsig_b64,sizeof(fmsig_b64));
+                        auth=cJSON_CreateObject();
+                        cJSON_AddStringToObject(auth,"t","auth");
+                        cJSON_AddStringToObject(auth,"room",TEST_ROOM);
+                        cJSON_AddStringToObject(auth,"pk",pk_b64);
+                        cJSON_AddStringToObject(auth,"sig",sig_b64);
+                        invite=cJSON_CreateObject();
+                        cJSON_AddStringToObject(invite,"id",iid3_b32);
+                        cJSON_AddStringToObject(invite,"ipk",ipk3_b64);
+                        cJSON_AddStringToObject(invite,"msig",fmsig_b64);
+                        cJSON_AddItemToObject(auth,"invite",invite);
+                        send_json(fred.handle,auth);
+                    }
+                    msg=expect_type(fred.handle,"auth_ok");
+                    cJSON_Delete(msg);
+                    join=cJSON_CreateObject();
+                    cJSON_AddStringToObject(join,"t","join");
+                    cJSON_AddStringToObject(join,"room",TEST_ROOM);
+                    send_json(fred.handle,join);
+                    msg=expect_type(fred.handle,"joined");
+                    cJSON_Delete(msg);
+                    msg=expect_type(fred.handle,"synced");
+                    cJSON_Delete(msg);
+                    {
+                        cJSON *req=cJSON_CreateObject();
+                        cJSON_AddStringToObject(req,"t","eval_req");
+                        cJSON_AddNumberToObject(req,"slot",0);
+                        cJSON_AddStringToObject(req,"enc","e30");
+                        send_json(fred.handle,req);
+                        expect_error(fred.handle,"perm");
+                    }
+                    {
+                        uint8_t ct[4]={'x','y','z','w'};
+                        send_signed_frame(fred.handle,fred.pk,fred.sk,
+                            1,0,3,21,0,ct,sizeof(ct));
+                        expect_error(fred.handle,"perm");
+                    }
+                    {
+                        cJSON *leave=cJSON_CreateObject();
+                        cJSON_AddStringToObject(leave,"t","leave");
+                        send_json(fred.handle,leave);
+                    }
+                    client_close(&fred);
+                }
+            }
+            {
+                cJSON *leave=cJSON_CreateObject();
+                cJSON_AddStringToObject(leave,"t","leave");
+                send_json(carol.handle,leave);
+            }
+            client_close(&carol);
+        }
     }
     /* Bob leaves; Alice sees member_left. */
     {

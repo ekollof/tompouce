@@ -224,6 +224,10 @@ int collab_samples_manifest_count(uint32_t member);
    -1 when unknown or when cap is too small. */
 int collab_samples_manifest(uint32_t member, CsManifestEntry *out,
     size_t cap);
+/* Pre-activation prefetch trace (§11.3 acceptance): cumulative entries
+   checked, downloads that succeeded, hash/size mismatches seen. */
+void collab_samples_prefetch_stats(int *checked, int *fetched,
+    int *mismatch);
 /* Display nick for a member: verified sealed profile, else "member-<id>".
    Returns 1 for a verified nick, 0 for the fallback. */
 int collab_member_nick(uint32_t id, char *buf, size_t cap);
@@ -452,6 +456,12 @@ static inline int collab_samples_manifest_count(uint32_t member) {
 static inline int collab_samples_manifest(uint32_t member,
     CsManifestEntry *out, size_t cap) {
     (void)member; (void)out; (void)cap; return -1;
+}
+static inline void collab_samples_prefetch_stats(int *checked, int *fetched,
+    int *mismatch) {
+    if (checked) *checked=0;
+    if (fetched) *fetched=0;
+    if (mismatch) *mismatch=0;
 }
 static inline uint32_t collab_self_id(void) { return 0; }
 static inline int collab_member_count(void) { return 0; }

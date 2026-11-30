@@ -115,6 +115,45 @@ int main(void) {
     assert(!unlink(path));
     snprintf(url,sizeof(url),"http://audit.invalid:%u/proof.wav",server_port);
     assert(!download_audio_unlocked(url,path,sizeof(path)) && atomic_load(&hits)==3);
+    /* Prefetch (§11.3): policy rejects never touch the network, cache hits
+       never re-fetch, successes verify through the same cache path. */
+    {
+        int calls0, ok0, calls1, ok1, hits0;
+        char cached[512], other[512];
+        websamp_prefetch_stats(&calls0,&ok0);
+        /* Rejected before any I/O: loopback, non-http, unknown scheme. */
+        assert(!websamp_prefetch("http://127.0.0.1:9/x.wav"));
+        assert(!websamp_prefetch("file:///etc/passwd"));
+        assert(!websamp_prefetch(NULL));
+        assert(atomic_load(&hits)==3);
+        /* The proof.wav fetched above was unlinked after the download
+           check, so the first prefetch re-fetches once and the second
+           must be a pure cache hit with no further request. */
+        snprintf(url,sizeof(url),"http://safe.audit.invalid:%u/proof.wav",server_port);
+        assert(websamp_prefetch(url)==1);
+        hits0=atomic_load(&hits);
+        assert(websamp_cached_path(url,cached,sizeof(cached))==1);
+        assert(websamp_prefetch(url)==1);
+        assert(atomic_load(&hits)==hits0);
+        /* Same URL maps to the same cache file (deterministic FNV path). */
+        assert(websamp_cached_path(url,other,sizeof(other))==1);
+        assert(!strcmp(cached,other));
+        /* Uncached, wrong-extension and disallowed URLs resolve nothing. */
+        snprintf(url,sizeof(url),"http://safe.audit.invalid:%u/other.wav",server_port);
+        assert(websamp_cached_path(url,other,sizeof(other))==0);
+        snprintf(url,sizeof(url),"http://safe.audit.invalid:%u/proof.json",server_port);
+        assert(websamp_cached_path(url,other,sizeof(other))==0);
+        assert(websamp_cached_path("http://127.0.0.1:9/x.wav",other,sizeof(other))==0);
+        assert(websamp_cached_path(NULL,other,sizeof(other))==0);
+        /* Rebinding host still fails at connection time with no request. */
+        snprintf(url,sizeof(url),"http://audit.invalid:%u/proof.wav",server_port);
+        assert(!websamp_prefetch(url));
+        assert(atomic_load(&hits)==hits0);
+        websamp_prefetch_stats(&calls1,&ok1);
+        assert(calls1>calls0 && ok1>ok0);
+        fprintf(stderr,"prefetch ok (calls %d->%d, ok %d->%d)\n",calls0,calls1,ok0,ok1);
+        assert(!unlink(cached));
+    }
     atomic_store(&stop_server,1); assert(!pthread_join(thread,NULL)); close(listener);
     curl_global_cleanup();
     const char *directories[]={".cache/tompouce/web",".cache/tompouce",".cache",""};

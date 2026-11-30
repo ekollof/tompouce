@@ -28,6 +28,19 @@ int websamp_slot_for(const char *token, double midi);
 /* 1 if path is a regular file inside the web cache. */
 int websamp_is_cache_file(const char *path);
 
+/* Pre-activation prefetch (§11.3): fetch url through the existing
+   public-URL policy and download path, so a room manifest entry is on
+   disk before its eval stages. 1 when the file is present afterwards
+   (cache hit or fresh download), 0 when the URL is rejected or the
+   fetch fails. Runs synchronously on the caller (a worker/off-callback
+   thread): never call it from the audio callback. */
+int websamp_prefetch(const char *url);
+/* Cache lookup without network: 1 with the local path when url maps to
+   a present, magic-checked cache file, else 0. */
+int websamp_cached_path(const char *url, char *out, size_t cap);
+/* Cumulative prefetch counters for trace proof (calls, successes). */
+void websamp_prefetch_stats(int *calls, int *ok);
+
 /* Test helpers. github spec includes the "github:" prefix.
    as_json appends strudel.json; otherwise the URL is a directory.
    websamp_default_url reads installed Dirt/piano/drum-machine catalogs

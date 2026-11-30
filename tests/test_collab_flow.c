@@ -26,6 +26,7 @@
 #include "collab_proto.h"
 #include "collab_samples.h"
 #include "track.h"
+#include "websamp.h"
 #define TEST_ROOM "mfrggzdfmztwq2lknnwg23tpoa"
 static const uint8_t room_key[32]={
     0x5a,0x5a,0x5a,0x5a,0x5a,0x5a,0x5a,0x5a,
@@ -1264,10 +1265,26 @@ int main(void) {
     fprintf(stderr,"flow: bob eval broadcast (seq %llu)\n",
         (unsigned long long)eval_seq);
     {
-        int tries;
+        int tries, checked0, fetched0, mism0, wcalls0, wok0;
+        collab_samples_prefetch_stats(&checked0,&fetched0,&mism0);
+        websamp_prefetch_stats(&wcalls0,&wok0);
         for (tries=0;tries<50 && collab_last_eval_seq()<eval_seq;tries++)
             CHECK(collab_poll(2000)>=0,"alice eval poll");
         CHECK(collab_last_eval_seq()==eval_seq,"alice applied");
+        /* Pre-activation hook (§11.3) ran before staging: Bob's stored
+           1-entry file manifest was checked (example.invalid misses the
+           fetch, so staging proceeds on the lazy-load path). */
+        {
+            int checked1, fetched1, mism1, wcalls1, wok1;
+            collab_samples_prefetch_stats(&checked1,&fetched1,&mism1);
+            websamp_prefetch_stats(&wcalls1,&wok1);
+            CHECK(checked1>checked0,"prefetch hook checked manifest");
+            CHECK(wcalls1>wcalls0,"prefetch attempted through websamp");
+            fprintf(stderr,"flow: prefetch trace checked %d->%d "
+                "fetched %d->%d mismatch %d->%d websamp %d->%d\n",
+                checked0,checked1,fetched0,fetched1,mism0,mism1,
+                wcalls0,wcalls1);
+        }
     }
     fprintf(stderr,"flow: alice applied\n");
     msg=RAW_EXPECT(&bob,"ack",10000);

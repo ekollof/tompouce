@@ -5,6 +5,7 @@
 #include "collab_proto.h"
 #include "collab_samples.h"
 #include "collab_transport.h"
+#include "websamp.h"
 #include "common.h"
 #include "javascript.h"
 #include "track.h"
@@ -1455,6 +1456,8 @@ static JsProgram *collab_room_compile(JsProfile profile, JsProgram *previous,
     else cJSON_Delete(meta);
     return program;
 }
+/* Defined with the sample-manifest store below; called here. */
+static void collab_samples_prefetch_hook(void);
 int collab_room_apply(double at_cycle, unsigned eval_seq, char *err,
     size_t errlen) {
     JsProgram *program=NULL, *previous=NULL;
@@ -1497,6 +1500,10 @@ int collab_room_apply(double at_cycle, unsigned eval_seq, char *err,
         collab_room_fail(err,errlen,"every room slot failed");
         return 0;
     }
+    /* Prefetch before activation (§11.3): union of remote authors'
+       manifests through the public-URL policy, off the audio callback.
+       Staging proceeds regardless; misses lazy-load as today. */
+    collab_samples_prefetch_hook();
     if (!track_stage_program(program,metadata,at_cycle,eval_seq)) {
         javascript_free(program);
         cJSON_Delete(metadata);
@@ -3569,6 +3576,82 @@ int collab_samples_manifest(uint32_t member, CsManifestEntry *out,
             return (int)collab_file_manifests[i].n;
         }
     return -1;
+}
+/* Pre-activation prefetch (§11.3) trace counters: entries checked,
+   downloads that succeeded, hash/size mismatches seen. */
+static int collab_prefetch_checked=0;
+static int collab_prefetch_fetched=0;
+static int collab_prefetch_mismatch=0;
+void collab_samples_prefetch_stats(int *checked, int *fetched,
+    int *mismatch) {
+    if (checked) *checked=collab_prefetch_checked;
+    if (fetched) *fetched=collab_prefetch_fetched;
+    if (mismatch) *mismatch=collab_prefetch_mismatch;
+}
+/* After compiling but before staging: walk the union of remote slot
+   authors' stored file manifests and prefetch what is missing locally.
+   Present files are hash/size-checked against the manifest (divergence
+   is logged, never silent); missing URLs go through websamp_prefetch,
+   which applies the existing public-URL policy. Runs on the collab
+   poll thread, never in the audio callback. Staging proceeds regardless:
+   today's lazy-load path still covers anything not yet downloaded. */
+static void collab_samples_prefetch_hook(void) {
+    int s, e;
+    for (s=0;s<collab_room_n;s++) {
+        uint32_t owner;
+        int mi, m;
+        if (!collab_room[s].remote) continue;
+        owner=collab_room[s].owner;
+        if (owner==UINT32_MAX) continue;
+        mi=-1;
+        for (m=0;m<COLLAB_MAX_MEMBERS;m++)
+            if (collab_file_manifests[m].used &&
+                collab_file_manifests[m].id==owner) {
+                mi=m;
+                break;
+            }
+        if (mi<0) continue;
+        for (e=0;e<(int)collab_file_manifests[mi].n;e++) {
+            const CsManifestEntry *en=&collab_file_manifests[mi].entries[e];
+            char path[512];
+            uint8_t digest[32];
+            uint64_t size=0;
+            collab_prefetch_checked++;
+            if (!websamp_url_allowed(en->url)) {
+                log_console("Jam: samples: prefetch skip %s:%d "
+                    "(URL not allowed)",en->name,en->idx);
+                continue;
+            }
+            if (websamp_cached_path(en->url,path,sizeof(path))) {
+                if (!cs_manifest_hash_file(path,digest,&size) ||
+                    size!=en->size || memcmp(digest,en->sha256,32)) {
+                    collab_prefetch_mismatch++;
+                    log_console("Jam: samples: mismatch %s:%d "
+                        "(local file differs from manifest)",en->name,
+                        en->idx);
+                }
+                continue;
+            }
+            if (!websamp_prefetch(en->url)) {
+                log_console("Jam: samples: prefetch miss %s:%d "
+                    "(still lazy-loads)",en->name,en->idx);
+                continue;
+            }
+            collab_prefetch_fetched++;
+            if (!websamp_cached_path(en->url,path,sizeof(path))) {
+                log_console("Jam: samples: prefetch miss %s:%d "
+                    "(downloaded file not in cache)",en->name,en->idx);
+                continue;
+            }
+            if (!cs_manifest_hash_file(path,digest,&size) ||
+                size!=en->size || memcmp(digest,en->sha256,32)) {
+                collab_prefetch_mismatch++;
+                log_console("Jam: samples: mismatch %s:%d "
+                    "(downloaded file differs from manifest)",en->name,
+                    en->idx);
+            }
+        }
+    }
 }
 static int collab_handle_sealed_msg(const cJSON *obj) {
     const cJSON *from=cJSON_GetObjectItemCaseSensitive(obj,"from");

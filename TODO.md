@@ -1501,8 +1501,14 @@ green, docs updated. Milestones map to brief §19 phases.
       `test_collab_flow` matching/diverging coverage; file-level
       `{"v":1,"entries":[...]}` publish/store/query landed with
       `test_collab_flow` 2→1-entry update, unknown-version drop and
-      per-file hash-check coverage; prefetch and
-      mismatch UI still pending).
+      per-file hash-check coverage; `websamp_prefetch()` (policy +
+      download path, cache-hit fast path, `websamp_cached_path()` lookup,
+      call/ok counters) plus the pre-activation hook in
+      `collab_room_apply()` (union of remote authors' manifests, miss
+      still stages on the lazy-load path) landed with
+      `test_websamp_security` hermetic fetch/cache/policy coverage and
+      `test_collab_flow` prefetch-trace assertions; per-entry mismatch
+      surfacing in the UI still pending).
 - [ ] Optional user-sound sharing through the director blob store as
       ciphertext, self-hosted only (D6).
 - [ ] Companion asset allowlist (`/assets/<room>/`, unveil-style boundary).

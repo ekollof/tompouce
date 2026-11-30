@@ -1763,3 +1763,66 @@ int websamp_list_sounds(SoundInfo *out, int capacity) {
     }
     pthread_mutex_unlock(&web_lock); return total;
 }
+
+/* ---- pre-activation prefetch (§11.3) ---- */
+
+static long websamp_prefetch_calls=0;
+static long websamp_prefetch_ok=0;
+
+/* Cache path for url (no existence check): 1 with the FNV-mapped file
+   path, 0 when the URL has no audio extension or the cache is
+   unavailable. Mirrors the path computation in download_audio_unlocked
+   so cached_path and download agree on the file. */
+static int cache_path_for(const char *url, char *out, size_t cap) {
+    const char *ext;
+    char dir[512];
+    int wr;
+    if (!url || !out || !cap) return 0;
+    ext=url_ext(url);
+    if (!ext[0]) return 0;
+    if (!cache_dir(dir,(int)sizeof(dir))) return 0;
+    wr=snprintf(out,cap,"%s/%016llx%s",dir,
+        (unsigned long long)fnv64(url),ext);
+    if (wr<0 || (size_t)wr>=cap) return 0;
+    return 1;
+}
+
+int websamp_cached_path(const char *url, char *out, size_t cap) {
+    char path[512];
+    struct stat st;
+    const char *ext;
+    if (!url || !websamp_url_allowed(url)) return 0;
+    if (!cache_path_for(url,path,sizeof(path))) return 0;
+    ext=url_ext(url);
+    if (stat(path,&st)!=0 || !S_ISREG(st.st_mode) || st.st_size<=32)
+        return 0;
+    if (!audio_magic_ok(path,ext)) return 0;
+    if (!out || !cap) return 0;
+    if (strlen(path)+1>cap) return 0;
+    snprintf(out,cap,"%s",path);
+    return 1;
+}
+
+int websamp_prefetch(const char *url) {
+    char path[512];
+    int ok;
+    if (!url || !websamp_url_allowed(url)) {
+        pthread_mutex_lock(&web_lock);
+        websamp_prefetch_calls++;
+        pthread_mutex_unlock(&web_lock);
+        return 0;
+    }
+    ok=download_audio(url,path,(int)sizeof(path));
+    pthread_mutex_lock(&web_lock);
+    websamp_prefetch_calls++;
+    if (ok) websamp_prefetch_ok++;
+    pthread_mutex_unlock(&web_lock);
+    return ok?1:0;
+}
+
+void websamp_prefetch_stats(int *calls, int *ok) {
+    pthread_mutex_lock(&web_lock);
+    if (calls) *calls=(int)websamp_prefetch_calls;
+    if (ok) *ok=(int)websamp_prefetch_ok;
+    pthread_mutex_unlock(&web_lock);
+}

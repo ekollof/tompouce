@@ -2015,6 +2015,23 @@ int main(void) {
             CHECK(quiet,"no ack for ghost eval");
         }
     }
+    /* Jam-slot undo/redo uses the local-origin Yjs history, not the UI's
+       snapshot stack, and emits ordinary kind=1 updates. */
+    {
+        char *before=collab_doc_text(0), *undone=NULL, *redone=NULL;
+        CHECK(before!=NULL,"doc before undo");
+        CHECK(collab_doc_undo(0,err,sizeof(err)),err);
+        undone=collab_doc_text(0);
+        CHECK(undone!=NULL && strcmp(undone,before)!=0,
+            "Yjs undo changes local document");
+        CHECK(collab_doc_redo(0,err,sizeof(err)),err);
+        redone=collab_doc_text(0);
+        CHECK(redone!=NULL && !strcmp(redone,before),
+            "Yjs redo restores local document");
+        free(before);
+        free(undone);
+        free(redone);
+    }
     /* Leave: Alice's departure relays to Bob. */
     {
         uint32_t leaving=collab_self_id();

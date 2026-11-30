@@ -124,6 +124,15 @@ int collab_doc_deltas(int slot, char **json_out);
 /* Whole current doc text for slot (malloc'd UTF-8, "" when unknown).
    NULL on bad slot or allocation failure. */
 char *collab_doc_text(int slot);
+/* Local-origin Yjs undo/redo for a writable slot. Returns 0 when there is no
+   local step to undo/redo; sends the resulting update as kind=1 when online. */
+int collab_doc_undo(int slot, char *err, size_t errlen);
+int collab_doc_redo(int slot, char *err, size_t errlen);
+/* 1 while a joined or resumable room session owns shared documents. */
+int collab_session_remembered(void);
+/* Editor-facing write check: current ACL while joined, last remembered ACL
+   while offline. */
+int collab_editor_can_write(int slot);
 /* Processes one inbound frame (timeout_ms<0 waits up to the deadline).
    Returns 1 when a frame was processed, 0 on timeout, -1 on fatal error
    (kicked, banned, auth failure: already disconnected). */
@@ -349,7 +358,7 @@ static inline int collab_invite_create(int role, unsigned max_uses,
     (void)err; (void)errlen; return 0;
 }
 static inline int collab_join_invite(const char *room_id,
-    const uint8_t room_key[32], const char *invite_id, const uint8_t isk[32],
+    const uint8_t room_key[32], const char *invite_id, const uint8_t isk[64],
     const uint8_t *pinned_opk, char *err, size_t errlen) {
     (void)room_id; (void)room_key; (void)invite_id; (void)isk;
     (void)pinned_opk; (void)err; (void)errlen; return 0;

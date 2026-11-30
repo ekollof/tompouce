@@ -9,9 +9,9 @@
 
 Status: **work in progress; Jam mode is not close to working.** The standalone
 director, room/eval flow, identity and role gates, persistence, rate limits and
-the shared-document host/wire path, native director TLS and invite/owner-link
-joins exist. Editor capture/remote-delta UI integration, the clock filter,
-awareness, the web front end and later milestones remain; `TODO.md` is the
+the shared-document host/wire path and editor integration, native director TLS
+and invite/owner-link joins exist. The clock filter, awareness, the web front
+end and later milestones remain; `TODO.md` is the
 implementation tracker. This remains a design brief: nothing here exists
 unless it is cited as an existing file or function.
 Target repo: `github.com/ekollof/tompouce`. This brief was written against
@@ -1413,48 +1413,33 @@ Collab runtime setup (NEW, in `collab_doc.c`):
 
 ### 9.3 Editor integration (UI thread)
 
-**Capturing local edits: diff, don't hook.** The editor has one central
-mutator, `editor_replace_grouped()`, plus several line-level helpers
-(`line_insert()` and others). Hooking every site is fragile. Instead:
+**Capturing local edits: diff, don't hook.** The TUI keeps `collab_shadow`,
+the exact document text last synced for the focused slot. At the start of
+each input-loop turn it flushes a minimal UTF-8-safe replacement from the
+shadow to the current editor content with `collab_submit_edit()`. The
+synthetic final newline added by `editor_flatten()` is excluded. Paste
+floods coalesce into one replacement, and local edits made during a
+transport drop remain queued in Yjs.
 
-1. Keep `collab_shadow`, the text last synced with the CRDT for the focused
-   slot.
-2. After each input event batch in `tui_frame()`, when the focused slot is
-   writable and the buffer changed, take `editor_flatten()`. Compute the
-   minimal single replacement `(a, b, text)` from the common prefix and
-   suffix, snapped to UTF-8 code-point boundaries. Push it onto the bounded
-   SPSC queue with `collab_submit_edit(slot, a, b, text)`, then set
-   `collab_shadow` to the new text.
-3. Paste floods (see the Notcurses issues `AGENTS.md` mentions) coalesce
-   naturally, because one diff covers a whole frame.
+**Applying remote edits:**
 
-**Applying remote edits** (NEW static `editor_apply_remote(int a, int b,
-const char *text)`):
-
-- The collab thread translates each Yjs text event delta into byte-offset
-  `(a, b, text)` operations and posts them to the UI.
-- The UI applies them with a variant of `editor_replace_grouped()` that:
-  - does **not** call `undo_begin()` or `undo_commit()`;
-  - does **not** move `cur_line` or `cur_col` to the edit end, and instead
-    remaps the local cursor, the selection anchor and `editor_pairs_map()`
-    marks through `(a, b, len(text))`;
-  - updates `collab_shadow` in the same step, so the next diff does not echo
-    the remote edit back.
-- Factor the shared buffer-rebuild code out of `editor_replace_grouped()`;
-  do not copy it.
-- Before applying a remote batch, the UI first flushes any pending local
-  diff. That keeps `collab_shadow` consistent: local edits are always
-  submitted before remote deltas are applied on top.
+- `editor_apply_delta_json()` validates the complete accumulated delta array
+  before mutating the buffer, then applies each retain/insert/delete in wire
+  order through `editor_apply_remote()`.
+- Remote edits bypass snapshot undo and read-only gating, reuse the central
+  buffer rebuild, map auto-pair markers, and remap both cursor and selection
+  through every operation.
+- The UI flushes pending local edits before polling and applying remote
+  deltas. `collab_shadow` is then refreshed from the document, so remote
+  changes are not echoed back.
 
 **Undo in Jam-mode slots:**
 
-- Snapshot undo (`struct undo_snap`) would revert other people's edits. While
-  the focused buffer is a collab slot, `Ctrl+Z`, `Ctrl+Y` and vi `u`/`Ctrl+R`
-  call `cd_undo(slot)` and `cd_redo(slot)` instead. Those use a
-  `Y.UndoManager` scoped to `Y.Text("code")` and tracking only the local
-  origin.
-- The local snapshot stack is cleared when entering Jam mode and restored
-  when leaving it (§10.5).
+- `Ctrl+Z`, `Ctrl+Y` and vi `u`/`Ctrl+R` call `collab_doc_undo()` and
+  `collab_doc_redo()`. They use the slot's local-origin `Y.UndoManager` and
+  send the resulting update as an ordinary sealed `kind=1` frame.
+- The local snapshot stack, editor buffer, `current_code`, cursor and
+  selection are stashed on entry and restored on leave or room change.
 
 **Viewing:** the editor shows **one slot at a time**, the focused slot, so the
 single-buffer editor and its tree-sitter, wrap, completion and vi code stay
@@ -2734,7 +2719,7 @@ Follow the existing harness conventions:
 | `tests/test_collab_doc.c` | Three replicas, 10k random edits including multi-byte UTF-8, delivered in random order with duplicates. They converge to identical text. Byte↔UTF-16 conversion. Undo affects only local-origin edits. A malicious update (random bytes, huge length fields) causes an exception or quarantine, never a crash, and stays within memory and deadline. |
 | `tests/test_javascript.c` (extend) | `__compileSlots`: scope isolation (`const x` in two slots), per-slot exceptions and last-good substitution, namespaced branch ids, `locationsBase` mapping, `setcpm` reporting without applying. The remote profile denies `local:`, prebakes, manifests, MIDI-in and Csound with catchable errors, with no side effects (no file opened; check with a fixture directory and `inotify` or mtime), and forces QuickJS. Seeded `Math.random` is reproducible. |
 | `tests/test_scheduler_collab.c` | Staged activation splits windows exactly at `pending_cycle`. Run the generator offline as `tests/render_audio.c` does, and compare event onsets against the expected `a_sch(c)` within 1 sample. A tempo epoch change at a boundary. Accepted notes survive activation (`event_queue_new_program(HUGE_VAL)`). **Local-equivalence parity:** a staged activation at the current cycle matches `track_load_from_code` replacing a playing program, event for event (§4.5). A late activation never rewinds the cursor, with no doubled notes. |
-| `tests/test_editor.c` (extend) | `editor_apply_remote` keeps the cursor and selection, skips undo, and remaps auto-pairs. Diff capture produces a minimal UTF-8-safe replace. |
+| `tests/test_editor.c` (extend) | `editor_apply_remote` keeps the cursor and selection, skips snapshot undo, and remaps auto-pairs. Delta validation rejects malformed edits without partial mutation. Diff capture produces a minimal UTF-8-safe replace; read-only slots reject every mutation path. |
 | `tests/test_mcp_security.c` (extend) | `music_collab_status` response bounded. With collab active, `music_set_code` cannot write to a slot the user does not own. |
 | `tests/test_osc.py`, `tests/test_midi.c` (extend) | A remote-slot event is dropped until consent is granted; a local-slot event passes. |
 

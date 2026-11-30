@@ -74,6 +74,7 @@ static int editor_pair_join(int previous) {
 }
 
 static int editor_pair_key(int ch) {
+    if(editor_mutation_blocked()) return 0;
     if(!lines_ready() || cur_line<0 || cur_line>=code_line_count) return 0;
     if(ch==(int)NCKEY_ENTER || ch=='\r' || ch=='\n') return editor_smart_newline();
     int close=editor_pair_close(ch);

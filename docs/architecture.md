@@ -75,7 +75,7 @@ console ring buffer feeds both UI console pane and music_get_console.
 | `src/scheduler.c` | generator + consumer threads, sorted event queue; Jam-mode window splitting with a no-rewind late path | `scheduler_init/shutdown/start`, `event_queue_push/clear` |
 | `src/prep_pool.c` | bounded general preparation workers plus the serial generated-room lane | `prep_pool_start/stop`, `prep_pool_submit`, `prep_pool_submit_serial` |
 | `src/ai.c` | LLM request worker, offline fallback | `ai_request_async`, `ai_poll_result` |
-| `src/tui.c`, `src/tui_terminal.h` | Notcurses UI, editor state, vi mode, cursor, resize | `tui_init/run/shutdown`, `tui_frame` |
+| `src/tui.c`, `src/tui_terminal.h` | Notcurses UI, editor state, vi mode, cursor, resize, focused Jam-slot diff capture and remote delta application | `tui_init/run/shutdown`, `tui_frame` |
 | `src/mcp.c` | MCP server, frame reader, UI orchestration | `mcp_run`, `handle_request`, `mcp_read_frame` |
 | `src/collab.c`, `include/collab.h` | Jam-mode session lifecycle, transport handshake, per-user nickname (load/validate/generate/persist) | `collab_connect`, `collab_disconnect`, `collab_nick_get`, `collab_nick_set` |
 | `src/collab_transport.c`, `include/collab_transport.h` | libcurl WebSocket transport for Jam mode (runtime `wss` floor, loopback/LAN `ws://` policy, verified TLS/private CA/mTLS) | `ctr_open`, `ctr_open_tls`, `ctr_send_text`, `ctr_send_binary`, `ctr_recv`, `ctr_fd` |

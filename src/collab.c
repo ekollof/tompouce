@@ -3735,6 +3735,48 @@ char *collab_doc_text(int slot) {
     if (!collab_doc_known[slot]) return strdup("");
     return cd_text(slot,NULL,0);
 }
+int collab_session_remembered(void) {
+    return collab_last.valid?1:0;
+}
+int collab_editor_can_write(int slot) {
+    if (slot<0 || slot>=CP_SLOTS_MAX) return 0;
+    return collab_joined_flag?collab_can_write(slot):
+        (collab_last.valid && collab_doc_writable[slot]);
+}
+static int collab_doc_undo_redo(int slot, int redo, char *err, size_t errlen) {
+    uint8_t *update=NULL;
+    size_t update_len=0;
+    int ok=0;
+    if (!collab_editor_can_write(slot)) {
+        collab_fail(err,errlen,"collab: slot is not writable for you");
+        return 0;
+    }
+    if (!collab_doc_known[slot]) {
+        collab_fail(err,errlen,"collab: document is not available");
+        return 0;
+    }
+    if (!(redo?cd_redo(slot,&update,&update_len,err,errlen):
+            cd_undo(slot,&update,&update_len,err,errlen))) return 0;
+    if (!update || !update_len) {
+        collab_fail(err,errlen,redo?"nothing to redo":"nothing to undo");
+        free(update);
+        return 0;
+    }
+    if (collab_transport && collab_joined_flag && collab_have_roomkey &&
+        collab_have_keys && !collab_send_doc_frame(1,slot,update,update_len))
+        log_console("Jam: %s for slot %d queued (send failed or too large)",
+            redo?"redo":"undo",slot);
+    ok=1;
+    if (update) sodium_memzero(update,update_len);
+    free(update);
+    return ok;
+}
+int collab_doc_undo(int slot, char *err, size_t errlen) {
+    return collab_doc_undo_redo(slot,0,err,errlen);
+}
+int collab_doc_redo(int slot, char *err, size_t errlen) {
+    return collab_doc_undo_redo(slot,1,err,errlen);
+}
 /* --- user-facing session actions (M2) --- */
 int collab_send_profile_update(char *err, size_t errlen) {
     char *sealed=NULL;

@@ -421,6 +421,102 @@ static void test_tutor_copy(void) {
     assert(!unlink(master) && !unlink(working) && !rmdir(root));
 }
 
+#ifdef HAVE_COLLAB
+static void test_shared_document_editing(void) {
+    char *content=NULL, *insert=NULL;
+    size_t a=0, b=0;
+    assert(replace_code_with("aé😀b"));
+    content=editor_content();
+    assert(content && !strcmp(content,"aé😀b"));
+    free(content);
+    content=NULL;
+    assert(editor_minimal_diff("aé😀b","aéZb",&a,&b,&insert));
+    assert(a==3 && b==7 && !strcmp(insert,"Z"));
+    free(insert);
+    insert=NULL;
+    assert(editor_minimal_diff("same","same",&a,&b,&insert));
+    assert(a==0 && b==0 && !*insert);
+    free(insert);
+    insert=NULL;
+
+    undo_hist_clear(&undo_s,&undo_n);
+    undo_hist_clear(&redo_s,&redo_n);
+    cur_line=0;
+    cur_col=7;
+    selection_start(0);
+    sel_line=0;
+    sel_col=1;
+    assert(editor_apply_remote(3,7,"Z"));
+    content=editor_content();
+    assert(content && !strcmp(content,"aéZb"));
+    free(content);
+    content=NULL;
+    assert(cur_col==4 && sel_active && sel_col==1);
+    assert(undo_n==0 && redo_n==0);
+
+    assert(replace_code_with("abcd"));
+    cur_line=0;
+    cur_col=1;
+    sel_active=0;
+    if (!editor_apply_delta_json(
+        "[{\"retain\":1},{\"insert\":\"X\"},{\"retain\":1},"
+        "{\"delete\":1},{\"insert\":\"Y\"}]")) {
+        fprintf(stderr,"remote delta failed: %s\n",status_msg);
+        assert(0);
+    }
+    content=editor_content();
+    assert(content && !strcmp(content,"aXbYd"));
+    free(content);
+    content=NULL;
+    assert(!editor_apply_delta_json(
+        "[{\"insert\":\"bad\"},{\"delete\":999}]"));
+    content=editor_content();
+    assert(content && !strcmp(content,"aXbYd"));
+    free(content);
+    content=NULL;
+
+    editor_read_only=1;
+    assert(!editor_replace(1,1,"X"));
+    assert(!line_splice(0,1,0,"X",1));
+    assert(!line_split(0,1));
+    assert(!replace_code_with("replacement"));
+    content=editor_content();
+    assert(content && !strcmp(content,"aXbYd"));
+    free(content);
+    content=NULL;
+    editor_bypass_readonly=1;
+    assert(editor_replace(1,1,"X"));
+    editor_bypass_readonly=0;
+    editor_read_only=0;
+    content=editor_content();
+    assert(content && !strcmp(content,"aXXbYd"));
+    free(content);
+    content=NULL;
+
+    /* Entering a Jam slot stashes the local buffer/code/cursor and snapshot
+       history; leaving restores them instead of saving room text locally. */
+    assert(replace_code_with("local editor"));
+    assert(current_code_set("local editor"));
+    cur_line=0;
+    cur_col=5;
+    sel_active=0;
+    undo_hist_clear(&undo_s,&undo_n);
+    undo_hist_clear(&redo_s,&redo_n);
+    assert(undo_hist_push(&undo_s,&undo_n,&undo_cap));
+    assert(collab_editor_stash_local());
+    collab_editor_stash_history();
+    assert(collab_saved_undo_valid);
+    assert(replace_code_with("room slot"));
+    collab_editor_restore_local();
+    collab_editor_restore_history();
+    content=editor_content();
+    assert(content && !strcmp(content,"local editor"));
+    free(content);
+    content=NULL;
+    assert(!strcmp(current_code,"local editor") && cur_col==5 && undo_n==1);
+}
+#endif
+
 int main(void) {
     graphics_supported = 1;
     assert(queue_inline_graphic(0,1,2,5,6,40,1,123));
@@ -691,6 +787,9 @@ int main(void) {
     test_incomplete_slider_source();
     test_auto_pairs();
     test_smart_indent();
+#ifdef HAVE_COLLAB
+    test_shared_document_editing();
+#endif
     puts("editor, vi motions and inline braille layout ok");
     return 0;
 }

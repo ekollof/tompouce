@@ -196,6 +196,13 @@ static char project_path[1024] = "tompouce-song.json";
 static volatile sig_atomic_t resize_flag = 0;
 static void handle_winch(int sig) { (void)sig; resize_flag = 1; }
 static int code_line_count = 1;
+static int editor_read_only=0, editor_bypass_readonly=0;
+#ifdef HAVE_COLLAB
+static int collab_editor_active=0;
+static int collab_ui_slot=-1;
+static int collab_editor_undo(void);
+static int collab_editor_redo(void);
+#endif
 static int cur_line = 0, cur_col = 0;
 static int view_top = 0;
 static char input_buf[1024];
@@ -262,9 +269,12 @@ static int lines_ready(void) {
     }
     return 1;
 }
+static int editor_mutation_blocked(void) {
+    return editor_read_only && !editor_bypass_readonly;
+}
 
 static int line_insert(int at, const char *s) {
-    if (!lines_ready()) return 0;
+    if (editor_mutation_blocked() || !lines_ready()) return 0;
     if (at < 0) at = 0;
     if (at > code_line_count) at = code_line_count;
     char *neu = xdup(s);
@@ -278,7 +288,7 @@ static int line_insert(int at, const char *s) {
 }
 
 static int line_delete(int at) {
-    if (!lines_ready() || at < 0 || at >= code_line_count) return 0;
+    if (editor_mutation_blocked() || !lines_ready() || at < 0 || at >= code_line_count) return 0;
     if (code_line_count == 1) {
         char *p = xdup("");
         if (!p) return 0;
@@ -295,7 +305,7 @@ static int line_delete(int at) {
 }
 
 static int line_splice(int i, int col, int remove, const char *add, int addlen) {
-    if (!lines_ready() || i < 0 || i >= code_line_count) return 0;
+    if (editor_mutation_blocked() || !lines_ready() || i < 0 || i >= code_line_count) return 0;
     size_t L = strlen(code_lines[i]);
     if (col < 0) col = 0;
     if ((size_t)col > L) col = (int)L;
@@ -317,7 +327,7 @@ static int line_splice(int i, int col, int remove, const char *add, int addlen) 
 }
 
 static int line_join_next(int i) {
-    if (!lines_ready() || i < 0 || i + 1 >= code_line_count) return 0;
+    if (editor_mutation_blocked() || !lines_ready() || i < 0 || i + 1 >= code_line_count) return 0;
     size_t a = strlen(code_lines[i]);
     size_t b = strlen(code_lines[i + 1]);
     if (a > SOURCE_MAX - b) return 0;
@@ -337,7 +347,7 @@ static int line_join_next(int i) {
 }
 
 static int line_split(int i, int col) {
-    if (!lines_ready() || i < 0 || i >= code_line_count) return 0;
+    if (editor_mutation_blocked() || !lines_ready() || i < 0 || i >= code_line_count) return 0;
     size_t L = strlen(code_lines[i]);
     if (col < 0) col = 0;
     if ((size_t)col > L) col = (int)L;
@@ -435,6 +445,9 @@ static int undo_hist_push(struct undo_snap **a, int *n, int *cap) {
 static void undo_begin(int group) {
     if(!editor_pair_editing) editor_pair_count=0;
     undo_pushed = 0;
+#ifdef HAVE_COLLAB
+    if (collab_editor_active) return;
+#endif
     if (undo_suspend) return;
     if (group && group == undo_group && undo_tick == undo_group_tick + 1 &&
         now_seconds() - undo_group_time < 2.0) {
@@ -550,6 +563,10 @@ static void editor_copy_range(char *dst, size_t from, size_t n) {
 
 /* Build the whole edit before touching the buffer. Failure leaves it unchanged. */
 static int editor_replace_grouped(int a, int b, const char *text,int group) {
+    if (editor_mutation_blocked()) {
+        snprintf(status_msg,sizeof(status_msg),"room slot is read-only");
+        return 0;
+    }
     if (!text) text = "";
     if (!lines_ready()) {
         snprintf(status_msg, sizeof(status_msg), "out of memory");
@@ -638,6 +655,181 @@ oom:
 static int editor_replace(int a,int b,const char *text) {
     return editor_replace_grouped(a,b,text,0);
 }
+
+#ifdef HAVE_COLLAB
+/* Editor content excludes the synthetic newline that editor_flatten adds
+   after the final line. Shared documents store the exact content instead. */
+static char *editor_content(void) {
+    char *text=editor_flatten();
+    size_t len;
+    if (!text) return NULL;
+    len=strlen(text);
+    if (len && text[len-1]=='\n') text[--len]=0;
+    return text;
+}
+static int editor_point_at(int offset, int *line, int *col) {
+    size_t at=0;
+    int i;
+    if (offset<0) return 0;
+    for (i=0;i<code_line_count;i++) {
+        size_t len=strlen(code_lines[i]);
+        if ((size_t)offset<=at+len) {
+            *line=i;
+            *col=(int)((size_t)offset-at);
+            return 1;
+        }
+        at+=len+1;
+    }
+    *line=code_line_count-1;
+    *col=(int)strlen(code_lines[*line]);
+    return 1;
+}
+static int editor_map_remote(int pos, int a, int b, int added) {
+    if (pos<=a) return pos;
+    if (pos>=b) return pos+added-(b-a);
+    return a;
+}
+/* Remote edits bypass snapshot undo and read-only gating, and remap both the
+   cursor and selection through the replacement. */
+static int editor_apply_remote(int a, int b, const char *text) {
+    int cursor, anchor, old_line, old_col, sl, sc;
+    int active, linewise, inclusive, ok;
+    if (!text) text="";
+    cursor=editor_offset(cur_line,cur_col);
+    active=sel_active;
+    linewise=sel_linewise;
+    inclusive=sel_inclusive;
+    anchor=active?editor_offset(sel_line,sel_col):cursor;
+    old_line=cur_line;
+    old_col=cur_col;
+    sl=sel_line;
+    sc=sel_col;
+    if (cursor<0 || anchor<0) return 0;
+    editor_bypass_readonly++;
+    undo_suspend++;
+    ok=editor_replace_grouped(a,b,text,0);
+    undo_suspend--;
+    editor_bypass_readonly--;
+    if (!ok) return 0;
+    cursor=editor_map_remote(cursor,a,b,(int)strlen(text));
+    anchor=editor_map_remote(anchor,a,b,(int)strlen(text));
+    if (!editor_point_at(cursor,&cur_line,&cur_col) ||
+        !editor_point_at(anchor,&sl,&sc)) {
+        cur_line=old_line;
+        cur_col=old_col;
+        sel_line=sl;
+        sel_col=sc;
+        return 0;
+    }
+    sel_active=active;
+    sel_linewise=linewise;
+    sel_inclusive=inclusive;
+    sel_line=sl;
+    sel_col=sc;
+    return 1;
+}
+static int editor_delta_count(const cJSON *item, size_t *value) {
+    double v;
+    if (!cJSON_IsNumber(item)) return 0;
+    v=item->valuedouble;
+    if (!(v>=0) || v>(double)SOURCE_MAX || v!=(double)(size_t)v) return 0;
+    *value=(size_t)v;
+    return 1;
+}
+/* Applies one accumulated Yjs delta array. A validation pass precedes any
+   buffer mutation, so malformed operations cannot leave a partial edit. */
+static int editor_apply_delta_json(const char *json) {
+    cJSON *ops=cJSON_Parse(json?json:"");
+    const cJSON *item=NULL;
+    char *content=NULL;
+    size_t len, pos=0;
+    int ok=0;
+    if (!cJSON_IsArray(ops)) goto done;
+    content=editor_content();
+    if (!content) goto done;
+    len=strlen(content);
+    cJSON_ArrayForEach(item,ops) {
+        const cJSON *retain=cJSON_GetObjectItemCaseSensitive(item,"retain");
+        const cJSON *erase=cJSON_GetObjectItemCaseSensitive(item,"delete");
+        const cJSON *insert=cJSON_GetObjectItemCaseSensitive(item,"insert");
+        size_t n=0, add=0;
+        if (cJSON_IsNumber(retain)) {
+            if (!editor_delta_count(retain,&n) || n>len-pos) goto done;
+            pos+=n;
+        } else if (cJSON_IsNumber(erase)) {
+            if (!editor_delta_count(erase,&n) || n>len-pos) goto done;
+            if (n>SOURCE_MAX-len) goto done;
+            len-=n;
+        } else if (cJSON_IsString(insert) && insert->valuestring) {
+            add=strlen(insert->valuestring);
+            if (add>SOURCE_MAX-len) goto done;
+            len+=add;
+            pos+=add;
+        } else {
+            goto done;
+        }
+    }
+    pos=0;
+    cJSON_ArrayForEach(item,ops) {
+        const cJSON *retain=cJSON_GetObjectItemCaseSensitive(item,"retain");
+        const cJSON *erase=cJSON_GetObjectItemCaseSensitive(item,"delete");
+        const cJSON *insert=cJSON_GetObjectItemCaseSensitive(item,"insert");
+        size_t n=0;
+        if (cJSON_IsNumber(retain)) {
+            (void)editor_delta_count(retain,&n);
+            pos+=n;
+        } else if (cJSON_IsNumber(erase)) {
+            int a=(int)pos;
+            (void)editor_delta_count(erase,&n);
+            if (!editor_apply_remote(a,a+(int)n,"")) goto done;
+        } else {
+            const char *text=insert->valuestring;
+            if (!editor_apply_remote((int)pos,(int)pos,text)) goto done;
+            pos+=strlen(text);
+        }
+    }
+    ok=1;
+done:
+    free(content);
+    cJSON_Delete(ops);
+    if (!ok) snprintf(status_msg,sizeof(status_msg),"invalid remote edit");
+    return ok;
+}
+/* Minimal UTF-8-safe single replacement between two document snapshots. */
+static int editor_minimal_diff(const char *before, const char *after,
+    size_t *a_out, size_t *b_out, char **insert_out) {
+    size_t a=0, suffix=0, alen=strlen(before), blen=strlen(after);
+    size_t limit=alen<blen?alen:blen, b, end;
+    char *insert;
+    if (!strcmp(before,after)) {
+        insert=malloc(1);
+        if (!insert) return 0;
+        insert[0]=0;
+        *a_out=*b_out=0;
+        *insert_out=insert;
+        return 1;
+    }
+    while (a<limit && before[a]==after[a]) a++;
+    while (a>0 && (((unsigned char)before[a]&0xc0)==0x80 ||
+                   ((unsigned char)after[a]&0xc0)==0x80)) a--;
+    limit=alen-a<blen-a?alen-a:blen-a;
+    while (suffix<limit && before[alen-suffix-1]==after[blen-suffix-1])
+        suffix++;
+    b=alen-suffix;
+    end=blen-suffix;
+    while (b<alen && ((unsigned char)before[b]&0xc0)==0x80) b++;
+    while (end<blen && ((unsigned char)after[end]&0xc0)==0x80) end++;
+    if (b<a || end<a) return 0;
+    insert=malloc(end-a+1);
+    if (!insert) return 0;
+    if (end>a) memcpy(insert,after+a,end-a);
+    insert[end-a]=0;
+    *a_out=a;
+    *b_out=b;
+    *insert_out=insert;
+    return 1;
+}
+#endif
 
 static void selection_copy(int cut) {
     if (!sel_active || !lines_ready()) return;
@@ -747,6 +939,10 @@ static int rows_add(char ***rows, int *n, int *cap, char *s) {
 }
 
 static int replace_code_with(const char *txt) {
+    if (editor_mutation_blocked()) {
+        snprintf(status_msg,sizeof(status_msg),"room slot is read-only");
+        return 0;
+    }
     editor_pair_count=0;
     vi_reset();
     const char *p = txt ? txt : "";
@@ -841,6 +1037,9 @@ static int undo_apply(const struct undo_snap *s) {
 }
 
 static int editor_undo(void) {
+#ifdef HAVE_COLLAB
+    if (collab_editor_active) return collab_editor_undo();
+#endif
     if (undo_n <= 0) {
         snprintf(status_msg, sizeof(status_msg), "nothing to undo");
         return 0;
@@ -861,6 +1060,9 @@ static int editor_undo(void) {
 }
 
 static int editor_redo(void) {
+#ifdef HAVE_COLLAB
+    if (collab_editor_active) return collab_editor_redo();
+#endif
     if (redo_n <= 0) {
         snprintf(status_msg, sizeof(status_msg), "nothing to redo");
         return 0;
@@ -1876,14 +2078,20 @@ static void draw_status(void) {
         else if (scheduler_song_hold())
             snprintf(songstr, sizeof(songstr), " HOLD");
     }
+    char jamstr[64]={0};
+#ifdef HAVE_COLLAB
+    if (collab_editor_active)
+        snprintf(jamstr,sizeof(jamstr)," JAM:%d%s",collab_ui_slot,
+            editor_read_only?" RO":"");
+#endif
     char buf[512];
     if (first_err[0])
-        snprintf(buf, sizeof(buf), "Tompouce [%s] BPM:%.0f %s trk:%d%s | ! %.300s",
-            mode_str, audio_get_bpm(), audio_is_playing()?"PLAY":"STOP", track_count, songstr,
+        snprintf(buf, sizeof(buf), "Tompouce [%s] BPM:%.0f %s trk:%d%s%s | ! %.300s",
+            mode_str, audio_get_bpm(), audio_is_playing()?"PLAY":"STOP", track_count, songstr,jamstr,
             first_err);
     else
-        snprintf(buf, sizeof(buf), "Tompouce [%s] BPM:%.0f %s trk:%d%s | %s | F1:help",
-            mode_str, audio_get_bpm(), audio_is_playing()?"PLAY":"STOP", track_count, songstr,
+        snprintf(buf, sizeof(buf), "Tompouce [%s] BPM:%.0f %s trk:%d%s%s | %s | F1:help",
+            mode_str, audio_get_bpm(), audio_is_playing()?"PLAY":"STOP", track_count, songstr,jamstr,
             status_msg[0] ? status_msg : "Ready");
     terminal_move(0, 0);
     terminal_style_reverse();
@@ -3834,6 +4042,277 @@ static int collab_focus_slot=0;
 static CollabLink collab_join_pending;
 static int collab_join_prompt_active=0;
 static char collab_join_detail[512];
+static char *collab_shadow=NULL;
+static struct undo_snap *collab_saved_undo, *collab_saved_redo;
+static int collab_saved_undo_n, collab_saved_undo_cap;
+static int collab_saved_redo_n, collab_saved_redo_cap;
+static int collab_saved_undo_valid;
+static char *collab_saved_editor, *collab_saved_code;
+static char *collab_saved_written, *collab_saved_clean, *collab_saved_synced;
+static int collab_saved_line, collab_saved_col, collab_saved_top, collab_saved_vcol;
+static int collab_saved_sel, collab_saved_sel_line, collab_saved_sel_col;
+static int collab_saved_sel_linewise, collab_saved_sel_inclusive;
+static int collab_saved_local_valid;
+static char collab_ui_room[27];
+static void collab_editor_clear_history(void) {
+    undo_hist_clear(&undo_s,&undo_n);
+    undo_hist_clear(&redo_s,&redo_n);
+    undo_pushed=0;
+    undo_group=0;
+}
+static void collab_editor_stash_history(void) {
+    if (collab_saved_undo_valid) return;
+    collab_saved_undo=undo_s;
+    collab_saved_undo_n=undo_n;
+    collab_saved_undo_cap=undo_cap;
+    collab_saved_redo=redo_s;
+    collab_saved_redo_n=redo_n;
+    collab_saved_redo_cap=redo_cap;
+    undo_s=redo_s=NULL;
+    undo_n=undo_cap=redo_n=redo_cap=0;
+    collab_saved_undo_valid=1;
+}
+static void collab_editor_restore_history(void) {
+    collab_editor_clear_history();
+    if (!collab_saved_undo_valid) return;
+    undo_s=collab_saved_undo;
+    undo_n=collab_saved_undo_n;
+    undo_cap=collab_saved_undo_cap;
+    redo_s=collab_saved_redo;
+    redo_n=collab_saved_redo_n;
+    redo_cap=collab_saved_redo_cap;
+    collab_saved_undo=collab_saved_redo=NULL;
+    collab_saved_undo_n=collab_saved_undo_cap=0;
+    collab_saved_redo_n=collab_saved_redo_cap=0;
+    collab_saved_undo_valid=0;
+}
+static int collab_editor_stash_local(void) {
+    char *editor, *code;
+    if (collab_saved_local_valid) return 1;
+    editor=editor_content();
+    code=strdup_safe(cstr(current_code));
+    if (!editor || !code) {
+        free(editor);
+        free(code);
+        return 0;
+    }
+    collab_saved_editor=editor;
+    collab_saved_code=code;
+    collab_saved_written=editor_written;
+    collab_saved_clean=editor_clean;
+    collab_saved_synced=last_synced_code;
+    editor_written=editor_clean=last_synced_code=NULL;
+    collab_saved_line=cur_line;
+    collab_saved_col=cur_col;
+    collab_saved_top=view_top;
+    collab_saved_vcol=view_col;
+    collab_saved_sel=sel_active;
+    collab_saved_sel_line=sel_line;
+    collab_saved_sel_col=sel_col;
+    collab_saved_sel_linewise=sel_linewise;
+    collab_saved_sel_inclusive=sel_inclusive;
+    collab_saved_local_valid=1;
+    return 1;
+}
+static void collab_editor_restore_local(void) {
+    if (!collab_saved_local_valid) return;
+    free(editor_written);
+    free(editor_clean);
+    free(last_synced_code);
+    editor_written=collab_saved_written;
+    editor_clean=collab_saved_clean;
+    last_synced_code=collab_saved_synced;
+    collab_saved_written=collab_saved_clean=collab_saved_synced=NULL;
+    (void)current_code_set(collab_saved_code);
+    editor_bypass_readonly++;
+    undo_suspend++;
+    (void)replace_code_with(collab_saved_editor);
+    undo_suspend--;
+    editor_bypass_readonly--;
+    cur_line=collab_saved_line;
+    cur_col=collab_saved_col;
+    view_top=collab_saved_top;
+    view_col=collab_saved_vcol;
+    sel_active=collab_saved_sel;
+    sel_line=collab_saved_sel_line;
+    sel_col=collab_saved_sel_col;
+    sel_linewise=collab_saved_sel_linewise;
+    sel_inclusive=collab_saved_sel_inclusive;
+    free(collab_saved_editor);
+    free(collab_saved_code);
+    collab_saved_editor=collab_saved_code=NULL;
+    collab_saved_local_valid=0;
+}
+static void collab_editor_load_slot(int slot) {
+    char *text=collab_doc_text(slot);
+    if (!text) {
+        log_console("Jam: slot %d document unavailable",slot);
+        return;
+    }
+    collab_editor_clear_history();
+    editor_bypass_readonly++;
+    undo_suspend++;
+    if (!replace_code_with(text)) {
+        undo_suspend--;
+        editor_bypass_readonly--;
+        free(text);
+        return;
+    }
+    undo_suspend--;
+    editor_bypass_readonly--;
+    free(collab_shadow);
+    collab_shadow=text;
+    collab_ui_slot=slot;
+    editor_read_only=!collab_editor_can_write(slot);
+    snprintf(status_msg,sizeof(status_msg),"room slot %d%s",slot,
+        editor_read_only?" [read-only]":"");
+}
+static void collab_editor_flush_local(void) {
+    char *content=NULL, *insert=NULL;
+    size_t a=0, b=0;
+    char err[256]="";
+    if (!collab_editor_active || !collab_shadow ||
+        !collab_editor_can_write(collab_ui_slot)) return;
+    content=editor_content();
+    if (!content) return;
+    if (!strcmp(content,collab_shadow)) {
+        free(content);
+        return;
+    }
+    if (!editor_minimal_diff(collab_shadow,content,&a,&b,&insert)) {
+        free(content);
+        return;
+    }
+    if (!collab_submit_edit(collab_ui_slot,a,b,insert,err,sizeof(err))) {
+        log_console("Jam: local edit not synced: %s",err[0]?err:"no reason");
+        free(insert);
+        free(content);
+        return;
+    }
+    free(insert);
+    free(collab_shadow);
+    collab_shadow=content;
+}
+static void collab_editor_reload(void) {
+    char *doc=NULL, *content=NULL, *insert=NULL;
+    size_t a=0, b=0;
+    if (!collab_editor_active) return;
+    doc=collab_doc_text(collab_ui_slot);
+    content=editor_content();
+    if (!doc || !content) {
+        free(doc);
+        free(content);
+        return;
+    }
+    if (!strcmp(doc,content)) {
+        free(doc);
+        free(content);
+        return;
+    }
+    if (editor_minimal_diff(content,doc,&a,&b,&insert) &&
+        editor_apply_remote((int)a,(int)b,insert)) {
+        free(collab_shadow);
+        collab_shadow=doc;
+        doc=NULL;
+    }
+    free(insert);
+    free(doc);
+    free(content);
+}
+static void collab_editor_apply_deltas(void) {
+    char *json=NULL, *doc=NULL;
+    int applied=0, valid=1;
+    if (!collab_editor_active) return;
+    while (collab_doc_deltas(collab_ui_slot,&json)) {
+        int ok=editor_apply_delta_json(json);
+        free(json);
+        json=NULL;
+        if (!ok) {
+            valid=0;
+            break;
+        }
+        applied=1;
+    }
+    if (applied) {
+        if (!valid) collab_editor_reload();
+        doc=collab_doc_text(collab_ui_slot);
+        if (doc) {
+            free(collab_shadow);
+            collab_shadow=doc;
+        }
+    }
+}
+static int collab_editor_undo(void) {
+    char err[256]="";
+    if (!collab_editor_active || !collab_editor_can_write(collab_ui_slot)) {
+        snprintf(status_msg,sizeof(status_msg),"room slot is read-only");
+        return 0;
+    }
+    if (!collab_doc_undo(collab_ui_slot,err,sizeof(err))) {
+        snprintf(status_msg,sizeof(status_msg),"%s",err[0]?err:"undo failed");
+        return 0;
+    }
+    collab_editor_reload();
+    snprintf(status_msg,sizeof(status_msg),"undo");
+    return 1;
+}
+static int collab_editor_redo(void) {
+    char err[256]="";
+    if (!collab_editor_active || !collab_editor_can_write(collab_ui_slot)) {
+        snprintf(status_msg,sizeof(status_msg),"room slot is read-only");
+        return 0;
+    }
+    if (!collab_doc_redo(collab_ui_slot,err,sizeof(err))) {
+        snprintf(status_msg,sizeof(status_msg),"%s",err[0]?err:"redo failed");
+        return 0;
+    }
+    collab_editor_reload();
+    snprintf(status_msg,sizeof(status_msg),"redo");
+    return 1;
+}
+static void collab_editor_sync(void) {
+    int wanted=collab_joined() || collab_session_remembered();
+    if (collab_editor_active && collab_joined() &&
+        strcmp(collab_ui_room,collab_room_id())) {
+        collab_editor_active=0;
+        editor_read_only=0;
+        collab_ui_slot=-1;
+        free(collab_shadow);
+        collab_shadow=NULL;
+        collab_editor_restore_local();
+        collab_editor_restore_history();
+    }
+    if (wanted && !collab_editor_active) {
+        if (!collab_editor_stash_local()) {
+            snprintf(status_msg,sizeof(status_msg),"out of memory");
+            return;
+        }
+        collab_editor_stash_history();
+        collab_editor_active=1;
+        snprintf(collab_ui_room,sizeof(collab_ui_room),"%s",collab_room_id());
+        collab_editor_load_slot(collab_focus_slot);
+    } else if (!wanted && collab_editor_active) {
+        collab_editor_active=0;
+        editor_read_only=0;
+        collab_ui_slot=-1;
+        free(collab_shadow);
+        collab_shadow=NULL;
+        collab_editor_restore_local();
+        collab_editor_restore_history();
+    } else if (collab_editor_active && collab_ui_slot!=collab_focus_slot) {
+        collab_editor_flush_local();
+        collab_editor_load_slot(collab_focus_slot);
+    }
+    if (!collab_editor_active) return;
+    editor_read_only=!collab_editor_can_write(collab_ui_slot);
+    collab_editor_flush_local();
+    if (collab_joined()) {
+        int i;
+        for (i=0;i<16 && collab_poll(0)>0;i++) {}
+    }
+    collab_editor_apply_deltas();
+    editor_read_only=!collab_editor_can_write(collab_ui_slot);
+}
 /* Room slot roster for the F9 pane: id, owner, focus, mute/error and the
    first body line. Single slots stay local-only; remote bodies render
    exactly as evaluated. */
@@ -3892,8 +4371,9 @@ static void collab_focus_step(int direction) {
         char nick[64]="";
         int owner=collab_slot_owner(collab_focus_slot);
         if (owner>=0) collab_member_nick((uint32_t)owner,nick,sizeof(nick));
-        snprintf(status_msg,sizeof(status_msg),"room slot %d (%s)",
-            collab_focus_slot,nick[0]?nick:"?");
+        snprintf(status_msg,sizeof(status_msg),"room slot %d (%s)%s",
+            collab_focus_slot,nick[0]?nick:"?",
+            collab_editor_can_write(collab_focus_slot)?"":" [read-only]");
     }
 }
 #endif
@@ -5436,6 +5916,9 @@ void tui_run(void) {
     int ch;
     if (!editor_written) editor_written=editor_flatten();
     while (!quit_requested) {
+#ifdef HAVE_COLLAB
+        collab_editor_sync();
+#endif
         char *res = ai_poll_result();
         if (res) {
             log_console("AI responded (%d bytes)", (int)strlen(res));
@@ -5446,6 +5929,9 @@ void tui_run(void) {
         }
         /* Song auto-step runs in the generator. Follow when the editor
            still matches the last load. Typed edits stay put until F5. */
+#ifdef HAVE_COLLAB
+        if (!collab_editor_active)
+#endif
         {
             static int seen_pos = -2;
             static int held = 0;
@@ -5480,11 +5966,17 @@ void tui_run(void) {
                 free(ed);
             }
         }
+#ifdef HAVE_COLLAB
+        if (!collab_editor_active)
+#endif
         if (strcmp(cstr(last_synced_code), cstr(current_code)) != 0) {
             replace_code_with(current_code);
             note_synced(1);
         }
         mcp_poll();
+#ifdef HAVE_COLLAB
+        if (!collab_editor_active)
+#endif
         if (strcmp(cstr(last_synced_code), cstr(current_code)) != 0) {
             replace_code_with(current_code);
             note_synced(1);
@@ -5505,13 +5997,6 @@ void tui_run(void) {
                 if (idle_ms > 17) idle_ms = 17;
             }
             mcp_wait_input(terminal_input_fd(),idle_ms);
-#ifdef HAVE_COLLAB
-            /* Room traffic lands through the normal staged path; a
-               nonblocking poll keeps the UI responsive. The background
-               collab thread arrives with the remaining M2 UI (eventfd
-               wakeup instead of polling). */
-            if (collab_joined()) collab_poll(0);
-#endif
             continue;
         }
         if (ch == -1) continue;
@@ -6046,6 +6531,13 @@ void tui_run(void) {
             break;
         }
         if (session_quit) break;
+        if (editor_read_only && (ch == (int)NCKEY_BACKSPACE || ch == 127 ||
+                ch == 8 || ch == (int)NCKEY_DEL || ch == (int)NCKEY_ENTER ||
+                ch == '\r' || ch == '\n' ||
+                (ch >= 32 && ch <= 255 && ch != 127))) {
+            snprintf(status_msg,sizeof(status_msg),"room slot is read-only");
+            continue;
+        }
         if (ch == (int)NCKEY_BACKSPACE || ch == 127 || ch == 8) {
             if (cur_col > 0) {
                 char *l = code_lines[cur_line];

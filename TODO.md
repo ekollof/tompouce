@@ -1228,7 +1228,7 @@ green, docs updated. Milestones map to brief §19 phases.
       profile_update verify roundtrip). Typing convergence is now covered
       by the M3 shared-document flow below; `test-security` targets pass.
 
-### M3 — Rooms and identity (doing: shared-document editor UI next)
+### M3 — Rooms and identity (doing: awareness/snapshot compaction next)
 
 - [x] Owner key storage (`rooms/<room>.json`, 0600, load-or-create) and
       per-room member keys (M0/M1).
@@ -1387,6 +1387,14 @@ green, docs updated. Milestones map to brief §19 phases.
       contents, re-restore and restart fallback; `test_collab_link` covers
       conflict/mismatch preflight and `test_collab_link_tui` covers owner
       consent. The `tompouce://` OS handler itself is M6/Phase 5 per §6.4.
+- [x] Shared-document editor UI: focused slot loading, UTF-8-safe local diff
+      capture, ordered remote delta apply with cursor/selection remapping,
+      read-only mutation guards, local-origin Yjs undo/redo, and local buffer/
+      history stash-restore on leave or room change. `test_editor` covers
+      minimal diffs, delta validation/application, remapping, undo suppression
+      and read-only guards; `test_collab_flow` covers public Yjs undo/redo.
+      Focused editor/collab/TLS suite: 14/14; `test-security` and
+      `test-security-sanitize` pass; `WITH_COLLAB=OFF` builds cleanly.
 - [ ] Slider events (cap `sliders`; quantization needs the M4 clock).
 - [ ] Acceptance: brief §19 Phase 2 list (listener cannot write, ghost member
       detected, single-use invites, kick → rekey, 10-minute fuzz clean).

@@ -1218,6 +1218,133 @@ int main(void) {
                 "bad version dropped");
             fprintf(stderr,"flow: file manifest ok (2 -> 1 entries)\n");
         }
+        /* Sealed blob maps (§11.2 user sounds): Bob's sealed
+           {"v":1,"blobs":[{sha256,blob}]} records store per member.
+           Unknown members read -1, small caps fail closed, an update
+           replaces the store, and an unknown version drops. */
+        {
+            CsBlobEntry sent[2], got[4], one[1];
+            char *json=NULL, *b64=NULL;
+            uint8_t *enc=NULL, nonce[24];
+            size_t enclen=0, k;
+            cJSON *req=NULL;
+            int tries, n;
+            memset(sent,0,sizeof(sent));
+            memset(sent[0].sha256,0xaa,sizeof(sent[0].sha256));
+            strcpy(sent[0].blob,"b01");
+            memset(sent[1].sha256,0xbb,sizeof(sent[1].sha256));
+            strcpy(sent[1].blob,"b02");
+            CHECK(collab_samples_blobmap_count(2)==-1,
+                "unknown blobmap -1");
+            CHECK(collab_samples_blobmap_count(99)==-1,
+                "unknown member -1");
+            json=cs_blobmap_build(sent,2);
+            CHECK(json!=NULL,"blob map build");
+            for (k=0;k<sizeof(nonce);k++)
+                nonce[k]=(uint8_t)(0xf3+k);
+            CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,
+                CCR_CTRL_MANIFEST,0,bob_pk,bob_sk,nonce,
+                (const uint8_t *)json,strlen(json),&enc,
+                &enclen),"bob blob map seal");
+            free(json);
+            b64=malloc(4*((enclen+2)/3)+1);
+            CHECK(b64!=NULL,"oom");
+            b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+            sodium_memzero(enc,enclen);
+            free(enc);
+            req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","sealed_msg");
+            cJSON_AddStringToObject(req,"enc",b64);
+            free(b64);
+            raw_send_json(&bob,req);
+            cJSON_Delete(req);
+            for (tries=0;tries<50 &&
+                    collab_samples_blobmap_count(2)!=2;tries++)
+                CHECK(collab_poll(1000)>=0,"alice blob map poll");
+            CHECK(collab_samples_blobmap_count(2)==2,
+                "two blob entries stored");
+            n=collab_samples_blobmap(2,got,4);
+            CHECK(n==2,"blob map copy");
+            CHECK(!memcmp(got[0].sha256,sent[0].sha256,32) &&
+                !strcmp(got[0].blob,sent[0].blob),
+                "first blob entry matches");
+            CHECK(!memcmp(got[1].sha256,sent[1].sha256,32) &&
+                !strcmp(got[1].blob,sent[1].blob),
+                "second blob entry matches");
+            CHECK(collab_samples_blobmap(2,got,1)==-1,
+                "small cap fails");
+            CHECK(collab_samples_blobmap(99,got,4)==-1,
+                "unknown copy -1");
+            /* find() resolves the fetch key: present hits, absent
+               misses. */
+            CHECK(cs_blobmap_find(got,(size_t)n,sent[0].sha256)==0,
+                "blob find hit");
+            {
+                uint8_t missing[32];
+                memset(missing,0xcc,sizeof(missing));
+                CHECK(cs_blobmap_find(got,(size_t)n,missing)==-1,
+                    "blob find miss");
+            }
+            /* Update replaces: one entry with a new id. */
+            memset(one,0,sizeof(one));
+            memset(one[0].sha256,0xaa,sizeof(one[0].sha256));
+            strcpy(one[0].blob,"b03");
+            json=cs_blobmap_build(one,1);
+            CHECK(json!=NULL,"blob update build");
+            for (k=0;k<sizeof(nonce);k++)
+                nonce[k]=(uint8_t)(0xf4+k);
+            CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,
+                CCR_CTRL_MANIFEST,0,bob_pk,bob_sk,nonce,
+                (const uint8_t *)json,strlen(json),&enc,
+                &enclen),"bob blob update seal");
+            free(json);
+            b64=malloc(4*((enclen+2)/3)+1);
+            CHECK(b64!=NULL,"oom");
+            b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+            sodium_memzero(enc,enclen);
+            free(enc);
+            req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","sealed_msg");
+            cJSON_AddStringToObject(req,"enc",b64);
+            free(b64);
+            raw_send_json(&bob,req);
+            cJSON_Delete(req);
+            for (tries=0;tries<50 &&
+                    collab_samples_blobmap_count(2)!=1;tries++)
+                CHECK(collab_poll(1000)>=0,"alice blob update poll");
+            CHECK(collab_samples_blobmap_count(2)==1,
+                "blob update replaces");
+            n=collab_samples_blobmap(2,got,4);
+            CHECK(n==1 && !strcmp(got[0].blob,"b03"),
+                "updated blob stored");
+            /* Unknown future version drops: the store keeps the last
+               good record. */
+            {
+                const char *bad="{\"v\":2,\"blobs\":[]}";
+                for (k=0;k<sizeof(nonce);k++)
+                    nonce[k]=(uint8_t)(0xf5+k);
+                CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,
+                    CCR_CTRL_MANIFEST,0,bob_pk,bob_sk,nonce,
+                    (const uint8_t *)bad,strlen(bad),&enc,
+                    &enclen),"bob bad blob version seal");
+                b64=malloc(4*((enclen+2)/3)+1);
+                CHECK(b64!=NULL,"oom");
+                b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+                sodium_memzero(enc,enclen);
+                free(enc);
+                req=cJSON_CreateObject();
+                cJSON_AddStringToObject(req,"t","sealed_msg");
+                cJSON_AddStringToObject(req,"enc",b64);
+                free(b64);
+                raw_send_json(&bob,req);
+                cJSON_Delete(req);
+            }
+            for (tries=0;tries<5;tries++)
+                CHECK(collab_poll(1000)>=0,"alice blob bad-version settle");
+            CHECK(collab_samples_blobmap_count(2)==1,
+                "bad blob version dropped");
+            fprintf(stderr,"flow: blob map ok (2 -> 1 entries)\n");
+        }
     }
     /* Bob's sealed eval reaches Alice, stages at the shared instant, and
        Alice's ack relays back with the director's eval_seq. */

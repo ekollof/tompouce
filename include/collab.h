@@ -224,6 +224,19 @@ int collab_samples_manifest_count(uint32_t member);
    -1 when unknown or when cap is too small. */
 int collab_samples_manifest(uint32_t member, CsManifestEntry *out,
     size_t cap);
+/* Publish our blob map (§11.2 user sounds): each shared file's SHA-256
+   mapped to its director blob id. Sealed as {"v":1,"blobs":[...]} type 5
+   under slot 0 and relayed ephemerally as sealed_msg. Copies the entries
+   for member_joined re-announce; n==0 publishes (and caches) an empty
+   map. Returns nonzero on send. */
+int collab_samples_publish_blobs(const CsBlobEntry *entries, size_t n);
+/* Stored per-member blob map: number of entries, or -1 when no record
+   from member has arrived yet. */
+int collab_samples_blobmap_count(uint32_t member);
+/* Copy the stored blob map into out[cap]: returns the entry count, or
+   -1 when unknown or when cap is too small. */
+int collab_samples_blobmap(uint32_t member, CsBlobEntry *out,
+    size_t cap);
 /* Pre-activation prefetch trace (§11.3 acceptance): cumulative entries
    checked, downloads that succeeded, hash/size mismatches seen. */
 void collab_samples_prefetch_stats(int *checked, int *fetched,
@@ -464,6 +477,17 @@ static inline int collab_samples_manifest_count(uint32_t member) {
 }
 static inline int collab_samples_manifest(uint32_t member,
     CsManifestEntry *out, size_t cap) {
+    (void)member; (void)out; (void)cap; return -1;
+}
+static inline int collab_samples_publish_blobs(
+    const CsBlobEntry *entries, size_t n) {
+    (void)entries; (void)n; return 0;
+}
+static inline int collab_samples_blobmap_count(uint32_t member) {
+    (void)member; return -1;
+}
+static inline int collab_samples_blobmap(uint32_t member,
+    CsBlobEntry *out, size_t cap) {
     (void)member; (void)out; (void)cap; return -1;
 }
 static inline void collab_samples_prefetch_stats(int *checked, int *fetched,

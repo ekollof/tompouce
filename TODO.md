@@ -1528,8 +1528,14 @@ green, docs updated. Milestones map to brief §19 phases.
       per-id validation, 2 MiB and room-cap enforcement, blobs dropped
       with the room) landed with end-to-end `blob_http` coverage
       (disabled-mode 404s, auth failures, cap rejects, byte-exact
-      round trip and replace, token still valid for WS resume); next is
-      client fetch integration with the missing-sound fallback).
+      round trip and replace, token still valid for WS resume); per-member
+      blob-map receive/store (`collab_samples_publish_blobs()`,
+      `collab_samples_blobmap()`, member_joined re-announce, sealed
+      `{"v":1,"blobs":[...]}` type-5 branch) landed with `test_collab_flow`
+      2→1-entry update, unknown-version drop and `cs_blobmap_find()`
+      fetch-key coverage; next is client fetch integration (download by
+      blob id, verify against manifest, cache) with the missing-sound
+      fallback UI).
 - [ ] Companion asset allowlist (`/assets/<room>/`, unveil-style boundary).
 - [ ] Acceptance: pre-activation prefetch proven by trace, mismatch and
       differing-locks warnings, no names/URLs/digests in director logs/store.

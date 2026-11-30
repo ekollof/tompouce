@@ -5,11 +5,17 @@
  * embeds — and checks the scenario's self-reported result. This pins
  * the Yjs wrapper's QuickJS compatibility (no WebCrypto, no timers)
  * and the §10.4 kind=4 primitives (stateVector/diff/svOfUpdate/merge).
+ * A second phase drives the same flow through the collab_doc C host
+ * (byte offsets, multibyte text, error paths).
  */
+#include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "quickjs.h"
+#include "collab_doc.h"
+
+static void test_c_api(void);
 
 #ifndef TOMPOUCE_COLLAB_JS
 #define TOMPOUCE_COLLAB_JS "js/dist/collab.js"
@@ -113,5 +119,215 @@ int main(void) {
     JS_FreeContext(ctx);
     JS_FreeRuntime(runtime);
     printf("collab doc sync ok\n");
+    test_c_api();
+    printf("collab doc host ok\n");
     return 0;
+}
+
+/* Same sync flow through the C host: byte offsets, multibyte text,
+   boundary snapping, error paths. Slots 5/6 stand in for two replicas
+   (the kind=4 merge/diff path needs no network). */
+static void test_c_api(void) {
+    char err[256];
+    uint8_t *update=NULL, *other=NULL, *snap=NULL, *sv=NULL, *diff=NULL;
+    size_t update_len=0, other_len=0, snap_len=0, sv_len=0, diff_len=0;
+    char *text=NULL, *deltas=NULL, *states=NULL, *changes=NULL;
+    assert(cd_open(err,sizeof(err)));
+    assert(cd_is_open());
+    assert(cd_open(err,sizeof(err))); /* idempotent */
+    assert(cd_slot_create(5,err,sizeof(err)));
+    assert(cd_slot_create(6,err,sizeof(err)));
+    /* Local edit on 5 ("hello "), relayed to 6. */
+    assert(cd_apply_local(5,0,0,"hello ",&update,&update_len,err,
+        sizeof(err)));
+    assert(update && update_len>0);
+    assert(cd_apply_remote(6,update,update_len,&deltas,err,sizeof(err)));
+    assert(deltas && !strcmp(deltas,"[{\"insert\":\"hello \"}]"));
+    free(deltas);
+    deltas=NULL;
+    free(update);
+    update=NULL;
+    text=cd_text(5,err,sizeof(err));
+    assert(text && !strcmp(text,"hello "));
+    free(text);
+    text=cd_text(6,err,sizeof(err));
+    assert(text && !strcmp(text,"hello "));
+    free(text);
+    /* Multibyte on fresh slots: 'a' + emoji (4B/2u) + 'b' (6B/4u).
+       Byte range [2,5) starts inside the emoji and snaps down to [1,5). */
+    assert(cd_slot_create(10,err,sizeof(err)));
+    assert(cd_slot_create(11,err,sizeof(err)));
+    assert(cd_apply_local(10,0,0,"a\360\237\230\200b",&update,&update_len,
+        err,sizeof(err)));
+    assert(update && update_len>0);
+    assert(cd_apply_remote(11,update,update_len,&deltas,err,sizeof(err)));
+    free(update);
+    update=NULL;
+    free(deltas);
+    deltas=NULL;
+    text=cd_text(11,err,sizeof(err));
+    assert(text && !strcmp(text,"a\360\237\230\200b"));
+    free(text);
+    assert(cd_apply_local(10,2,5,"X",&update,&update_len,err,sizeof(err)));
+    assert(update && update_len>0);
+    text=cd_text(10,err,sizeof(err));
+    assert(text && !strcmp(text,"aXb"));
+    free(text);
+    assert(cd_apply_remote(11,update,update_len,&deltas,err,sizeof(err)));
+    free(update);
+    update=NULL;
+    text=cd_text(11,err,sizeof(err));
+    assert(text && !strcmp(text,"aXb"));
+    free(text);
+    assert(deltas && !strcmp(deltas,
+        "[{\"retain\":1},{\"delete\":4},{\"insert\":\"X\"}]"));
+    free(deltas);
+    deltas=NULL;
+    /* Out-of-range clamps to the end instead of failing. */
+    assert(cd_apply_local(10,1000000,1000000,"!",&update,&update_len,err,
+        sizeof(err)));
+    assert(update && update_len>0);
+    free(update);
+    update=NULL;
+    text=cd_text(10,err,sizeof(err));
+    assert(text && !strcmp(text,"aXb!"));
+    free(text);
+    /* kind=4 path: diff of 5 against 6's vector heals a lagging slot. */
+    assert(cd_apply_local(5,0,0,">> ",NULL,NULL,err,sizeof(err)));
+    assert(cd_state_vector(6,&sv,&sv_len,err,sizeof(err)));
+    assert(sv && sv_len>0);
+    assert(cd_diff(5,sv,sv_len,&diff,&diff_len,err,sizeof(err)));
+    assert(diff && diff_len>0);
+    free(sv);
+    sv=NULL;
+    assert(cd_apply_remote(6,diff,diff_len,&deltas,err,sizeof(err)));
+    free(diff);
+    diff=NULL;
+    free(deltas);
+    deltas=NULL;
+    text=cd_text(6,err,sizeof(err));
+    assert(text && !strcmp(text,">> hello "));
+    free(text);
+    /* svOfUpdate + mergeUpdates: merged history from clock 0 covers the
+       replica fully, so diffing against it is a no-op. (svOfUpdate only
+       counts clock-0-anchored structs, which is exactly what a snapshot
+       plus its log tail provides; incremental-only merges yield an
+       empty vector and therefore a harmless superset diff.) */
+    assert(cd_snapshot(5,&snap,&snap_len,err,sizeof(err)));
+    assert(snap && snap_len>0);
+    assert(cd_apply_local(5,0,0,"A",&update,&update_len,err,sizeof(err)));
+    assert(cd_apply_local(5,0,0,"B",&other,&other_len,err,sizeof(err)));
+    {
+        const uint8_t *parts[3]={snap,update,other};
+        const size_t lens[3]={snap_len,update_len,other_len};
+        uint8_t *merged=NULL;
+        size_t merged_len=0;
+        assert(cd_merge_updates(parts,lens,3,&merged,&merged_len,err,
+            sizeof(err)));
+        assert(merged && merged_len>0);
+        assert(cd_slot_create(12,err,sizeof(err)));
+        assert(cd_apply_remote(12,merged,merged_len,&deltas,err,
+            sizeof(err)));
+        free(deltas);
+        deltas=NULL;
+        text=cd_text(12,err,sizeof(err));
+        assert(text && !strcmp(text,"BA>> hello "));
+        free(text);
+        assert(cd_sv_of_update(merged,merged_len,&sv,&sv_len,err,
+            sizeof(err)));
+        assert(sv && sv_len>0);
+        free(merged);
+        assert(cd_diff(12,sv,sv_len,&diff,&diff_len,err,sizeof(err)));
+        assert(diff && diff_len<=2);
+        free(sv);
+        sv=NULL;
+        assert(cd_slot_create(13,err,sizeof(err)));
+        assert(cd_apply_remote(13,diff,diff_len,&deltas,err,sizeof(err)));
+        free(diff);
+        diff=NULL;
+        free(deltas);
+        deltas=NULL;
+        text=cd_text(13,err,sizeof(err));
+        assert(text && !strcmp(text,""));
+        free(text);
+    }
+    free(update);
+    update=NULL;
+    free(other);
+    other=NULL;
+    free(snap);
+    snap=NULL;
+    /* Snapshot restores a fresh slot. */
+    assert(cd_snapshot(5,&snap,&snap_len,err,sizeof(err)));
+    assert(snap && snap_len>0);
+    assert(cd_slot_create(7,err,sizeof(err)));
+    assert(cd_apply_remote(7,snap,snap_len,&deltas,err,sizeof(err)));
+    free(snap);
+    snap=NULL;
+    free(deltas);
+    deltas=NULL;
+    text=cd_text(7,err,sizeof(err));
+    assert(text && !strcmp(text,"BA>> hello "));
+    free(text);
+    /* Undo/redo roundtrip; empty undo is NULL. */
+    assert(cd_slot_create(8,err,sizeof(err)));
+    assert(cd_apply_local(8,0,0,"abc",NULL,NULL,err,sizeof(err)));
+    assert(cd_undo(8,&update,&update_len,err,sizeof(err)));
+    assert(update);
+    free(update);
+    update=NULL;
+    text=cd_text(8,err,sizeof(err));
+    assert(text && !strcmp(text,""));
+    free(text);
+    assert(cd_redo(8,&update,&update_len,err,sizeof(err)));
+    assert(update);
+    free(update);
+    update=NULL;
+    text=cd_text(8,err,sizeof(err));
+    assert(text && !strcmp(text,"abc"));
+    free(text);
+    assert(cd_slot_create(9,err,sizeof(err)));
+    assert(cd_undo(9,&update,&update_len,err,sizeof(err)));
+    assert(!update && !update_len);
+    /* Awareness roundtrip between two replica slots. */
+    assert(cd_awareness_client(5)!=0);
+    assert(cd_awareness_set(5,"{\"nick\":\"ann\"}",&update,&update_len,err,
+        sizeof(err)));
+    assert(update && update_len>0);
+    assert(cd_awareness_apply(6,update,update_len,&changes,err,
+        sizeof(err)));
+    free(update);
+    update=NULL;
+    assert(changes && strstr(changes,"\"added\""));
+    free(changes);
+    changes=NULL;
+    assert(cd_awareness_states(6,&states,err,sizeof(err)));
+    assert(states && strstr(states,"\"ann\""));
+    free(states);
+    states=NULL;
+    /* Error paths: bad slot, garbage update, empty vector, closed. */
+    assert(!cd_apply_local(99,0,0,"x",&update,&update_len,err,sizeof(err)));
+    assert(!update);
+    {
+        static const uint8_t garbage[16]={1,2,3,4,5,6,7,8,9,10,11,12,13,
+            14,15,16};
+        assert(!cd_apply_remote(5,garbage,sizeof(garbage),&deltas,err,
+            sizeof(err)));
+        assert(!deltas);
+    }
+    assert(!cd_diff(5,NULL,0,&diff,&diff_len,err,sizeof(err)));
+    assert(!diff);
+    assert(!cd_slot_drop(99));
+    cd_close();
+    assert(!cd_is_open());
+    assert(!cd_apply_local(5,0,0,"x",&update,&update_len,err,sizeof(err)));
+    assert(!update);
+    assert(cd_text(5,err,sizeof(err))==NULL);
+    assert(cd_awareness_client(5)==0);
+    assert(cd_open(err,sizeof(err)));
+    assert(cd_slot_create(5,err,sizeof(err)));
+    text=cd_text(5,err,sizeof(err));
+    assert(text && !strcmp(text,""));
+    free(text);
+    cd_close();
 }

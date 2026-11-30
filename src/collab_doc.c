@@ -1,0 +1,934 @@
+#include "collab_doc.h"
+#include "collab_proto.h"
+#include "common.h"
+#include "collab.inc"
+#include <cjson/cJSON.h>
+#include <quickjs.h>
+#include <stdlib.h>
+#include <string.h>
+/* Jam Mode shared-document host (docs/multiplayer.md §9, §18).
+   Dedicated long-lived QuickJS realm for js/dist/collab.js (embedded
+   above): one Y.Doc per slot id. Public entry points set a wall-clock
+   budget; inputs are size-capped upstream (control frames 16 KiB, binary
+   payloads 64 KiB, snapshots/logs 1 MiB), and the realm has a 32 MiB
+   heap cap. Single-threaded: call only from the collab poll context. */
+
+#define CD_MEMORY_LIMIT (32u*1024u*1024u)
+#define CD_BUDGET_SECONDS 10.0
+
+static JSRuntime *cd_runtime=NULL;
+static JSContext *cd_context=NULL;
+static double cd_deadline=0.0;
+
+static int cd_interrupted(JSRuntime *runtime, void *opaque) {
+    (void)runtime;
+    (void)opaque;
+    return now_seconds()>cd_deadline;
+}
+static void cd_fail(char *err, size_t errlen, const char *what) {
+    if (err && errlen>0) {
+        snprintf(err,errlen,"%s",what);
+        err[errlen-1]=0;
+    }
+}
+static int cd_check_slot(int slot, char *err, size_t errlen) {
+    if (slot<0 || slot>=CP_SLOTS_MAX) {
+        cd_fail(err,errlen,"collab doc: bad slot");
+        return 0;
+    }
+    return 1;
+}
+static int cd_require_open(char *err, size_t errlen) {
+    if (!cd_runtime || !cd_context) {
+        cd_fail(err,errlen,"collab doc: not open");
+        return 0;
+    }
+    return 1;
+}
+/* ---- UTF-8 <-> UTF-16 bookkeeping (§9.4, §9.5) ----
+   JS counts UTF-16 units; malformed bytes count as one unit each (never
+   split, never overrun). */
+static size_t cd_utf8_units(const char *s, size_t nbytes) {
+    size_t i=0, units=0;
+    while (i<nbytes) {
+        unsigned char c=(unsigned char)s[i];
+        size_t need=1;
+        int units_here=1;
+        if (c<0x80) {
+            need=1;
+        } else if ((c&0xe0)==0xc0) {
+            need=2;
+        } else if ((c&0xf0)==0xe0) {
+            need=3;
+        } else if ((c&0xf8)==0xf0) {
+            need=4;
+            units_here=2;
+        } else {
+            i++;
+            units++;
+            continue;
+        }
+        if (need>1) {
+            size_t k;
+            int valid=1;
+            if (i+need>nbytes) valid=0;
+            for (k=1;valid && k<need;k++)
+                if ((((unsigned char)s[i+k])&0xc0)!=0x80) valid=0;
+            if (!valid) {
+                i++;
+                units++;
+                continue;
+            }
+        }
+        i+=need;
+        units+=(size_t)units_here;
+    }
+    return units;
+}
+static size_t cd_unit_to_byte(const char *s, size_t nbytes, size_t unit) {
+    size_t i=0, u=0;
+    while (i<nbytes && u<unit) {
+        unsigned char c=(unsigned char)s[i];
+        size_t need=1;
+        int units_here=1;
+        if (c<0x80) {
+            need=1;
+        } else if ((c&0xe0)==0xc0) {
+            need=2;
+        } else if ((c&0xf0)==0xe0) {
+            need=3;
+        } else if ((c&0xf8)==0xf0) {
+            need=4;
+            units_here=2;
+        } else {
+            i++;
+            u++;
+            continue;
+        }
+        if (need>1) {
+            size_t k;
+            int valid=1;
+            if (i+need>nbytes) valid=0;
+            for (k=1;valid && k<need;k++)
+                if ((((unsigned char)s[i+k])&0xc0)!=0x80) valid=0;
+            if (!valid) {
+                i++;
+                u++;
+                continue;
+            }
+        }
+        i+=need;
+        u+=(size_t)units_here;
+    }
+    return i;
+}
+static size_t cd_snap_boundary(const char *s, size_t nbytes, size_t pos) {
+    if (pos>nbytes) pos=nbytes;
+    while (pos>0 && (((unsigned char)s[pos])&0xc0)==0x80) pos--;
+    return pos;
+}
+/* ---- QuickJS bridge ---- */
+static int cd_take_exception(JSContext *ctx, JSValue error, char *err,
+    size_t errlen) {
+    const char *message;
+    JSValue stack;
+    message=JS_ToCString(ctx,error);
+    if (message) {
+        char detail[256];
+        snprintf(detail,sizeof(detail),"collab doc: %.200s",message);
+        JS_FreeCString(ctx,message);
+        stack=JS_GetPropertyStr(ctx,error,"stack");
+        JS_FreeValue(ctx,stack);
+        cd_fail(err,errlen,detail);
+    } else {
+        cd_fail(err,errlen,"collab doc: JS exception");
+    }
+    JS_FreeValue(ctx,error);
+    return 0;
+}
+/* Calls __collab[method](...); returns the result (caller frees) or
+   JS_UNDEFINED with *failed set and err filled. */
+static JSValue cd_call(const char *method, int argc, JSValueConst *argv,
+    char *err, size_t errlen, int *failed) {
+    JSContext *ctx=cd_context;
+    JSValue global, holder, func, result;
+    *failed=1;
+    global=JS_GetGlobalObject(ctx);
+    holder=JS_GetPropertyStr(ctx,global,"__collab");
+    JS_FreeValue(ctx,global);
+    if (JS_IsException(holder)) {
+        cd_take_exception(ctx,holder,err,errlen);
+        return JS_UNDEFINED;
+    }
+    if (!JS_IsObject(holder)) {
+        JS_FreeValue(ctx,holder);
+        cd_fail(err,errlen,"collab doc: __collab missing");
+        return JS_UNDEFINED;
+    }
+    func=JS_GetPropertyStr(ctx,holder,method);
+    if (JS_IsException(func)) {
+        JS_FreeValue(ctx,holder);
+        cd_take_exception(ctx,func,err,errlen);
+        return JS_UNDEFINED;
+    }
+    if (!JS_IsFunction(ctx,func)) {
+        JS_FreeValue(ctx,func);
+        JS_FreeValue(ctx,holder);
+        cd_fail(err,errlen,"collab doc: method missing");
+        return JS_UNDEFINED;
+    }
+    result=JS_Call(ctx,func,holder,argc,argv);
+    JS_FreeValue(ctx,func);
+    JS_FreeValue(ctx,holder);
+    if (JS_IsException(result)) {
+        cd_take_exception(ctx,result,err,errlen);
+        return JS_UNDEFINED;
+    }
+    *failed=0;
+    return result;
+}
+static int cd_take_bytes(JSContext *ctx, JSValue value, uint8_t **out,
+    size_t *len_out) {
+    size_t byte_offset=0, byte_length=0, bytes_per_element=0;
+    JSValue view=JS_GetTypedArrayBuffer(ctx,value,&byte_offset,
+        &byte_length,&bytes_per_element);
+    uint8_t *base;
+    size_t total;
+    uint8_t *copy;
+    if (out) *out=NULL;
+    if (len_out) *len_out=0;
+    if (!JS_IsException(view)) {
+        base=JS_GetArrayBuffer(ctx,&total,view);
+        if (base && byte_offset<=total && byte_length<=total-byte_offset) {
+            if (byte_length==0 || !out) {
+                if (len_out) *len_out=byte_length;
+                JS_FreeValue(ctx,view);
+                return 1;
+            }
+            copy=malloc(byte_length);
+            JS_FreeValue(ctx,view);
+            if (!copy) return 0;
+            memcpy(copy,base+byte_offset,byte_length);
+            *out=copy;
+            if (len_out) *len_out=byte_length;
+            return 1;
+        }
+        JS_FreeValue(ctx,view);
+        return 0;
+    }
+    JS_FreeValue(ctx,view);
+    base=JS_GetArrayBuffer(ctx,&total,value);
+    if (!base) return 0;
+    if (total==0 || !out) {
+        if (len_out) *len_out=total;
+        return 1;
+    }
+    copy=malloc(total);
+    if (!copy) return 0;
+    memcpy(copy,base,total);
+    *out=copy;
+    if (len_out) *len_out=total;
+    return 1;
+}
+static char *cd_take_string(JSContext *ctx, JSValue value) {
+    const char *text=JS_ToCString(ctx,value);
+    char *copy;
+    size_t n;
+    if (!text) return NULL;
+    n=strlen(text);
+    copy=malloc(n+1);
+    if (copy) memcpy(copy,text,n+1);
+    JS_FreeCString(ctx,text);
+    return copy;
+}
+static JSValue cd_bytes_arg(JSContext *ctx, const uint8_t *data, size_t len) {
+    static const uint8_t empty[1]={0};
+    if (!data) data=empty;
+    return JS_NewArrayBufferCopy(ctx,data,len);
+}
+/* ---- public API ---- */
+int cd_open(char *err, size_t errlen) {
+    JSValue result;
+    int failed=0;
+    if (cd_runtime && cd_context) return 1;
+    cd_close();
+    cd_runtime=JS_NewRuntime();
+    if (!cd_runtime) {
+        cd_fail(err,errlen,"collab doc: no runtime");
+        return 0;
+    }
+    JS_SetMemoryLimit(cd_runtime,CD_MEMORY_LIMIT);
+    JS_SetMaxStackSize(cd_runtime,1024*1024);
+    JS_SetInterruptHandler(cd_runtime,cd_interrupted,NULL);
+    cd_context=JS_NewContext(cd_runtime);
+    if (!cd_context) {
+        cd_fail(err,errlen,"collab doc: no context");
+        cd_close();
+        return 0;
+    }
+    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    result=JS_Eval(cd_context,(const char *)collab_js_bundle,
+        collab_js_bundle_len,"collab.js",JS_EVAL_TYPE_GLOBAL);
+    if (JS_IsException(result)) {
+        cd_take_exception(cd_context,result,err,errlen);
+        cd_close();
+        return 0;
+    }
+    JS_FreeValue(cd_context,result);
+    /* Spot-check the API surface (missing method = stale bundle). */
+    {
+        JSValue global=JS_GetGlobalObject(cd_context);
+        JSValue holder=JS_GetPropertyStr(cd_context,global,"__collab");
+        JSValue fn;
+        int present=0;
+        JS_FreeValue(cd_context,global);
+        if (!JS_IsException(holder) && JS_IsObject(holder)) {
+            fn=JS_GetPropertyStr(cd_context,holder,"applyLocal");
+            present=JS_IsFunction(cd_context,fn);
+            JS_FreeValue(cd_context,fn);
+        } else if (JS_IsException(holder)) {
+            JS_FreeValue(cd_context,holder);
+            holder=JS_UNDEFINED;
+        }
+        JS_FreeValue(cd_context,holder);
+        if (!present) {
+            cd_fail(err,errlen,"collab doc: bundle lacks __collab");
+            cd_close();
+            return 0;
+        }
+    }
+    (void)failed;
+    return 1;
+}
+void cd_close(void) {
+    if (cd_context) {
+        JS_FreeContext(cd_context);
+        cd_context=NULL;
+    }
+    if (cd_runtime) {
+        JS_FreeRuntime(cd_runtime);
+        cd_runtime=NULL;
+    }
+}
+int cd_is_open(void) {
+    return cd_runtime!=NULL && cd_context!=NULL;
+}
+int cd_slot_create(int slot, char *err, size_t errlen) {
+    JSValue arg,result;
+    int failed=0;
+    if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
+        return 0;
+    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    arg=JS_NewInt32(cd_context,slot);
+    result=cd_call("create",1,(JSValueConst *)&arg,err,errlen,&failed);
+    JS_FreeValue(cd_context,arg);
+    JS_FreeValue(cd_context,result);
+    return !failed;
+}
+int cd_slot_drop(int slot) {
+    JSValue arg,result;
+    int failed=0;
+    char dummy[1];
+    if (slot<0 || slot>=CP_SLOTS_MAX || !cd_runtime || !cd_context)
+        return 0;
+    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    arg=JS_NewInt32(cd_context,slot);
+    result=cd_call("drop",1,(JSValueConst *)&arg,dummy,0,&failed);
+    JS_FreeValue(cd_context,arg);
+    JS_FreeValue(cd_context,result);
+    return !failed;
+}
+int cd_apply_local(int slot, size_t a_byte, size_t b_byte,
+    const char *text_utf8, uint8_t **update_out, size_t *update_len_out,
+    char *err, size_t errlen) {
+    JSValue args[4],result;
+    JSContext *ctx=cd_context;
+    char *current=NULL;
+    size_t current_len=0, a_unit, b_unit;
+    int failed=0;
+    if (update_out) *update_out=NULL;
+    if (update_len_out) *update_len_out=0;
+    if (!text_utf8) text_utf8="";
+    if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
+        return 0;
+    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    /* Clamp and snap the byte range against the current text first. */
+    {
+        JSValue text_arg,text_result;
+        const char *text_str;
+        text_arg=JS_NewInt32(ctx,slot);
+        text_result=cd_call("text",1,(JSValueConst *)&text_arg,err,
+            errlen,&failed);
+        JS_FreeValue(ctx,text_arg);
+        if (failed) {
+            JS_FreeValue(ctx,text_result);
+            return 0;
+        }
+        text_str=JS_ToCString(ctx,text_result);
+        if (!text_str) {
+            JS_FreeValue(ctx,text_result);
+            cd_fail(err,errlen,"collab doc: oom");
+            return 0;
+        }
+        current_len=strlen(text_str);
+        current=malloc(current_len+1);
+        if (!current) {
+            JS_FreeCString(ctx,text_str);
+            JS_FreeValue(ctx,text_result);
+            cd_fail(err,errlen,"collab doc: oom");
+            return 0;
+        }
+        memcpy(current,text_str,current_len+1);
+        JS_FreeCString(ctx,text_str);
+        JS_FreeValue(ctx,text_result);
+    }
+    a_byte=cd_snap_boundary(current,current_len,a_byte);
+    b_byte=cd_snap_boundary(current,current_len,b_byte);
+    if (b_byte<a_byte) b_byte=a_byte;
+    a_unit=cd_utf8_units(current,a_byte);
+    b_unit=cd_utf8_units(current,b_byte);
+    free(current);
+    args[0]=JS_NewInt32(ctx,slot);
+    args[1]=JS_NewInt32(ctx,(int32_t)a_unit);
+    args[2]=JS_NewInt32(ctx,(int32_t)b_unit);
+    args[3]=JS_NewString(ctx,text_utf8);
+    if (JS_IsException(args[3])) {
+        JS_FreeValue(ctx,args[0]);
+        JS_FreeValue(ctx,args[1]);
+        JS_FreeValue(ctx,args[2]);
+        JS_FreeValue(ctx,args[3]);
+        cd_fail(err,errlen,"collab doc: bad text");
+        return 0;
+    }
+    result=cd_call("applyLocal",4,(JSValueConst *)args,err,errlen,&failed);
+    JS_FreeValue(ctx,args[0]);
+    JS_FreeValue(ctx,args[1]);
+    JS_FreeValue(ctx,args[2]);
+    JS_FreeValue(ctx,args[3]);
+    if (failed) {
+        JS_FreeValue(ctx,result);
+        return 0;
+    }
+    if (!cd_take_bytes(ctx,result,update_out,update_len_out)) {
+        JS_FreeValue(ctx,result);
+        cd_fail(err,errlen,"collab doc: bad update");
+        return 0;
+    }
+    JS_FreeValue(ctx,result);
+    return 1;
+}
+int cd_apply_remote(int slot, const uint8_t *update, size_t len,
+    char **deltas_json_out, char *err, size_t errlen) {
+    JSValue args[2],result,json,stringify,delta_str;
+    JSContext *ctx=cd_context;
+    const char *parsed_text;
+    char *pre_text=NULL;
+    cJSON *ops=NULL,*walk=NULL,*op=NULL;
+    size_t unit_pos=0,byte_pos=0,pre_len=0;
+    int failed=0;
+    if (deltas_json_out) *deltas_json_out=NULL;
+    if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
+        return 0;
+    if (!update || !len) {
+        cd_fail(err,errlen,"collab doc: empty update");
+        return 0;
+    }
+    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    /* Snapshot the pre-image for UTF-16->byte conversion first. */
+    {
+        char *text=cd_text(slot,err,errlen);
+        if (!text) return 0;
+        pre_text=text;
+        pre_len=strlen(text);
+    }
+    args[0]=JS_NewInt32(ctx,slot);
+    args[1]=cd_bytes_arg(ctx,update,len);
+    result=cd_call("applyRemote",2,(JSValueConst *)args,err,errlen,
+        &failed);
+    JS_FreeValue(ctx,args[0]);
+    JS_FreeValue(ctx,args[1]);
+    if (failed) {
+        JS_FreeValue(ctx,result);
+        free(pre_text);
+        return 0;
+    }
+    /* Stringify the delta array through the realm's JSON. */
+    {
+        JSValue global=JS_GetGlobalObject(ctx);
+        json=JS_GetPropertyStr(ctx,global,"JSON");
+        JS_FreeValue(ctx,global);
+        if (JS_IsException(json)) {
+            cd_take_exception(ctx,json,err,errlen);
+            JS_FreeValue(ctx,result);
+            free(pre_text);
+            return 0;
+        }
+        stringify=JS_GetPropertyStr(ctx,json,"stringify");
+        JS_FreeValue(ctx,json);
+        if (JS_IsException(stringify) ||
+            !JS_IsFunction(ctx,stringify)) {
+            if (!JS_IsException(stringify)) JS_FreeValue(ctx,stringify);
+            else cd_take_exception(ctx,stringify,err,errlen);
+            JS_FreeValue(ctx,result);
+            free(pre_text);
+            if (!err || !errlen || !err[0]) cd_fail(err,errlen,
+                "collab doc: no JSON");
+            return 0;
+        }
+        delta_str=JS_Call(ctx,stringify,json,1,(JSValueConst *)&result);
+        JS_FreeValue(ctx,stringify);
+        JS_FreeValue(ctx,result);
+        if (JS_IsException(delta_str)) {
+            cd_take_exception(ctx,delta_str,err,errlen);
+            free(pre_text);
+            return 0;
+        }
+        parsed_text=JS_ToCString(ctx,delta_str);
+        JS_FreeValue(ctx,delta_str);
+        if (!parsed_text) {
+            free(pre_text);
+            cd_fail(err,errlen,"collab doc: oom");
+            return 0;
+        }
+    }
+    ops=cJSON_Parse(parsed_text);
+    JS_FreeCString(ctx,parsed_text);
+    if (!ops || !cJSON_IsArray(ops)) {
+        cJSON_Delete(ops);
+        free(pre_text);
+        cd_fail(err,errlen,"collab doc: bad deltas");
+        return 0;
+    }
+    /* Flatten the per-event batches into a single op list, converting
+       retain/delete runs from UTF-16 units to bytes against the
+       pre-image; inserts are already UTF-8. */
+    walk=cJSON_CreateArray();
+    if (!walk) {
+        cJSON_Delete(ops);
+        free(pre_text);
+        cd_fail(err,errlen,"collab doc: oom");
+        return 0;
+    }
+    cJSON_ArrayForEach(op,ops) {
+        const cJSON *item=NULL;
+        if (!cJSON_IsArray(op)) goto fail;
+        cJSON_ArrayForEach(item,op) {
+        const cJSON *retain=cJSON_GetObjectItemCaseSensitive(item,"retain");
+        const cJSON *insert=cJSON_GetObjectItemCaseSensitive(item,"insert");
+        const cJSON *erase=cJSON_GetObjectItemCaseSensitive(item,"delete");
+        cJSON *entry=cJSON_CreateObject();
+        if (!entry) goto fail;
+        if (cJSON_IsNumber(retain) && retain->valuedouble>=0) {
+            size_t units=(size_t)retain->valuedouble;
+            size_t start=cd_unit_to_byte(pre_text,pre_len,unit_pos);
+            size_t end=cd_unit_to_byte(pre_text,pre_len,unit_pos+units);
+            unit_pos+=units;
+            byte_pos=end;
+            if (!cJSON_AddNumberToObject(entry,"retain",(double)(end-start))) {
+                cJSON_Delete(entry);
+                goto fail;
+            }
+        } else if (cJSON_IsString(insert) && insert->valuestring) {
+            if (!cJSON_AddStringToObject(entry,"insert",insert->valuestring)) {
+                cJSON_Delete(entry);
+                goto fail;
+            }
+        } else if (cJSON_IsNumber(erase) && erase->valuedouble>=0) {
+            size_t units=(size_t)erase->valuedouble;
+            size_t start=cd_unit_to_byte(pre_text,pre_len,unit_pos);
+            size_t end=cd_unit_to_byte(pre_text,pre_len,unit_pos+units);
+            unit_pos+=units;
+            byte_pos=end;
+            if (!cJSON_AddNumberToObject(entry,"delete",(double)(end-start))) {
+                cJSON_Delete(entry);
+                goto fail;
+            }
+        } else {
+            cJSON_Delete(entry);
+            goto fail;
+        }
+        (void)byte_pos;
+        cJSON_AddItemToArray(walk,entry);
+        }
+    }
+    {
+        char *flat=cJSON_PrintUnformatted(walk);
+        cJSON_Delete(ops);
+        cJSON_Delete(walk);
+        free(pre_text);
+        if (!flat) {
+            cd_fail(err,errlen,"collab doc: oom");
+            return 0;
+        }
+        if (deltas_json_out) *deltas_json_out=flat;
+        else free(flat);
+        return 1;
+    }
+fail:
+    cJSON_Delete(ops);
+    cJSON_Delete(walk);
+    free(pre_text);
+    cd_fail(err,errlen,"collab doc: bad deltas");
+    return 0;
+}
+char *cd_text(int slot, char *err, size_t errlen) {
+    JSValue arg,result;
+    char *text;
+    int failed=0;
+    if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
+        return NULL;
+    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    arg=JS_NewInt32(cd_context,slot);
+    result=cd_call("text",1,(JSValueConst *)&arg,err,errlen,&failed);
+    JS_FreeValue(cd_context,arg);
+    if (failed) {
+        JS_FreeValue(cd_context,result);
+        return NULL;
+    }
+    text=cd_take_string(cd_context,result);
+    JS_FreeValue(cd_context,result);
+    if (!text) cd_fail(err,errlen,"collab doc: oom");
+    return text;
+}
+static int cd_take_slot_bytes(const char *method, int slot, uint8_t **out,
+    size_t *len_out, char *err, size_t errlen) {
+    JSValue arg,result;
+    int failed=0, ok;
+    if (out) *out=NULL;
+    if (len_out) *len_out=0;
+    if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
+        return 0;
+    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    arg=JS_NewInt32(cd_context,slot);
+    result=cd_call(method,1,(JSValueConst *)&arg,err,errlen,&failed);
+    JS_FreeValue(cd_context,arg);
+    if (failed) {
+        JS_FreeValue(cd_context,result);
+        return 0;
+    }
+    ok=cd_take_bytes(cd_context,result,out,len_out);
+    JS_FreeValue(cd_context,result);
+    if (!ok) cd_fail(err,errlen,"collab doc: bad bytes");
+    return ok;
+}
+int cd_snapshot(int slot, uint8_t **out, size_t *len_out, char *err,
+    size_t errlen) {
+    return cd_take_slot_bytes("snapshot",slot,out,len_out,err,errlen);
+}
+int cd_state_vector(int slot, uint8_t **out, size_t *len_out, char *err,
+    size_t errlen) {
+    return cd_take_slot_bytes("stateVector",slot,out,len_out,err,errlen);
+}
+int cd_sv_of_update(const uint8_t *update, size_t len, uint8_t **out,
+    size_t *len_out, char *err, size_t errlen) {
+    JSValue arg,result;
+    int failed=0, ok;
+    if (out) *out=NULL;
+    if (len_out) *len_out=0;
+    if (!cd_require_open(err,errlen)) return 0;
+    if (!update || !len) {
+        cd_fail(err,errlen,"collab doc: empty update");
+        return 0;
+    }
+    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    arg=cd_bytes_arg(cd_context,update,len);
+    result=cd_call("svOfUpdate",1,(JSValueConst *)&arg,err,errlen,&failed);
+    JS_FreeValue(cd_context,arg);
+    if (failed) {
+        JS_FreeValue(cd_context,result);
+        return 0;
+    }
+    ok=cd_take_bytes(cd_context,result,out,len_out);
+    JS_FreeValue(cd_context,result);
+    if (!ok) cd_fail(err,errlen,"collab doc: bad vector");
+    return ok;
+}
+int cd_merge_updates(const uint8_t **updates, const size_t *lens, size_t n,
+    uint8_t **out, size_t *len_out, char *err, size_t errlen) {
+    JSValue list,result,item;
+    size_t i;
+    int failed=0, ok;
+    if (out) *out=NULL;
+    if (len_out) *len_out=0;
+    if (!cd_require_open(err,errlen)) return 0;
+    if (!updates || !lens || !n) {
+        cd_fail(err,errlen,"collab doc: nothing to merge");
+        return 0;
+    }
+    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    list=JS_NewArray(cd_context);
+    if (JS_IsException(list)) {
+        cd_take_exception(cd_context,list,err,errlen);
+        return 0;
+    }
+    for (i=0;i<n;i++) {
+        if (!updates[i] || !lens[i]) {
+            JS_FreeValue(cd_context,list);
+            cd_fail(err,errlen,"collab doc: empty update");
+            return 0;
+        }
+        item=cd_bytes_arg(cd_context,updates[i],lens[i]);
+        if (JS_IsException(item) ||
+            JS_SetPropertyUint32(cd_context,list,(uint32_t)i,item)<0) {
+            if (!JS_IsException(item)) JS_FreeValue(cd_context,item);
+            else cd_take_exception(cd_context,item,err,errlen);
+            JS_FreeValue(cd_context,list);
+            if (err && errlen && !err[0])
+                cd_fail(err,errlen,"collab doc: oom");
+            return 0;
+        }
+    }
+    result=cd_call("mergeUpdates",1,(JSValueConst *)&list,err,errlen,
+        &failed);
+    JS_FreeValue(cd_context,list);
+    if (failed) {
+        JS_FreeValue(cd_context,result);
+        return 0;
+    }
+    ok=cd_take_bytes(cd_context,result,out,len_out);
+    JS_FreeValue(cd_context,result);
+    if (!ok) cd_fail(err,errlen,"collab doc: bad merge");
+    return ok;
+}
+int cd_diff(int slot, const uint8_t *sv, size_t svlen, uint8_t **out,
+    size_t *len_out, char *err, size_t errlen) {
+    JSValue args[2],result;
+    int failed=0, ok;
+    if (out) *out=NULL;
+    if (len_out) *len_out=0;
+    if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
+        return 0;
+    if (!sv || !svlen) {
+        cd_fail(err,errlen,"collab doc: empty vector");
+        return 0;
+    }
+    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    args[0]=JS_NewInt32(cd_context,slot);
+    args[1]=cd_bytes_arg(cd_context,sv,svlen);
+    result=cd_call("diff",2,(JSValueConst *)args,err,errlen,&failed);
+    JS_FreeValue(cd_context,args[0]);
+    JS_FreeValue(cd_context,args[1]);
+    if (failed) {
+        JS_FreeValue(cd_context,result);
+        return 0;
+    }
+    ok=cd_take_bytes(cd_context,result,out,len_out);
+    JS_FreeValue(cd_context,result);
+    if (!ok) cd_fail(err,errlen,"collab doc: bad diff");
+    return ok;
+}
+static int cd_undo_redo(int slot, int redo, uint8_t **out, size_t *len_out,
+    char *err, size_t errlen) {
+    JSValue arg,result;
+    int failed=0, ok;
+    if (out) *out=NULL;
+    if (len_out) *len_out=0;
+    if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
+        return 0;
+    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    arg=JS_NewInt32(cd_context,slot);
+    result=cd_call(redo?"redo":"undo",1,(JSValueConst *)&arg,err,errlen,
+        &failed);
+    JS_FreeValue(cd_context,arg);
+    if (failed) {
+        JS_FreeValue(cd_context,result);
+        return 0;
+    }
+    if (JS_IsNull(result)) {
+        JS_FreeValue(cd_context,result);
+        return 1;
+    }
+    ok=cd_take_bytes(cd_context,result,out,len_out);
+    JS_FreeValue(cd_context,result);
+    if (!ok) cd_fail(err,errlen,"collab doc: bad undo");
+    return ok;
+}
+int cd_undo(int slot, uint8_t **out, size_t *len_out, char *err,
+    size_t errlen) {
+    return cd_undo_redo(slot,0,out,len_out,err,errlen);
+}
+int cd_redo(int slot, uint8_t **out, size_t *len_out, char *err,
+    size_t errlen) {
+    return cd_undo_redo(slot,1,out,len_out,err,errlen);
+}
+int cd_awareness_set(int slot, const char *json_state, uint8_t **out,
+    size_t *len_out, char *err, size_t errlen) {
+    JSValue args[2],result,parsed;
+    int failed=0, ok;
+    if (out) *out=NULL;
+    if (len_out) *len_out=0;
+    if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
+        return 0;
+    if (!json_state) json_state="null";
+    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    args[0]=JS_NewInt32(cd_context,slot);
+    parsed=JS_ParseJSON(cd_context,json_state,strlen(json_state),"<state>");
+    if (JS_IsException(parsed)) {
+        cd_take_exception(cd_context,parsed,err,errlen);
+        JS_FreeValue(cd_context,args[0]);
+        return 0;
+    }
+    args[1]=parsed;
+    result=cd_call("awarenessSet",2,(JSValueConst *)args,err,errlen,
+        &failed);
+    JS_FreeValue(cd_context,args[0]);
+    JS_FreeValue(cd_context,args[1]);
+    if (failed) {
+        JS_FreeValue(cd_context,result);
+        return 0;
+    }
+    ok=cd_take_bytes(cd_context,result,out,len_out);
+    JS_FreeValue(cd_context,result);
+    if (!ok) cd_fail(err,errlen,"collab doc: bad awareness");
+    return ok;
+}
+int cd_awareness_apply(int slot, const uint8_t *update, size_t len,
+    char **changes_json_out, char *err, size_t errlen) {
+    JSValue args[2],result,json,stringify,flat;
+    const char *text;
+    char *copy;
+    int failed=0;
+    if (changes_json_out) *changes_json_out=NULL;
+    if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
+        return 0;
+    if (!update || !len) {
+        cd_fail(err,errlen,"collab doc: empty awareness update");
+        return 0;
+    }
+    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    args[0]=JS_NewInt32(cd_context,slot);
+    args[1]=cd_bytes_arg(cd_context,update,len);
+    result=cd_call("awarenessApply",2,(JSValueConst *)args,err,errlen,
+        &failed);
+    JS_FreeValue(cd_context,args[0]);
+    JS_FreeValue(cd_context,args[1]);
+    if (failed) {
+        JS_FreeValue(cd_context,result);
+        return 0;
+    }
+    {
+        JSValue global=JS_GetGlobalObject(cd_context);
+        json=JS_GetPropertyStr(cd_context,global,"JSON");
+        JS_FreeValue(cd_context,global);
+        if (JS_IsException(json)) {
+            cd_take_exception(cd_context,json,err,errlen);
+            JS_FreeValue(cd_context,result);
+            return 0;
+        }
+        stringify=JS_GetPropertyStr(cd_context,json,"stringify");
+        JS_FreeValue(cd_context,json);
+        if (JS_IsException(stringify) ||
+            !JS_IsFunction(cd_context,stringify)) {
+            if (!JS_IsException(stringify)) JS_FreeValue(cd_context,stringify);
+            else cd_take_exception(cd_context,stringify,err,errlen);
+            JS_FreeValue(cd_context,result);
+            if (err && errlen && !err[0])
+                cd_fail(err,errlen,"collab doc: no JSON");
+            return 0;
+        }
+        flat=JS_Call(cd_context,stringify,stringify,1,
+            (JSValueConst *)&result);
+        JS_FreeValue(cd_context,stringify);
+        JS_FreeValue(cd_context,result);
+        if (JS_IsException(flat)) {
+            cd_take_exception(cd_context,flat,err,errlen);
+            return 0;
+        }
+        text=JS_ToCString(cd_context,flat);
+        JS_FreeValue(cd_context,flat);
+        if (!text) {
+            cd_fail(err,errlen,"collab doc: oom");
+            return 0;
+        }
+        copy=malloc(strlen(text)+1);
+        if (copy) memcpy(copy,text,strlen(text)+1);
+        JS_FreeCString(cd_context,text);
+        if (!copy) {
+            cd_fail(err,errlen,"collab doc: oom");
+            return 0;
+        }
+        if (changes_json_out) *changes_json_out=copy;
+        else free(copy);
+        return 1;
+    }
+}
+int cd_awareness_states(int slot, char **json_out, char *err,
+    size_t errlen) {
+    JSValue arg,result,json,stringify,flat;
+    const char *text;
+    char *copy;
+    int failed=0;
+    if (json_out) *json_out=NULL;
+    if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
+        return 0;
+    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    arg=JS_NewInt32(cd_context,slot);
+    result=cd_call("awarenessStates",1,(JSValueConst *)&arg,err,errlen,
+        &failed);
+    JS_FreeValue(cd_context,arg);
+    if (failed) {
+        JS_FreeValue(cd_context,result);
+        return 0;
+    }
+    {
+        JSValue global=JS_GetGlobalObject(cd_context);
+        json=JS_GetPropertyStr(cd_context,global,"JSON");
+        JS_FreeValue(cd_context,global);
+        if (JS_IsException(json)) {
+            cd_take_exception(cd_context,json,err,errlen);
+            JS_FreeValue(cd_context,result);
+            return 0;
+        }
+        stringify=JS_GetPropertyStr(cd_context,json,"stringify");
+        JS_FreeValue(cd_context,json);
+        if (JS_IsException(stringify) ||
+            !JS_IsFunction(cd_context,stringify)) {
+            if (!JS_IsException(stringify)) JS_FreeValue(cd_context,stringify);
+            else cd_take_exception(cd_context,stringify,err,errlen);
+            JS_FreeValue(cd_context,result);
+            if (err && errlen && !err[0])
+                cd_fail(err,errlen,"collab doc: no JSON");
+            return 0;
+        }
+        flat=JS_Call(cd_context,stringify,stringify,1,
+            (JSValueConst *)&result);
+        JS_FreeValue(cd_context,stringify);
+        JS_FreeValue(cd_context,result);
+        if (JS_IsException(flat)) {
+            cd_take_exception(cd_context,flat,err,errlen);
+            return 0;
+        }
+        text=JS_ToCString(cd_context,flat);
+        JS_FreeValue(cd_context,flat);
+        if (!text) {
+            cd_fail(err,errlen,"collab doc: oom");
+            return 0;
+        }
+        copy=malloc(strlen(text)+1);
+        if (copy) memcpy(copy,text,strlen(text)+1);
+        JS_FreeCString(cd_context,text);
+        if (!copy) {
+            cd_fail(err,errlen,"collab doc: oom");
+            return 0;
+        }
+        if (json_out) *json_out=copy;
+        else free(copy);
+        return 1;
+    }
+}
+uint32_t cd_awareness_client(int slot) {
+    JSValue arg,result;
+    uint32_t id=0;
+    int failed=0;
+    char dummy[1];
+    if (slot<0 || slot>=CP_SLOTS_MAX || !cd_runtime || !cd_context)
+        return 0;
+    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    arg=JS_NewInt32(cd_context,slot);
+    result=cd_call("awarenessClient",1,(JSValueConst *)&arg,dummy,0,
+        &failed);
+    JS_FreeValue(cd_context,arg);
+    if (!failed) JS_ToUint32(cd_context,&id,result);
+    JS_FreeValue(cd_context,result);
+    return id;
+}

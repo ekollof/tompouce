@@ -232,9 +232,11 @@ function(tompouce_embed input output symbol)
 endfunction()
 tompouce_embed(js/dist/runtime.js runtime.inc strudel_js_bundle)
 tompouce_embed(thirdparty/strudel-csound/presets.orc presets.inc strudel_csound_presets)
+tompouce_embed(js/dist/collab.js collab.inc collab_js_bundle)
 add_custom_target(embedded_resources DEPENDS
     "${CMAKE_CURRENT_BINARY_DIR}/generated/runtime.inc"
-    "${CMAKE_CURRENT_BINARY_DIR}/generated/presets.inc")
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/presets.inc"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/collab.inc")
 
 add_library(quickjs STATIC thirdparty/quickjs/quickjs.c thirdparty/quickjs/cutils.c
     thirdparty/quickjs/libregexp.c thirdparty/quickjs/libunicode.c thirdparty/quickjs/dtoa.c)
@@ -281,7 +283,7 @@ endif()
 target_link_libraries(tompouce_core PUBLIC tompouce_options quickjs tree_sitter_javascript)
 if(WITH_COLLAB)
     pkg_check_modules(LIBSODIUM_COLLAB REQUIRED IMPORTED_TARGET libsodium>=1.0.20)
-    target_sources(tompouce_core PRIVATE src/collab_transport.c src/collab.c src/collab_crypto.c src/collab_proto.c)
+    target_sources(tompouce_core PRIVATE src/collab_transport.c src/collab.c src/collab_crypto.c src/collab_proto.c src/collab_doc.c)
     target_link_libraries(tompouce_core PRIVATE PkgConfig::LIBSODIUM_COLLAB)
     target_compile_definitions(tompouce_core PUBLIC HAVE_COLLAB)
     message(STATUS "collab client: on (libcurl WebSocket transport)")

@@ -1328,20 +1328,27 @@ green, docs updated. Milestones map to brief §19 phases.
       plus the close paths and a 100 KiB eval relay. Client and
       production transports reassemble split frames via `bytesleft`,
       not the CONT bit (libcurl splits without setting it).
-- [ ] Client typing sync (`kind=1` document flow): `js/collab.mjs`
-      Yjs wrapper (pinned `yjs` 13.6.33, `y-protocols` 1.0.7, `lib0`
-      0.2.120) bundled by esbuild to committed `js/dist/collab.js`
-      (QuickJS prelude shims `crypto.getRandomValues` and the
-      y-protocols housekeeping interval; remote states never age out
-      on their own until the host pumps timers). `test_collab_doc`
-      drives two-doc convergence, UTF-16 ranged edits with multi-byte
-      text, the §10.4 diff/state-vector/merge primitives,
-      snapshot restore, undo/redo and awareness set/apply under the
-      vendored QuickJS (also runs under node and system qjs).
-      Still to do: `src/collab_doc.c` host runtime, per-slot docs on
-      the collab thread, local edits -> sealed `kind=1` sends, remote
-      `kind=1`/`kind=3` apply with deltas to the UI, then `kind=4`
-      reconnect diffs below.
+- [x] Shared-document Yjs bundle: `js/collab.mjs` wrapper (pinned
+      `yjs` 13.6.33, `y-protocols` 1.0.7, `lib0` 0.2.120) bundled by
+      esbuild to committed `js/dist/collab.js` (QuickJS prelude shims
+      `crypto.getRandomValues` and the y-protocols housekeeping
+      interval; remote states never age out on their own until the host
+      pumps timers). `test_collab_doc` drives two-doc convergence,
+      UTF-16 ranged edits with multi-byte text, the §10.4
+      diff/state-vector/merge primitives, snapshot restore, undo/redo
+      and awareness set/apply under the vendored QuickJS (also runs
+      under node and system qjs).
+- [x] Client typing sync host (`src/collab_doc.{c,h}`): the bundled
+      `js/dist/collab.js` runs in a dedicated long-lived QuickJS realm
+      with a 32 MiB cap and a 10 s per-call budget; one Y.Doc per slot,
+      byte<->UTF-16 conversion with boundary snapping, and the full
+      `cd_*` API (apply/merge/diff/state-vector/snapshot/undo/redo/
+      awareness). `test_collab_doc` covers the bundle scenario plus the
+      whole C API (multibyte edits, kind=4 diff/merge/sv roundtrips,
+      snapshot restore, error paths).
+- [ ] Client typing sync end to end: per-slot docs on the collab thread,
+      local edits -> sealed `kind=1` sends, remote `kind=1`/`kind=3`
+      apply with deltas to the UI. Then kind=4 reconnect diffs below.
 - [ ] Reconnect diffs (`kind=4`, needs client typing sync above first).
 - [ ] Director native TLS + client certificate verification; plaintext refused
       off loopback. Link joins (`:join`, `--join` + consent prompt; the

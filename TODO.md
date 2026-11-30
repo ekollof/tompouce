@@ -1574,14 +1574,19 @@ green, docs updated. Milestones map to brief §19 phases.
       blob with bounded KDF parameters and an indistinguishable decoy for
       unknown codes; the landing page unwraps locally with pinned
       libsodium and verifies the code/passphrase flow in the browser
-      harness. Remaining: the server-side invite/lock API behind the
-      console controls).
+      harness. Owner actions now call a challenge-authenticated API:
+      `GET /v1/owner-challenge`, `POST /v1/invites`, invite revoke and room
+      lock, signed with Ed25519 over domain-separated messages; no owner
+      seed is sent. `test_director_api` covers the signature contract and
+      the browser harness verifies all three calls. Remaining M6: the
+      tompouce:// handler).
 - [ ] Invite lifecycle (expiry, single/multi-use, revocation, epoch binding)
       and join codes (`GET /v1/codes`, decoys, KDF limits). (doing: the
       director-side `GET /v1/codes/<code>` endpoint, bounded in-memory code
       store, decoy response and KDF limits landed with `test_director_codes`
       store coverage and browser-harness unwrap coverage; owner-console
-      wiring, expiry/use accounting and revocation still pending).
+      wiring, expiry/use accounting and revocation handled by the
+       authenticated API and existing WS redeem checks).
 - [ ] `tompouce://` handler: `--join`, installer/AUR/AppImage registration,
       always-prompt rule; `/collab invite --qr`; `docs/collab.md` user guide.
 - [ ] Acceptance: browser-harness end-to-end join, server-blindness recording

@@ -23,8 +23,8 @@
     },
     "owner.js": {
       "path": "/j/dist/owner.js",
-      "integrity": "sha384-Igl+Q2gjIyI9mTX3KFR/nU6tS1oXlRNZ/UaA152tEmW2ENw1m8zRCob/wEFZxdBo",
-      "bytes": 1108685
+      "integrity": "sha384-X5cJbCtQAMwL2P6RUu3l+zbMgXdxBkViIKToNvwgEAexv8xkQ+T1Ib1pl2BYe2mU",
+      "bytes": 1110375
     },
     "join.css": {
       "path": "/j/dist/join.css",
@@ -43,7 +43,7 @@
     },
     "owner.html": {
       "path": "/j/dist/owner.html",
-      "integrity": "sha384-sZaPHx0nYn8hg4JU7pTnqPwg7QndpFdH6VRJcwP3Nnrd/CI0JA7Wa061Vn9wYxEf",
+      "integrity": "sha384-dAqypruYhq8EUUxNjqU6lbgy1aRkEsz+Pnt8FlfM0Fb8rzietN43oJvWHpKcyI1W",
       "bytes": 1070
     },
     "licenses.txt": {

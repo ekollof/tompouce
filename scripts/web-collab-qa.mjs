@@ -33,6 +33,7 @@ function base32(bytes) {
 const bytes = (seed, n) => Uint8Array.from({ length: n },
   (_, i) => (seed + i) & 255);
 const b64 = (data) => Buffer.from(data).toString('base64url');
+const unb64 = (text) => new Uint8Array(Buffer.from(text, 'base64url'));
 const opk = bytes(0x40, 32);
 const inviteId = base32(bytes(0, 16));
 const fragment = `v=1&o=${b64(opk)}&n=${inviteId}&i=${b64(bytes(0x80, 64))}&k=${b64(bytes(0x90, 32))}&e=7`;
@@ -58,9 +59,6 @@ const wrapped = Buffer.concat([Buffer.from(wrapNonce),
   Buffer.from(sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(payload,
     Buffer.from(`tpc-code-v1${room}${joinCode}`), null, wrapNonce,
     kdfKey))]);
-const codeReply = JSON.stringify({ w: b64(wrapped), room,
-  kdf: { alg: 'argon2id13', salt: b64(kdfSalt),
-    memlimit: 16 * 1024 * 1024, ops: 3 } });
 const expectedCodeFingerprint = base32(createHash('sha256')
   .update(ownerKeys.publicKey).digest().subarray(0, 10));
 const headers = {
@@ -75,16 +73,97 @@ const headers = {
 const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css',
   '.mjs': 'text/javascript', '.js': 'text/javascript',
   '.json': 'application/json' };
+const apiChallenge = bytes(0x77, 32);
+let expectedOwnerPk = null;
+const apiEvents = [];
+function apiMessage(kind, fields) {
+  const domain = Buffer.from(kind);
+  const room = Buffer.from(fields.room);
+  if (kind === 'tpc-web-invite-v1') {
+    const out = Buffer.alloc(16+32+26+26+32+1+8+4+2);
+    domain.copy(out,0); Buffer.from(apiChallenge).copy(out,16);
+    room.copy(out,48); Buffer.from(fields.id).copy(out,74);
+    Buffer.from(unb64(fields.ipk)).copy(out,100);
+    out[132]=fields.role;
+    out.writeBigUInt64BE(BigInt(fields.ttl_s),133);
+    out.writeUInt32BE(fields.max_uses,141);
+    out.writeUInt16BE(fields.epoch,145);
+    return out;
+  }
+  if (kind === 'tpc-web-revoke-v1') {
+    const out = Buffer.alloc(16+32+26+26);
+    domain.copy(out,0); Buffer.from(apiChallenge).copy(out,16);
+    room.copy(out,48); Buffer.from(fields.id).copy(out,74);
+    return out;
+  }
+  const out = Buffer.alloc(16+32+26+1);
+  domain.copy(out,0); Buffer.from(apiChallenge).copy(out,16);
+  room.copy(out,48); out[74]=fields.locked?1:0;
+  return out;
+}
+function apiVerify(body, kind) {
+  if (!expectedOwnerPk || !body || body.challenge!==b64(apiChallenge) ||
+      !body.sig || !body.room) return false;
+  return sodium.crypto_sign_verify_detached(
+    Buffer.from(unb64(body.sig)), apiMessage(kind,body),
+    expectedOwnerPk);
+}
+async function readBody(request) {
+  const parts=[];
+  for await (const chunk of request) parts.push(chunk);
+  return JSON.parse(Buffer.concat(parts).toString('utf8'));
+}
+function json(response, code, value) {
+  response.writeHead(code, { ...headers,
+    'Content-Type': 'application/json' });
+  response.end(JSON.stringify(value));
+}
 const server = http.createServer(async (request, response) => {
-  requests.push({ url: request.url, headers: request.headers });
+  requests.push({ url: request.url, headers: request.headers, method: request.method });
   if (request.url === `/v1/codes/${joinCode}`) {
-    response.writeHead(200, { ...headers,
-      'Content-Type': 'application/json' });
-    response.end(codeReply);
+    json(response,200,{w:b64(wrapped),room,
+      kdf:{alg:'argon2id13',salt:b64(kdfSalt),
+        memlimit:16*1024*1024,ops:3}});
     return;
   }
+  if (request.url.startsWith('/v1/owner-challenge?')) {
+    json(response,200,{challenge:b64(apiChallenge)});
+    return;
+  }
+  try {
+    if (request.method === 'POST' && request.url === '/v1/invites') {
+      const body=await readBody(request);
+      if (!apiVerify(body,'tpc-web-invite-v1'))
+        return json(response,403,{error:'refused'});
+      apiEvents.push({kind:'invite',id:body.id});
+      return json(response,200,{ok:true,id:body.id});
+    }
+    const revoke=/^\/v1\/invites\/([A-Za-z0-9]+)\/revoke$/.exec(request.url);
+    if (request.method === 'POST' && revoke) {
+      const body=await readBody(request);
+      if (!apiVerify(body,'tpc-web-revoke-v1') || revoke[1]!==body.id)
+        return json(response,403,{error:'refused'});
+      apiEvents.push({kind:'revoke',id:body.id});
+      return json(response,200,{ok:true});
+    }
+    if (request.method === 'POST' &&
+        request.url === `/v1/rooms/${room}/lock`) {
+      const body=await readBody(request);
+      if (!apiVerify(body,'tpc-web-lock-v1') || body.room!==room)
+        return json(response,403,{error:'refused'});
+      apiEvents.push({kind:'lock',locked:body.locked});
+      return json(response,200,{ok:true});
+    }
+  } catch (error) {
+    return json(response,403,{error:'refused'});
+  }
   let file = null;
-  if (request.url === `/j/${room}`) file = path.join(dist, 'join.html');
+  if (request.url === `/j/${room}` || request.url === '/j/create' ||
+      request.url === `/o/${room}`) {
+    const page=request.url.startsWith('/j/create')?'create.html':
+      request.url.startsWith('/o/')?'owner.html':'join.html';
+    file=path.join(dist,page);
+  }
   else if (request.url.startsWith('/j/dist/')) {
     const name = path.basename(request.url);
     if (name in manifest.files && name !== 'join.html')
@@ -222,7 +301,7 @@ try {
     expectedFingerprint);
   // Create-room mints an owner link locally; the owner console then
   // mints an invite from it, with no network request carrying a secret.
-  await browser.page(`http://127.0.0.1:${directorPort}/j/create`);
+  await browser.page(`${base}/j/create`);
   await browser.until("Boolean(window.__createReady)");
   await browser.evaluate("document.getElementById('create').click()");
   const created = await browser.evaluate(`window.__create && {
@@ -237,8 +316,9 @@ try {
     .export({ format: 'der', type: 'spki' }).subarray(-32);
   const expectedOwnerFingerprint = base32(createHash('sha256')
     .update(rawOpk).digest().subarray(0, 10));
+  expectedOwnerPk=rawOpk;
   assert.equal(created.fingerprint, expectedOwnerFingerprint);
-  await browser.page(`http://127.0.0.1:${directorPort}/o/${room}` +
+  await browser.page(`${base}/o/${room}` +
     created.url.slice(created.url.indexOf('#')));
   await browser.until("Boolean(window.__ownerReady && document.getElementById('invite-status'))");
   assert.equal(await browser.evaluate("document.getElementById('invite').disabled"),
@@ -247,9 +327,15 @@ try {
   await browser.until('Boolean(window.__owner.invite)');
   const inviteUrl = await browser.evaluate('window.__owner.invite.url');
   assert.match(inviteUrl, /#v=1&o=[A-Za-z0-9_-]+&n=[a-z2-7]{26}&i=/);
+  await browser.evaluate("document.getElementById('revoke').click()");
+  await browser.until('Boolean(window.__owner.revoked)');
+  await browser.evaluate("document.getElementById('lock').click()");
+  await browser.until('Boolean(window.__owner.locked)');
+  assert.deepEqual(apiEvents.map((event) => event.kind),
+    ['invite','revoke','lock']);
   assert.deepEqual(browser.exceptions, []);
   director.kill('SIGTERM');
-  console.log(`web-collab ok (${requests.length} static requests, director embed, create + owner + join-code verified)`);
+  console.log(`web-collab ok (${requests.length} static requests, director embed, create + owner API + join-code verified)`);
 } finally {
   if (browser) await browser.close();
   await new Promise((resolve) => server.close(resolve));

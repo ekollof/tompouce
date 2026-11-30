@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 const pages = { 'join.html': 'JOIN', 'create.html': 'CREATE',
   'owner.html': 'OWNER' };
 const bundles = { 'join.mjs': 'join.js', 'qr.mjs': 'qr.js',
-  'create.mjs': 'create.js', 'owner.mjs': 'owner.js' };
+  'code.mjs': 'code.js', 'create.mjs': 'create.js', 'owner.mjs': 'owner.js' };
 await mkdir('dist', { recursive: true });
 const sri = (bytes) => `sha384-${createHash('sha384').update(bytes).digest('base64')}`;
 const files = {};
@@ -32,7 +32,10 @@ for (const [name, tag] of Object.entries(pages)) {
   const script = files[bundles[name.replace('.html', '.mjs')]].integrity;
   const values = [['SRI_JOIN_CSS', files['join.css'].integrity],
     [`SRI_${tag}_MJS`, script]];
-  if (name === 'join.html') values.push(['SRI_QR_MJS', files['qr.js'].integrity]);
+  if (name === 'join.html') {
+    values.push(['SRI_QR_MJS', files['qr.js'].integrity]);
+    values.push(['SRI_CODE_MJS', files['code.js'].integrity]);
+  }
   let html = bytes.toString('utf8');
   for (const [placeholder, value] of values) {
     if (!html.includes(placeholder))

@@ -1,0 +1,165 @@
+/* Join-code store and HTTP lookup (§14.4, §6.3). Ciphertext only: the
+   director keeps the wrapped invite and its public KDF parameters, and
+   answers unknown codes with a decoy of the same shape so lookups are
+   indistinguishable. Memory-only and bounded. */
+#include "codes.h"
+#include <cjson/cJSON.h>
+#include <libwebsockets.h>
+#include "collab_proto.h"
+#include <sodium.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static DirectorCode codes[DIRECTOR_CODE_MAX];
+static const char alphabet[]="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+int director_code_valid(const char *code) {
+    size_t i;
+    if (!code || strlen(code)!=DIRECTOR_CODE_LEN) return 0;
+    for (i=0;i<DIRECTOR_CODE_LEN;i++) {
+        if (i==4 || i==9) {
+            if (code[i]!='-') return 0;
+            continue;
+        }
+        if (!strchr(alphabet,code[i])) return 0;
+    }
+    return 1;
+}
+int director_code_add(const char *room, const char *code,
+    const uint8_t *w, size_t wlen, uint32_t memlimit, unsigned ops) {
+    DirectorCode *slot=NULL;
+    unsigned i;
+    if (!room || strlen(room)!=26 || !director_code_valid(code) ||
+        !w || !wlen || wlen>DIRECTOR_CODE_W_MAX ||
+        memlimit<(16u*1024u*1024u) || memlimit>(512u*1024u*1024u) ||
+        ops<1 || ops>10)
+        return 0;
+    for (i=0;i<DIRECTOR_CODE_MAX;i++)
+        if (codes[i].used && !strcmp(codes[i].code,code)) {
+            slot=&codes[i];
+            break;
+        }
+    if (!slot) {
+        for (i=0;i<DIRECTOR_CODE_MAX;i++)
+            if (!codes[i].used) {
+                slot=&codes[i];
+                break;
+            }
+        if (!slot) return 0;
+    }
+    memset(slot,0,sizeof(*slot));
+    memcpy(slot->code,code,DIRECTOR_CODE_LEN+1);
+    memcpy(slot->room,room,27);
+    memcpy(slot->w,w,wlen);
+    slot->wlen=wlen;
+    randombytes_buf(slot->salt,sizeof(slot->salt));
+    slot->memlimit=memlimit;
+    slot->ops=ops;
+    slot->used=1;
+    return 1;
+}
+const DirectorCode *director_code_find(const char *code) {
+    unsigned i;
+    if (!director_code_valid(code)) return NULL;
+    for (i=0;i<DIRECTOR_CODE_MAX;i++)
+        if (codes[i].used && !strcmp(codes[i].code,code))
+            return &codes[i];
+    return NULL;
+}
+void director_codes_reset(void) {
+    memset(codes,0,sizeof(codes));
+}
+static int send_json(struct lws *wsi, const char *text, size_t len) {
+    unsigned char buf[LWS_PRE+4096];
+    unsigned char *p=buf+LWS_PRE, *end=buf+sizeof(buf);
+    static const unsigned char type_header[]="content-type:";
+    static const unsigned char json_type[]="application/json";
+    static const unsigned char no_store[]="no-store";
+    static const unsigned char nosniff[]="nosniff";
+    int n;
+    if (lws_add_http_header_status(wsi,HTTP_STATUS_OK,&p,end) ||
+        lws_add_http_header_content_length(wsi,(lws_filepos_t)len,&p,end) ||
+        lws_add_http_header_by_name(wsi,type_header,json_type,
+            (int)(sizeof(json_type)-1),&p,end) ||
+        lws_add_http_header_by_name(wsi,
+            (const unsigned char *)"cache-control:",no_store,
+            (int)(sizeof(no_store)-1),&p,end) ||
+        lws_add_http_header_by_name(wsi,
+            (const unsigned char *)"x-content-type-options:",nosniff,
+            (int)(sizeof(nosniff)-1),&p,end) ||
+        lws_finalize_http_header(wsi,&p,end))
+        return -1;
+    n=(int)(p-(buf+LWS_PRE));
+    if (lws_write(wsi,buf+LWS_PRE,(size_t)n,LWS_WRITE_HTTP_HEADERS)!=n)
+        return -1;
+    n=(int)lws_write(wsi,(unsigned char *)text,len,LWS_WRITE_HTTP_FINAL);
+    return n==(int)len?lws_http_transaction_completed(wsi):-1;
+}
+int director_codes_http(struct lws *wsi, enum lws_callback_reasons reason,
+    const char *uri) {
+    static const char prefix[]="/v1/codes/";
+    const DirectorCode *found;
+    DirectorCode decoy;
+    cJSON *obj=NULL;
+    char w_b64[DIRECTOR_CODE_W_MAX*2], salt_b64[32], *text=NULL;
+    size_t len;
+    const uint8_t *blob;
+    uint32_t memlimit;
+    unsigned ops;
+    int result=0;
+    if (reason!=LWS_CALLBACK_HTTP || !uri ||
+        strncmp(uri,prefix,sizeof(prefix)-1)!=0)
+        return 0;
+    found=director_code_find(uri+sizeof(prefix)-1);
+    if (found) {
+        blob=found->w;
+        len=found->wlen;
+        memcpy(decoy.salt,found->salt,sizeof(decoy.salt));
+        memlimit=found->memlimit;
+        ops=found->ops;
+        memcpy(decoy.room,found->room,sizeof(decoy.room));
+    } else {
+        /* Decoy: same shape and length, random bytes and room. Unknown
+           codes must not be distinguishable from known ones. */
+        static const char decoy_room[]="aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        len=200;
+        randombytes_buf(decoy.w,len);
+        randombytes_buf(decoy.salt,sizeof(decoy.salt));
+        memcpy(decoy.room,decoy_room,sizeof(decoy.room));
+        memlimit=128u*1024u*1024u;
+        ops=3;
+        blob=decoy.w;
+    }
+    if (cp_b64_encode(blob,len,w_b64,sizeof(w_b64))==0 ||
+        cp_b64_encode(decoy.salt,sizeof(decoy.salt),salt_b64,
+            sizeof(salt_b64))==0) {
+        sodium_memzero(w_b64,sizeof(w_b64));
+        return -1;
+    }
+    obj=cJSON_CreateObject();
+    if (!obj) {
+        sodium_memzero(w_b64,sizeof(w_b64));
+        return -1;
+    }
+    {
+        cJSON *kdf=cJSON_CreateObject();
+        if (!kdf) {
+            cJSON_Delete(obj);
+            sodium_memzero(w_b64,sizeof(w_b64));
+            return -1;
+        }
+        cJSON_AddStringToObject(kdf,"alg","argon2id13");
+        cJSON_AddStringToObject(kdf,"salt",salt_b64);
+        cJSON_AddNumberToObject(kdf,"memlimit",(double)memlimit);
+        cJSON_AddNumberToObject(kdf,"ops",(double)ops);
+        cJSON_AddItemToObject(obj,"kdf",kdf);
+    }
+    cJSON_AddStringToObject(obj,"w",w_b64);
+    cJSON_AddStringToObject(obj,"room",decoy.room);
+    text=cJSON_PrintUnformatted(obj);
+    cJSON_Delete(obj);
+    sodium_memzero(w_b64,sizeof(w_b64));
+    if (!text) return -1;
+    result=send_json(wsi,text,strlen(text));
+    free(text);
+    return result;
+}

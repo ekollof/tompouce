@@ -60,6 +60,10 @@ if(WITH_COLLAB)
     tompouce_test(collab_flow)
     tompouce_test(collab_latency)
     tompouce_test(collab_link)
+    tompouce_test(director_codes)
+    target_include_directories(test_director_codes PRIVATE director)
+    target_link_libraries(test_director_codes PRIVATE
+        PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB)
     tompouce_test(blob_store)
     target_include_directories(test_blob_store PRIVATE director)
     target_compile_definitions(test_collab_link PRIVATE

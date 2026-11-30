@@ -13,6 +13,16 @@
      The secret stays in the link fragment, which browsers do not include
      in requests. Check the details before handing the link to your client.</p>
   <dl id="details" aria-live="polite"></dl>
+  <section id="code-form">
+    <h2>Join with a code</h2>
+    <label for="code">Join code (4-4-4)</label>
+    <input id="code" autocomplete="off" placeholder="K7QF-92XM-PD4T">
+    <label for="passphrase">Passphrase (4-4-4-4)</label>
+    <input id="passphrase" autocomplete="off" placeholder="TW3K-9HDP-QMXA-7R2E">
+    <div class="actions"><button id="redeem" type="button" disabled>Redeem code</button></div>
+    <dl id="code-details"></dl>
+    <p id="code-status" role="status"></p>
+  </section>
   <p id="status" role="status"></p>
   <div class="actions">
     <button id="copy" type="button" disabled>Copy native join link</button>
@@ -20,6 +30,7 @@
   </div>
   <canvas id="qr" hidden aria-label="Invite link QR code"></canvas>
 </main>
+<script type="module" src="/j/dist/code.js" integrity="SRI_CODE_MJS"></script>
 <script type="module" src="/j/dist/qr.js" integrity="SRI_QR_MJS"></script>
 <script type="module" src="/j/dist/join.js" integrity="SRI_JOIN_MJS"></script>
 </body>

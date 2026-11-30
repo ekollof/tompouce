@@ -8,7 +8,11 @@ import net from 'node:net';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import qrcode from '../web-collab/node_modules/qrcode-generator/dist/qrcode.mjs';
+const require = createRequire(import.meta.url);
+const sodium = require('../web-collab/node_modules/libsodium-wrappers-sumo');
+await sodium.ready;
 import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
 import { BrowserClient } from './browser-client.mjs';
 
@@ -37,6 +41,28 @@ const expectedFingerprint = base32(createHash('sha256')
 const manifest = JSON.parse(await fs.readFile(path.join(dist, 'manifest.json'),
   'utf8'));
 const requests = [];
+const joinCode = 'K7QF-92XM-PD4T';
+const passphrase = 'TW3K9HDPQMXA7R2E';
+const inviteSeed = bytes(0x40, 32);
+const ownerKeys = sodium.crypto_sign_seed_keypair(inviteSeed);
+const codeRoomKey = bytes(0x90, 32);
+const payload = Buffer.concat([Buffer.from([1]),
+  Buffer.from(ownerKeys.publicKey), Buffer.from(bytes(0, 16)),
+  Buffer.from(inviteSeed), Buffer.from(codeRoomKey),
+  Buffer.from([0, 7])]);
+const kdfSalt = bytes(0x11, 16);
+const kdfKey = sodium.crypto_pwhash(32, Buffer.from(passphrase),
+  kdfSalt, 3, 16 * 1024 * 1024, sodium.crypto_pwhash_ALG_ARGON2ID13);
+const wrapNonce = bytes(0x22, 24);
+const wrapped = Buffer.concat([Buffer.from(wrapNonce),
+  Buffer.from(sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(payload,
+    Buffer.from(`tpc-code-v1${room}${joinCode}`), null, wrapNonce,
+    kdfKey))]);
+const codeReply = JSON.stringify({ w: b64(wrapped), room,
+  kdf: { alg: 'argon2id13', salt: b64(kdfSalt),
+    memlimit: 16 * 1024 * 1024, ops: 3 } });
+const expectedCodeFingerprint = base32(createHash('sha256')
+  .update(ownerKeys.publicKey).digest().subarray(0, 10));
 const headers = {
   'Content-Security-Policy': "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; " +
     "style-src 'self'; img-src 'self' data:; connect-src 'self'; " +
@@ -51,6 +77,12 @@ const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css',
   '.json': 'application/json' };
 const server = http.createServer(async (request, response) => {
   requests.push({ url: request.url, headers: request.headers });
+  if (request.url === `/v1/codes/${joinCode}`) {
+    response.writeHead(200, { ...headers,
+      'Content-Type': 'application/json' });
+    response.end(codeReply);
+    return;
+  }
   let file = null;
   if (request.url === `/j/${room}`) file = path.join(dist, 'join.html');
   else if (request.url.startsWith('/j/dist/')) {
@@ -116,6 +148,24 @@ try {
   assert.deepEqual(qr.matrix, matrix);
   const text = await browser.evaluate('document.body.innerText');
   assert.ok(!text.includes(fragment.slice(0, 32)), 'secret leaked into page text');
+  // Join-with-code: the director serves only the wrapped blob; the page
+  // derives the key and unwraps locally.
+  await browser.page(`${base}/j/${room}`);
+  await browser.until('Boolean(window.__codeReady)');
+  await browser.evaluate(`(()=>{
+    document.getElementById('code').value=${JSON.stringify(joinCode)};
+    document.getElementById('passphrase').value=${JSON.stringify(passphrase)};
+    document.getElementById('redeem').click();
+  })()`);
+  await browser.until(`Boolean(window.__code) ||
+    document.getElementById("code-status").textContent.startsWith("Refused:")`);
+  const redeemed = await browser.evaluate(`window.__code && {
+    room: window.__code.room, fingerprint: window.__code.fingerprint,
+    nativeLink: window.__code.nativeLink }`);
+  assert.ok(redeemed, 'join code redeemed');
+  assert.equal(redeemed.room, room);
+  assert.equal(redeemed.fingerprint, expectedCodeFingerprint);
+  assert.match(redeemed.nativeLink, /^tompouce:\/\/join\//);
   // Bad fragment is refused without exposing any hand-off.
   await browser.page(`${base}/j/${room}#v=2&o=${b64(opk)}`);
   await browser.until(`document.getElementById('status').textContent.startsWith('Refused:')`);
@@ -125,6 +175,7 @@ try {
     assert.ok(!request.url.includes(fragment), 'fragment sent to server');
     assert.ok(!JSON.stringify(request.headers).includes(fragment.slice(0, 32)),
       'secret sent in headers');
+    assert.ok(!request.url.includes(passphrase), 'passphrase sent in URL');
   }
   // The director serves the same committed assets from a single binary.
   const directorPort = await new Promise((resolve, reject) => {
@@ -158,6 +209,13 @@ try {
   }
   const missing = await fetch(`http://127.0.0.1:${directorPort}/j/unknown`);
   assert.equal(missing.status, 404);
+  const decoy = await (await fetch(
+    `http://127.0.0.1:${directorPort}/v1/codes/${joinCode}`)).json();
+  assert.equal(decoy.kdf.alg, 'argon2id13');
+  assert.ok(decoy.kdf.memlimit >= 16 * 1024 * 1024 &&
+    decoy.kdf.memlimit <= 512 * 1024 * 1024);
+  assert.ok(decoy.kdf.ops >= 1 && decoy.kdf.ops <= 10);
+  assert.ok(decoy.w.length > 0 && /^[a-z2-7]{26}$/.test(decoy.room));
   await browser.page(`http://127.0.0.1:${directorPort}/j/${room}#${fragment}`);
   await browser.until('Boolean(window.__join)');
   assert.equal(await browser.evaluate('window.__join.fingerprint'),
@@ -191,7 +249,7 @@ try {
   assert.match(inviteUrl, /#v=1&o=[A-Za-z0-9_-]+&n=[a-z2-7]{26}&i=/);
   assert.deepEqual(browser.exceptions, []);
   director.kill('SIGTERM');
-  console.log(`web-collab ok (${requests.length} static requests, director embed, create + owner console verified)`);
+  console.log(`web-collab ok (${requests.length} static requests, director embed, create + owner + join-code verified)`);
 } finally {
   if (browser) await browser.close();
   await new Promise((resolve) => server.close(resolve));

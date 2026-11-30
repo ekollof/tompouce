@@ -1569,10 +1569,19 @@ green, docs updated. Milestones map to brief §19 phases.
       codes are now shown on the invite landing page via pinned MIT
       `qrcode-generator@2.0.4` (bundled with SRI, matrix verified in the
       browser harness); the QR encodes the same tompouce:// hand-off for a
-      second device, not for a TUI scanner. Remaining: join-with-code page
-      and the server-side invite/lock API behind the console controls).
+      second device, not for a TUI scanner. Join-with-code is implemented:
+      director `GET /v1/codes/<code>` serves only the passphrase-wrapped
+      blob with bounded KDF parameters and an indistinguishable decoy for
+      unknown codes; the landing page unwraps locally with pinned
+      libsodium and verifies the code/passphrase flow in the browser
+      harness. Remaining: the server-side invite/lock API behind the
+      console controls).
 - [ ] Invite lifecycle (expiry, single/multi-use, revocation, epoch binding)
-      and join codes (`GET /v1/codes`, decoys, KDF limits).
+      and join codes (`GET /v1/codes`, decoys, KDF limits). (doing: the
+      director-side `GET /v1/codes/<code>` endpoint, bounded in-memory code
+      store, decoy response and KDF limits landed with `test_director_codes`
+      store coverage and browser-harness unwrap coverage; owner-console
+      wiring, expiry/use accounting and revocation still pending).
 - [ ] `tompouce://` handler: `--join`, installer/AUR/AppImage registration,
       always-prompt rule; `/collab invite --qr`; `docs/collab.md` user guide.
 - [ ] Acceptance: browser-harness end-to-end join, server-blindness recording

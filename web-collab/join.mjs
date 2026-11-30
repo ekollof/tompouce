@@ -14,6 +14,8 @@ function add(dl, key, value) {
 async function render() {
   const dl = document.getElementById('details');
   const status = document.getElementById('status');
+  window.__joinReady = true;
+  if (!location.hash) return; // join-with-code form is handled by code.mjs
   const button = document.getElementById('copy');
   const qrButton = document.getElementById('show-qr');
   const canvas = document.getElementById('qr');

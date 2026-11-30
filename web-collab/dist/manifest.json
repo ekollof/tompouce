@@ -3,13 +3,18 @@
   "files": {
     "join.js": {
       "path": "/j/dist/join.js",
-      "integrity": "sha384-z74+tEedxtOfN0uW8g+mR4cQrFjbi3SWi1z+C7JVRFR35us1ympC4DNemyPVXh0S",
-      "bytes": 3941
+      "integrity": "sha384-ZP5g8VhfLDFJY7stESdDwQF6x8pOCbEbrpsbmGEaVohQDq3JkmN+N3ukSFbWv67K",
+      "bytes": 3992
     },
     "qr.js": {
       "path": "/j/dist/qr.js",
       "integrity": "sha384-Erqq3FWVZKy73Zm9ABJrVcGykZIBZpf7a8VndA5OkJ7LLZt1shSVg2IFj169CYgA",
       "bytes": 21349
+    },
+    "code.js": {
+      "path": "/j/dist/code.js",
+      "integrity": "sha384-0m72RpcuttV1Y+905tuPHKV4yn7VnhMA8OrI4WF9RLoSV/KE+QBh+uq74zoMWSCP",
+      "bytes": 1109205
     },
     "create.js": {
       "path": "/j/dist/create.js",
@@ -28,8 +33,8 @@
     },
     "join.html": {
       "path": "/j/dist/join.html",
-      "integrity": "sha384-isedzR97fAbNyO5NcdNXVxKZ6CFlee1opxTTaot79ypgnB77N6H/Nngw5OqzB2YF",
-      "bytes": 1204
+      "integrity": "sha384-w2RNi5+QWHX5YU4TQEQJURs/q7REPJNXPIUisxaYQJhQR9cnGSduHjLTsJlVbC7I",
+      "bytes": 1838
     },
     "create.html": {
       "path": "/j/dist/create.html",

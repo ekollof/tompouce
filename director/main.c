@@ -3,6 +3,7 @@
 #include "collab_proto.h"
 #include "blob_http.h"
 #include "blob_store.h"
+#include "web_http.h"
 #include "session.h"
 #include "store.h"
 #include <arpa/inet.h>
@@ -156,6 +157,9 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
     case LWS_CALLBACK_HTTP_BODY:
     case LWS_CALLBACK_HTTP_BODY_COMPLETION:
     case LWS_CALLBACK_HTTP_DROP_PROTOCOL:
+        if (reason==LWS_CALLBACK_HTTP &&
+            director_web_http(wsi,reason,in,len))
+            return -1;
         return director_blob_http(wsi,reason,in,len);
     case LWS_CALLBACK_OPENSSL_PERFORM_CLIENT_CERT_VERIFICATION:
         /* lws documents that its default callback return value would allow

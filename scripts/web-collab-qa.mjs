@@ -4,9 +4,11 @@
    from traffic. */
 import fs from 'node:fs/promises';
 import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
 import { BrowserClient } from './browser-client.mjs';
 
 const root = path.resolve('web-collab');
@@ -44,7 +46,8 @@ const headers = {
   'Cache-Control': 'no-store'
 };
 const types = { '.html': 'text/html; charset=utf-8', '.css': 'text/css',
-  '.mjs': 'text/javascript', '.json': 'application/json' };
+  '.mjs': 'text/javascript', '.js': 'text/javascript',
+  '.json': 'application/json' };
 const server = http.createServer(async (request, response) => {
   requests.push({ url: request.url, headers: request.headers });
   let file = null;
@@ -100,7 +103,72 @@ try {
     assert.ok(!JSON.stringify(request.headers).includes(fragment.slice(0, 32)),
       'secret sent in headers');
   }
-  console.log(`web-collab ok (${requests.length} requests, SRI and CSP verified)`);
+  // The director serves the same committed assets from a single binary.
+  const directorPort = await new Promise((resolve, reject) => {
+    const probe = net.createServer();
+    probe.on('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const port = probe.address().port;
+      probe.close(() => resolve(port));
+    });
+  });
+  const director = spawn(process.env.TOMPOUCE_DIRECTOR_BIN ??
+    'build/tompouce-director', ['--listen', `127.0.0.1:${directorPort}`],
+    { stdio: 'ignore' });
+  let directorReady = false;
+  for (let i = 0; i < 50 && !directorReady; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    try {
+      const reply = await fetch(`http://127.0.0.1:${directorPort}/j/create`);
+      directorReady = reply.status === 200;
+    } catch (error) { /* not yet listening */ }
+  }
+  assert.ok(directorReady, 'director web route ready');
+  for (const url of ['/j/create', `/o/${room}`, `/j/${room}`,
+      '/j/dist/join.js', '/j/dist/manifest.json']) {
+    const reply = await fetch(`http://127.0.0.1:${directorPort}${url}`);
+    assert.equal(reply.status, 200, url);
+    assert.match(reply.headers.get('content-security-policy'),
+      /default-src 'none'/, url);
+    assert.equal(reply.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(reply.headers.get('cache-control'), 'no-store');
+  }
+  const missing = await fetch(`http://127.0.0.1:${directorPort}/j/unknown`);
+  assert.equal(missing.status, 404);
+  await browser.page(`http://127.0.0.1:${directorPort}/j/${room}#${fragment}`);
+  await browser.until('Boolean(window.__join)');
+  assert.equal(await browser.evaluate('window.__join.fingerprint'),
+    expectedFingerprint);
+  // Create-room mints an owner link locally; the owner console then
+  // mints an invite from it, with no network request carrying a secret.
+  await browser.page(`http://127.0.0.1:${directorPort}/j/create`);
+  await browser.until("Boolean(window.__createReady)");
+  await browser.evaluate("document.getElementById('create').click()");
+  const created = await browser.evaluate(`window.__create && {
+    url: window.__create.url, seed: window.__create.seed,
+    fingerprint: window.__create.fingerprint }`);
+  assert.ok(created, 'owner link created in browser');
+  const seed = Buffer.from(created.seed, 'base64url');
+  const privateKey = createPrivateKey({ key: Buffer.concat([
+    Buffer.from('302e020100300506032b657004220420', 'hex'), seed]),
+    format: 'der', type: 'pkcs8' });
+  const rawOpk = createPublicKey(privateKey)
+    .export({ format: 'der', type: 'spki' }).subarray(-32);
+  const expectedOwnerFingerprint = base32(createHash('sha256')
+    .update(rawOpk).digest().subarray(0, 10));
+  assert.equal(created.fingerprint, expectedOwnerFingerprint);
+  await browser.page(`http://127.0.0.1:${directorPort}/o/${room}` +
+    created.url.slice(created.url.indexOf('#')));
+  await browser.until("Boolean(window.__ownerReady && document.getElementById('invite-status'))");
+  assert.equal(await browser.evaluate("document.getElementById('invite').disabled"),
+    false);
+  await browser.evaluate("document.getElementById('invite').click()");
+  await browser.until('Boolean(window.__owner.invite)');
+  const inviteUrl = await browser.evaluate('window.__owner.invite.url');
+  assert.match(inviteUrl, /#v=1&o=[A-Za-z0-9_-]+&n=[a-z2-7]{26}&i=/);
+  assert.deepEqual(browser.exceptions, []);
+  director.kill('SIGTERM');
+  console.log(`web-collab ok (${requests.length} static requests, director embed, create + owner console verified)`);
 } finally {
   if (browser) await browser.close();
   await new Promise((resolve) => server.close(resolve));

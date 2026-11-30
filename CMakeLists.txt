@@ -184,8 +184,11 @@ if(WITH_DIRECTOR)
     pkg_check_modules(LIBSODIUM REQUIRED IMPORTED_TARGET libsodium>=1.0.20)
     pkg_check_modules(LIBCJSON REQUIRED IMPORTED_TARGET libcjson)
     add_executable(tompouce-director director/main.c director/session.c
-        director/room.c director/store.c director/blob_store.c director/blob_http.c director/rate_limits.c src/collab_proto.c)
-    target_include_directories(tompouce-director PRIVATE include director)
+        director/room.c director/store.c director/blob_store.c director/blob_http.c
+        director/web_http.c director/rate_limits.c src/collab_proto.c)
+    target_include_directories(tompouce-director PRIVATE include director
+        "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    add_dependencies(tompouce-director embedded_web_assets)
     target_compile_options(tompouce-director PRIVATE -Wall -Wextra -Werror -pedantic)
     target_link_libraries(tompouce-director PRIVATE PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM PkgConfig::LIBCJSON m)
     add_test(NAME director_starts COMMAND tompouce-director --version)
@@ -250,6 +253,19 @@ add_custom_target(embedded_resources DEPENDS
     "${CMAKE_CURRENT_BINARY_DIR}/generated/runtime.inc"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/presets.inc"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/collab.inc")
+# Static Jam web pages (§6.4) are embedded into the director so it stays a
+# single self-hosted binary. Regenerate dist with `npm --prefix web-collab
+# run build` when the pages change.
+set(web_asset_incs "")
+foreach(asset join.html join.css join.js create.html create.js
+        owner.html owner.js manifest.json licenses.txt)
+    string(REGEX REPLACE "[./-]" "_" asset_symbol "${asset}")
+    tompouce_embed(web-collab/dist/${asset} webcollab_${asset_symbol}.inc
+        webcollab_${asset_symbol})
+    list(APPEND web_asset_incs
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/webcollab_${asset_symbol}.inc")
+endforeach()
+add_custom_target(embedded_web_assets DEPENDS ${web_asset_incs})
 
 add_library(quickjs STATIC thirdparty/quickjs/quickjs.c thirdparty/quickjs/cutils.c
     thirdparty/quickjs/libregexp.c thirdparty/quickjs/libunicode.c thirdparty/quickjs/dtoa.c)

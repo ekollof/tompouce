@@ -3,5 +3,11 @@
   "license": "AGPL-3.0-or-later",
   "private": true,
   "type": "module",
-  "scripts": {"build": "node build.mjs"}
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "esbuild": "0.25.12",
+    "libsodium-wrappers-sumo": "0.7.15"
+  }
 }

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Create a Tompouce Jam room</title>
+<link rel="stylesheet" href="/j/dist/join.css" integrity="SRI_JOIN_CSS">
+</head>
+<body>
+<main>
+  <h1>Create a Jam room</h1>
+  <p class="note">The owner secret is generated in this page and stays in the
+     link fragment. Nothing is sent to the server. Save the link: it is the
+     only way back into the room.</p>
+  <label for="host">Director host</label>
+  <input id="host" value="bakery.andrath.nl" autocomplete="off">
+  <label for="room">Room id (26 lowercase base32 characters)</label>
+  <input id="room" value="aaaaaaaaaaaaaaaaaaaaaaaaaa" autocomplete="off">
+  <div class="actions"><button id="create" type="button">Create owner link</button></div>
+  <dl id="details"></dl>
+  <p id="status" role="status"></p>
+  <a id="open" hidden>Open owner console</a>
+</main>
+<script type="module" src="/j/dist/create.js" integrity="SRI_CREATE_MJS"></script>
+</body>
+</html>

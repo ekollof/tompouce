@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tompouce Jam owner console</title>
+<link rel="stylesheet" href="/j/dist/join.css" integrity="sha384-B0QEJJ9pisXzybxqSnfwGHjXRGxLVzssAW0qddCJDy/l4Ozc6hhroEtnljJheWmY">
+</head>
+<body>
+<main>
+  <h1>Jam owner console</h1>
+  <p class="note">Invites are generated locally. Nothing (including the owner
+     seed) is sent to the server. Revoke and lock are commands for your
+     running Tompouce client, not web actions.</p>
+  <dl id="details"></dl>
+  <div class="actions"><button id="invite" type="button" disabled>Create invite link</button></div>
+  <p id="invite-status" role="status"></p>
+  <div class="actions">
+    <button id="revoke" type="button" disabled>Copy revoke command</button>
+    <button id="lock" type="button" disabled>Copy lock command</button>
+  </div>
+</main>
+<script type="module" src="/j/dist/owner.js" integrity="sha384-Igl+Q2gjIyI9mTX3KFR/nU6tS1oXlRNZ/UaA152tEmW2ENw1m8zRCob/wEFZxdBo"></script>
+</body>
+</html>

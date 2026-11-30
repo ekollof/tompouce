@@ -10,6 +10,7 @@ tests/test_websamp
 tests/test_editor
 js/node_modules/
 web/node_modules/
+web-collab/node_modules/
 __pycache__/
 *.py[cod]
 bakery-site/public/

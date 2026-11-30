@@ -1560,10 +1560,14 @@ green, docs updated. Milestones map to brief §19 phases.
       QR, CSP/SRI, assets embedded in the director. (doing: static
       `web-collab/` join landing with strict fragment parsing, non-secret
       consent summary, native tompouce:// hand-off, SRI manifest generated
-      by `build.mjs`, and `web_collab` browser harness proving CSP/SRI,
-      fingerprint vector, refusal of bad fragments and zero fragment
-      traffic; create-room, owner console, QR and director embedding still
-      pending).
+      by `build.mjs`; create-room page with pinned libsodium-wrappers-sumo
+      for local owner-key generation; owner console with local invite minting
+      and copyable revoke/lock commands; pages served from the director
+      binary via embedded `/j/*` and `/o/*` routes with the full CSP header
+      set. `web_collab` browser harness verifies CSP/SRI, fingerprint
+      vectors, create + owner invite flow and zero fragment traffic.
+      Remaining: QR codes, join-with-code page and the server-side
+      invite/lock API behind the console controls).
 - [ ] Invite lifecycle (expiry, single/multi-use, revocation, epoch binding)
       and join codes (`GET /v1/codes`, decoys, KDF limits).
 - [ ] `tompouce://` handler: `--join`, installer/AUR/AppImage registration,

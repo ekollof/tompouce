@@ -1488,6 +1488,8 @@ int main(void) {
         CHECK(tracks[0].collab_clock==1,"still aligned after tempo");
         CHECK(fabs(tracks[0].js_seconds-1.0/0.9)<1e-9,
             "seconds follow new cps");
+        CHECK(fabs(audio_get_bpm()-0.9*240.0)<1e-9,
+            "engine tempo follows room");
         CHECK(!collab_room_epoch_changed(),"epoch acknowledged");
         CHECK(tracks[0].js_anchor_cycle!=anchor0,"re-anchor moved anchors");
         fprintf(stderr,"flow: re-anchored at %.0f (0.9 cps)\n",
@@ -1520,6 +1522,7 @@ int main(void) {
         collab_clock_audio_reset();
         run_ticks_realtime(20);
         CHECK(fabs(tracks[0].js_seconds-1.0/0.7)<1e-9,"seconds restored");
+        CHECK(fabs(audio_get_bpm()-0.7*240.0)<1e-9,"engine tempo restored");
         CHECK(tracks[0].collab_clock==1,"aligned after restore");
         {
             TaggedKey keys[64];

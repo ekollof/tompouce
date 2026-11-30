@@ -913,6 +913,7 @@ static int schedule_live_javascript(double now) {
                 origin=a_at-anchor*seconds;
                 begin=end=c_now;
                 track->collab_clock=1;
+                audio_set_bpm(cps*240.0);
             }
         }
         if (track->collab_clock && trusted) {
@@ -944,6 +945,12 @@ static int schedule_live_javascript(double now) {
                 double rcps=collab_room_cps_now();
                 if (rcps>0) seconds=1.0/rcps;
                 collab_room_epoch_ack();
+            }
+            /* A tempo epoch takes effect at the audio engine as well, so
+               audio_get_bpm(), effect tempo and F4 agree with the room. */
+            if (epoch_changed) {
+                double rcps=collab_room_cps_now();
+                if (rcps>0) audio_set_bpm(rcps*240.0);
             }
         }
     }

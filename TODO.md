@@ -1420,7 +1420,14 @@ green, docs updated. Milestones map to brief §19 phases.
       anchor alignment and per-window correction (dead band, capped slew,
       re-anchor incl. tempo epochs) wired with `test_collab_flow`
       alignment and tempo re-anchor round-trips; status UI wired;
-      tempo `next`-epoch scheduling, `ping_req` and soak still pending).
+      tempo `next`-announcement pre-staging, `ping_req` and soak still
+      pending).
+- [x] Tempo epoch application (§8.5-8.6): applied clock epochs update the
+      joined epoch (c, t_us, cps, seq); the generator re-anchors at the
+      next integer cycle on change and calls `audio_set_bpm(cps*240)` at
+      the split so engine/effect tempo and F4 agree with the room.
+      `test_collab_flow` covers a 0.9/restore-0.7 tempo re-anchor
+      round-trip including engine-tempo agreement.
 - [x] Status-line `±ε` and the F4 block: `collab_clock_status()` segment
       (`…` syncing/unfitted, `⚠` past 25 ms epsilon or 200 ppm drift, else
       `⇄` plus ±epsilon) in the Jam status text, clock/audio lines in

@@ -1075,11 +1075,15 @@ int main(void) {
         }
         while (collab_doc_deltas(0,&drain)) free(drain);
     }
-    /* M4 clock sampling: Alice exchanges explicit pings with the real
-       director; the pong handler feeds the §8.2 filter. Loopback shares a
-       machine clock, so the offset must be small and epsilon tight. */
+    /* M4 clock sampling: the auto-schedule (burst on synced, 2 s cadence)
+       converges on its own; explicit pings exercise the public API on top.
+       The pong handler feeds the §8.2 filter. Loopback shares a machine
+       clock, so the offset must be small and epsilon tight. */
     {
         int i;
+        for (i=0;i<40 && !collab_clock_have_fit();i++)
+            CHECK(collab_poll(1000)>=0,"clock auto poll");
+        CHECK(collab_clock_have_fit(),"auto-schedule fitted");
         for (i=0;i<12;i++) {
             CHECK(collab_ping_send(),"clock ping send");
             CHECK(collab_poll(1000)>=0,"clock pong poll");

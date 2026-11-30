@@ -1461,9 +1461,14 @@ static double collab_awareness_last_send=0.0;
 static double collab_awareness_last_heartbeat=0.0;
 static double collab_snapshot_req_at[CP_SLOTS_MAX];
 static int collab_awareness_warned=0;
-/* M4 clock filter (§8.2-8.3): NTP-style offset/drift fit over ping rounds.
-   Explicit pings only for now; the join-burst/2 s schedule lands next. */
+/* M4 clock filter (§8.2-8.3): NTP-style offset/drift fit over ping rounds. */
 static CollabClock collab_clock;
+/* Auto-schedule (§8.2): 16-ping burst at 100 ms on synced, one ping every
+   2 s, 500 ms cadence while the filter flags a step. At most one ping per
+   pump call to stay inside the ping budget. */
+static int collab_clock_burst_left=0;
+static double collab_clock_burst_next=0.0;
+static double collab_clock_last_ping=0.0;
 static void collab_replay_free_slot(int slot) {
     size_t i;
     CollabReplay *replay;
@@ -1609,6 +1614,9 @@ static void collab_doc_session_reset(void) {
     collab_awareness_warned=0;
     memset(collab_doc_seen,0,sizeof(collab_doc_seen));
     cc_init(&collab_clock);
+    collab_clock_burst_left=0;
+    collab_clock_burst_next=0.0;
+    collab_clock_last_ping=0.0;
     collab_replay_free_all();
     for (slot=0;slot<CP_SLOTS_MAX;slot++) {
         collab_doc_known[slot]=0;
@@ -2543,6 +2551,25 @@ double collab_clock_drift(void) {
     if (!collab_clock.have_fit) return 0.0;
     return collab_clock.beta;
 }
+static void collab_clock_pump(void) {
+    double now, interval;
+    if (!collab_transport || !collab_joined_flag || !collab_synced_flag)
+        return;
+    now=now_seconds();
+    if (collab_clock_burst_left>0) {
+        if (now<collab_clock_burst_next) return;
+        if (!collab_ping_send()) return;
+        collab_clock_burst_left--;
+        collab_clock_burst_next=now+0.1;
+        collab_clock_last_ping=now;
+        return;
+    }
+    interval=collab_clock.reset_recommended?0.5:2.0;
+    if (collab_clock_last_ping!=0.0 &&
+        now-collab_clock_last_ping<interval) return;
+    if (!collab_ping_send()) return;
+    collab_clock_last_ping=now;
+}
 /* Verify and decrypt before parsing CRDT or awareness bytes. Unknown
    authors, ghosts, plaintext debug frames, stale/future epochs and ACL
    violations fail closed. */
@@ -2964,6 +2991,9 @@ static int collab_handle_text(cJSON *obj) {
             return -1;
         }
         collab_synced_flag=1;
+        collab_clock_burst_left=16;
+        collab_clock_burst_next=0.0;
+        collab_clock_pump();
         collab_awareness_pump();
         return 1;
     }
@@ -3026,11 +3056,13 @@ int collab_poll(int timeout_ms) {
     CpMsg msg;
     int rc;
     if (!collab_transport) return -1;
+    collab_clock_pump();
     collab_awareness_pump();
     rc=collab_recv_frame(&text,&bin,&binlen,timeout_ms);
     if (rc<=0) {
         free(text);
         free(bin);
+        collab_clock_pump();
         collab_awareness_pump();
         return rc;
     }

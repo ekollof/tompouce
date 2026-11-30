@@ -1046,6 +1046,175 @@ int main(void) {
             CHECK(collab_samples_bank_mismatch(2)==1,
                 "repeat stays warned");
         }
+        /* File-level sample manifests (§11.2): Bob's sealed
+           {"v":1,"entries":[...]} records store per member with per-file
+           hashes. Unknown members read -1, small caps fail closed, an
+           update replaces the store, and an unknown version drops. */
+        {
+            CsManifestEntry sent[2], got[4], one[1];
+            char *json=NULL, *b64=NULL;
+            uint8_t *enc=NULL, nonce[24];
+            size_t enclen=0, k;
+            cJSON *req=NULL;
+            int tries, n;
+            char fpath[256], gpath[256];
+            FILE *f;
+            memset(sent,0,sizeof(sent));
+            strcpy(sent[0].name,"bd");
+            sent[0].idx=0;
+            strcpy(sent[0].url,"https://example.invalid/bd0.wav");
+            memset(sent[0].sha256,0xaa,sizeof(sent[0].sha256));
+            sent[0].size=20;
+            strcpy(sent[1].name,"sd");
+            sent[1].idx=0;
+            strcpy(sent[1].url,"https://example.invalid/sd0.wav");
+            memset(sent[1].sha256,0xbb,sizeof(sent[1].sha256));
+            sent[1].size=99;
+            CHECK(collab_samples_manifest_count(2)==-1,
+                "unknown manifest -1");
+            CHECK(collab_samples_manifest_count(99)==-1,
+                "unknown member -1");
+            json=cs_manifest_build(sent,2);
+            CHECK(json!=NULL,"file manifest build");
+            for (k=0;k<sizeof(nonce);k++)
+                nonce[k]=(uint8_t)(0xf0+k);
+            CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,
+                CCR_CTRL_MANIFEST,0,bob_pk,bob_sk,nonce,
+                (const uint8_t *)json,strlen(json),&enc,
+                &enclen),"bob file manifest seal");
+            free(json);
+            b64=malloc(4*((enclen+2)/3)+1);
+            CHECK(b64!=NULL,"oom");
+            b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+            sodium_memzero(enc,enclen);
+            free(enc);
+            req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","sealed_msg");
+            cJSON_AddStringToObject(req,"enc",b64);
+            free(b64);
+            raw_send_json(&bob,req);
+            cJSON_Delete(req);
+            for (tries=0;tries<50 &&
+                    collab_samples_manifest_count(2)!=2;tries++)
+                CHECK(collab_poll(1000)>=0,"alice file manifest poll");
+            CHECK(collab_samples_manifest_count(2)==2,
+                "two file entries stored");
+            n=collab_samples_manifest(2,got,4);
+            CHECK(n==2,"file manifest copy");
+            CHECK(!strcmp(got[0].name,sent[0].name) &&
+                got[0].idx==sent[0].idx &&
+                !strcmp(got[0].url,sent[0].url) &&
+                got[0].size==sent[0].size &&
+                !memcmp(got[0].sha256,sent[0].sha256,32),
+                "first entry matches");
+            CHECK(!strcmp(got[1].name,sent[1].name) &&
+                got[1].size==sent[1].size,"second entry matches");
+            CHECK(collab_samples_manifest(2,got,1)==-1,
+                "small cap fails");
+            CHECK(collab_samples_manifest(99,got,4)==-1,
+                "unknown copy -1");
+            /* Per-file hashes verify against local bytes: a matching
+               file checks 1, one flipped byte checks 0, missing is -1. */
+            assert((size_t)snprintf(fpath,sizeof(fpath),
+                "/tmp/tompouce-flow-blob-%d.bin",(int)getpid())<
+                sizeof(fpath));
+            assert((size_t)snprintf(gpath,sizeof(gpath),
+                "/tmp/tompouce-flow-blob2-%d.bin",(int)getpid())<
+                sizeof(gpath));
+            f=fopen(fpath,"wb");
+            CHECK(f!=NULL,"blob open");
+            CHECK(fwrite("wave-bytes-0123456789",1,20,f)==20,"blob write");
+            CHECK(fclose(f)==0,"blob close");
+            {
+                CsManifestEntry local;
+                uint8_t digest[32];
+                uint64_t size=0;
+                CHECK(cs_manifest_hash_file(fpath,digest,&size)==1,
+                    "blob hash");
+                CHECK(size==20,"blob size");
+                memset(&local,0,sizeof(local));
+                strcpy(local.name,"bd");
+                local.idx=0;
+                strcpy(local.url,"https://example.invalid/bd0.wav");
+                memcpy(local.sha256,digest,sizeof(digest));
+                local.size=size;
+                CHECK(cs_manifest_check(&local,fpath)==1,
+                    "identical file matches");
+                f=fopen(fpath,"r+b");
+                CHECK(f!=NULL,"blob reopen");
+                CHECK(fseek(f,0,SEEK_SET)==0,"blob seek");
+                CHECK(fputc('W',f)=='W',"blob flip");
+                CHECK(fclose(f)==0,"blob close2");
+                CHECK(cs_manifest_check(&local,fpath)==0,
+                    "one byte flips");
+                CHECK(cs_manifest_check(&local,
+                    "/nonexistent/blob.bin")==-1,"missing file -1");
+                CHECK(cs_manifest_check(NULL,fpath)==-1,"null entry -1");
+            }
+            remove(fpath);
+            remove(gpath);
+            /* Update replaces: one entry with a new hash. */
+            memset(one,0,sizeof(one));
+            strcpy(one[0].name,"bd");
+            one[0].idx=0;
+            strcpy(one[0].url,"https://example.invalid/bd0.wav");
+            memset(one[0].sha256,0xcc,sizeof(one[0].sha256));
+            one[0].size=21;
+            json=cs_manifest_build(one,1);
+            CHECK(json!=NULL,"update build");
+            for (k=0;k<sizeof(nonce);k++)
+                nonce[k]=(uint8_t)(0xf1+k);
+            CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,
+                CCR_CTRL_MANIFEST,0,bob_pk,bob_sk,nonce,
+                (const uint8_t *)json,strlen(json),&enc,
+                &enclen),"bob update seal");
+            free(json);
+            b64=malloc(4*((enclen+2)/3)+1);
+            CHECK(b64!=NULL,"oom");
+            b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+            sodium_memzero(enc,enclen);
+            free(enc);
+            req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","sealed_msg");
+            cJSON_AddStringToObject(req,"enc",b64);
+            free(b64);
+            raw_send_json(&bob,req);
+            cJSON_Delete(req);
+            for (tries=0;tries<50 &&
+                    collab_samples_manifest_count(2)!=1;tries++)
+                CHECK(collab_poll(1000)>=0,"alice update poll");
+            CHECK(collab_samples_manifest_count(2)==1,"update replaces");
+            n=collab_samples_manifest(2,got,4);
+            CHECK(n==1 && got[0].sha256[0]==0xcc && got[0].size==21,
+                "updated hash stored");
+            /* Unknown future version drops: the store keeps the last
+               good record. */
+            {
+                const char *bad="{\"v\":2,\"entries\":[]}";
+                for (k=0;k<sizeof(nonce);k++)
+                    nonce[k]=(uint8_t)(0xf2+k);
+                CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,
+                    CCR_CTRL_MANIFEST,0,bob_pk,bob_sk,nonce,
+                    (const uint8_t *)bad,strlen(bad),&enc,
+                    &enclen),"bob bad version seal");
+                b64=malloc(4*((enclen+2)/3)+1);
+                CHECK(b64!=NULL,"oom");
+                b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+                sodium_memzero(enc,enclen);
+                free(enc);
+                req=cJSON_CreateObject();
+                cJSON_AddStringToObject(req,"t","sealed_msg");
+                cJSON_AddStringToObject(req,"enc",b64);
+                free(b64);
+                raw_send_json(&bob,req);
+                cJSON_Delete(req);
+            }
+            for (tries=0;tries<5;tries++)
+                CHECK(collab_poll(1000)>=0,"alice bad-version settle");
+            CHECK(collab_samples_manifest_count(2)==1,
+                "bad version dropped");
+            fprintf(stderr,"flow: file manifest ok (2 -> 1 entries)\n");
+        }
     }
     /* Bob's sealed eval reaches Alice, stages at the shared instant, and
        Alice's ack relays back with the director's eval_seq. */

@@ -1544,6 +1544,20 @@ static struct {
     int has_digest;
     int mismatch;
 } collab_bank_digests[COLLAB_MAX_MEMBERS];
+/* File-level sample manifests per member (§11.2): the last
+   {"v":1,"entries":[...]} record heard from each member id. Entries are
+   heap-copied (up to CS_MANIFEST_MAX_ENTRIES each); cleared on session
+   reset like the roster itself. Our own last-published manifest is kept
+   separately for member_joined re-announce. */
+static struct {
+    int used;
+    uint32_t id;
+    CsManifestEntry *entries;
+    size_t n;
+} collab_file_manifests[COLLAB_MAX_MEMBERS];
+static CsManifestEntry *collab_own_manifest=NULL;
+static size_t collab_own_manifest_n=0;
+static int collab_have_own_manifest=0;
 static int collab_am_owner=0;
 static uint8_t collab_self_pk[CCR_PK_BYTES];
 static uint8_t collab_self_sk[CCR_SK_BYTES];
@@ -1849,6 +1863,19 @@ static void collab_session_reset(void) {
     collab_self_member=0;
     collab_have_self=0;
     memset(collab_bank_digests,0,sizeof(collab_bank_digests));
+    {
+        size_t mi;
+        for (mi=0;mi<sizeof(collab_file_manifests)/
+                sizeof(collab_file_manifests[0]);mi++) {
+            free(collab_file_manifests[mi].entries);
+            memset(&collab_file_manifests[mi],0,
+                sizeof(collab_file_manifests[mi]));
+        }
+        free(collab_own_manifest);
+        collab_own_manifest=NULL;
+        collab_own_manifest_n=0;
+        collab_have_own_manifest=0;
+    }
     collab_am_owner=0;
     collab_have_keys=0;
     collab_have_roomkey=0;
@@ -3422,6 +3449,127 @@ int collab_samples_bank_mismatch(uint32_t member) {
             return collab_bank_digests[i].mismatch?1:0;
     return 0;
 }
+/* Seal and send one file manifest (shared by publish and re-announce).
+   Returns nonzero on send. */
+static int collab_samples_send_entries(const CsManifestEntry *entries,
+    size_t n) {
+    char *json=NULL, *b64=NULL;
+    uint8_t *enc=NULL;
+    size_t enclen=0;
+    cJSON *req=NULL;
+    int ok=0;
+    if (!collab_transport || !collab_joined_flag || !collab_have_keys ||
+        !collab_have_roomkey)
+        return 0;
+    json=cs_manifest_build(entries,n);
+    if (!json) return 0;
+    if (!ccr_seal_ctrl(collab_sub_ctrl,collab_roomid,
+            collab_key_epoch_value,CCR_CTRL_MANIFEST,0,collab_self_pk,
+            collab_self_sk,(const uint8_t *)json,strlen(json),&enc,
+            &enclen)) {
+        free(json);
+        return 0;
+    }
+    free(json);
+    b64=collab_b64enc(enc,enclen);
+    sodium_memzero(enc,enclen);
+    free(enc);
+    if (!b64) return 0;
+    req=cJSON_CreateObject();
+    if (!req) {
+        free(b64);
+        return 0;
+    }
+    cJSON_AddStringToObject(req,"t","sealed_msg");
+    cJSON_AddStringToObject(req,"enc",b64);
+    free(b64);
+    ok=collab_send_json(req);
+    cJSON_Delete(req);
+    if (!ok) log_console("Jam: sample manifest send failed");
+    return ok;
+}
+int collab_samples_publish(const CsManifestEntry *entries, size_t n) {
+    CsManifestEntry *copy=NULL;
+    if (n>CS_MANIFEST_MAX_ENTRIES || (!entries && n)) return 0;
+    if (n) {
+        size_t i;
+        copy=malloc(n*sizeof(*copy));
+        if (!copy) return 0;
+        for (i=0;i<n;i++) copy[i]=entries[i];
+    }
+    if (!collab_samples_send_entries(entries,n)) {
+        free(copy);
+        return 0;
+    }
+    free(collab_own_manifest);
+    collab_own_manifest=copy;
+    collab_own_manifest_n=n;
+    collab_have_own_manifest=1;
+    return 1;
+}
+/* Store one member's file manifest; repeats with identical bytes stay
+   quiet, first arrivals and changes log the entry count. */
+static void collab_samples_store(uint32_t member,
+    const CsManifestEntry *entries, size_t n) {
+    int i, at=-1;
+    char nick[64];
+    for (i=0;i<COLLAB_MAX_MEMBERS;i++)
+        if (collab_file_manifests[i].used &&
+            collab_file_manifests[i].id==member)
+            at=i;
+    if (at<0) {
+        for (i=0;i<COLLAB_MAX_MEMBERS;i++)
+            if (!collab_file_manifests[i].used) {
+                at=i;
+                break;
+            }
+        if (at<0) return;
+        memset(&collab_file_manifests[at],0,
+            sizeof(collab_file_manifests[at]));
+        collab_file_manifests[at].used=1;
+        collab_file_manifests[at].id=member;
+    } else if (collab_file_manifests[at].n==n && (!n ||
+            !memcmp(collab_file_manifests[at].entries,entries,
+                n*sizeof(*entries))))
+        return;
+    {
+        CsManifestEntry *copy=NULL;
+        if (n) {
+            copy=malloc(n*sizeof(*copy));
+            if (!copy) return;
+            memcpy(copy,entries,n*sizeof(*copy));
+        }
+        free(collab_file_manifests[at].entries);
+        collab_file_manifests[at].entries=copy;
+        collab_file_manifests[at].n=n;
+    }
+    collab_member_nick(member,nick,sizeof(nick));
+    log_console("Jam: samples: manifest from %s: %u %s",nick,
+        (unsigned)n,n==1?"entry":"entries");
+}
+int collab_samples_manifest_count(uint32_t member) {
+    int i;
+    for (i=0;i<COLLAB_MAX_MEMBERS;i++)
+        if (collab_file_manifests[i].used &&
+            collab_file_manifests[i].id==member)
+            return (int)collab_file_manifests[i].n;
+    return -1;
+}
+int collab_samples_manifest(uint32_t member, CsManifestEntry *out,
+    size_t cap) {
+    int i;
+    if (!out && cap) return -1;
+    for (i=0;i<COLLAB_MAX_MEMBERS;i++)
+        if (collab_file_manifests[i].used &&
+            collab_file_manifests[i].id==member) {
+            if (cap<collab_file_manifests[i].n) return -1;
+            if (collab_file_manifests[i].n)
+                memcpy(out,collab_file_manifests[i].entries,
+                    collab_file_manifests[i].n*sizeof(*out));
+            return (int)collab_file_manifests[i].n;
+        }
+    return -1;
+}
 static int collab_handle_sealed_msg(const cJSON *obj) {
     const cJSON *from=cJSON_GetObjectItemCaseSensitive(obj,"from");
     const cJSON *enc=cJSON_GetObjectItemCaseSensitive(obj,"enc");
@@ -3460,33 +3608,73 @@ static int collab_handle_sealed_msg(const cJSON *obj) {
     }
     free(raw);
     inner=cJSON_ParseWithLength((const char *)plain,plainlen);
-    sodium_memzero(plain,plainlen);
-    free(plain);
-    if (!inner) return 1;
-    v=cJSON_GetObjectItemCaseSensitive(inner,"v");
-    banks=cJSON_GetObjectItemCaseSensitive(inner,"banks");
-    if (!cJSON_IsNumber(v) || v->valuedouble!=1.0 ||
-        !cJSON_IsString(banks) || !banks->valuestring ||
-        strlen(banks->valuestring)!=64) {
-        cJSON_Delete(inner);
+    if (!inner) {
+        sodium_memzero(plain,plainlen);
+        free(plain);
         return 1;
     }
-    for (k=0;k<32;k++) {
-        int hi, lo;
-        char a=banks->valuestring[2*k], b=banks->valuestring[2*k+1];
-        hi=(a>='0' && a<='9')?a-'0':(a>='a' && a<='f')?a-'a'+10:
-            (a>='A' && a<='F')?a-'A'+10:-1;
-        lo=(b>='0' && b<='9')?b-'0':(b>='a' && b<='f')?b-'a'+10:
-            (b>='A' && b<='F')?b-'A'+10:-1;
-        if (hi<0 || lo<0) {
+    v=cJSON_GetObjectItemCaseSensitive(inner,"v");
+    banks=cJSON_GetObjectItemCaseSensitive(inner,"banks");
+    if (cJSON_IsString(banks)) {
+        if (!cJSON_IsNumber(v) || v->valuedouble!=1.0 ||
+            !banks->valuestring ||
+            strlen(banks->valuestring)!=64) {
             cJSON_Delete(inner);
+            sodium_memzero(plain,plainlen);
+            free(plain);
             return 1;
         }
-        digest[k]=(uint8_t)((hi<<4)|lo);
+        for (k=0;k<32;k++) {
+            int hi, lo;
+            char a=banks->valuestring[2*k], b=banks->valuestring[2*k+1];
+            hi=(a>='0' && a<='9')?a-'0':(a>='a' && a<='f')?a-'a'+10:
+                (a>='A' && a<='F')?a-'A'+10:-1;
+            lo=(b>='0' && b<='9')?b-'0':(b>='a' && b<='f')?b-'a'+10:
+                (b>='A' && b<='F')?b-'A'+10:-1;
+            if (hi<0 || lo<0) {
+                cJSON_Delete(inner);
+                sodium_memzero(plain,plainlen);
+                free(plain);
+                return 1;
+            }
+            digest[k]=(uint8_t)((hi<<4)|lo);
+        }
+        cJSON_Delete(inner);
+        sodium_memzero(plain,plainlen);
+        free(plain);
+        collab_samples_note(author,digest);
+        return 1;
     }
-    cJSON_Delete(inner);
-    collab_samples_note(author,digest);
-    return 1;
+    {
+        const cJSON *entries=cJSON_GetObjectItemCaseSensitive(inner,
+            "entries");
+        CsManifestEntry *parsed=NULL;
+        int n;
+        cJSON_Delete(inner);
+        if (!cJSON_IsNumber(v) || v->valuedouble!=1.0 ||
+            !cJSON_IsArray(entries)) {
+            sodium_memzero(plain,plainlen);
+            free(plain);
+            return 1;
+        }
+        parsed=malloc(sizeof(*parsed)*CS_MANIFEST_MAX_ENTRIES);
+        if (!parsed) {
+            sodium_memzero(plain,plainlen);
+            free(plain);
+            return 1;
+        }
+        n=cs_manifest_parse((const char *)plain,plainlen,parsed,
+            CS_MANIFEST_MAX_ENTRIES);
+        sodium_memzero(plain,plainlen);
+        free(plain);
+        if (n<0) {
+            free(parsed);
+            return 1;
+        }
+        collab_samples_store(author,parsed,(size_t)n);
+        free(parsed);
+        return 1;
+    }
 }
 static int collab_handle_eval(cJSON *obj) {
     const void *vo=obj;
@@ -3626,6 +3814,9 @@ static int collab_handle_text(cJSON *obj) {
             /* Re-announce our bank set so the newcomer learns it without
                waiting for our next eval; best effort. */
             collab_samples_announce();
+            if (collab_have_own_manifest)
+                collab_samples_send_entries(collab_own_manifest,
+                    collab_own_manifest_n);
         }
         return 1;
     }

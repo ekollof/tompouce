@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "collab_link.h"
+#include "collab_samples.h"
 /* Collab session (docs/multiplayer.md sections 6, 10, 12, 13, 18).
    Phase 0: lifecycle skeleton, transport handshake (hello/welcome) and the
    local nickname. No scheduler, compile or UI integration yet: with no room
@@ -209,6 +210,20 @@ double collab_last_eval_cycle(void);
 /* 1 when the stored bank digest for member differs from ours (0 when
    unknown: no warning without evidence). */
 int collab_samples_bank_mismatch(uint32_t member);
+/* Publish our file-level sample manifest (§11.2): the slot author maps
+   each reachable (name, idx) to the URL it loaded and the SHA-256/size
+   of the cached file. Sealed as {"v":1,"entries":[...]} type 5 under
+   slot 0 and relayed ephemerally as sealed_msg. Copies the entries for
+   member_joined re-announce; n==0 publishes (and caches) an empty
+   manifest. Returns nonzero on send. */
+int collab_samples_publish(const CsManifestEntry *entries, size_t n);
+/* Stored per-member file manifest: number of entries, or -1 when no
+   record from member has arrived yet. */
+int collab_samples_manifest_count(uint32_t member);
+/* Copy the stored manifest into out[cap]: returns the entry count, or
+   -1 when unknown or when cap is too small. */
+int collab_samples_manifest(uint32_t member, CsManifestEntry *out,
+    size_t cap);
 /* Display nick for a member: verified sealed profile, else "member-<id>".
    Returns 1 for a verified nick, 0 for the fallback. */
 int collab_member_nick(uint32_t id, char *buf, size_t cap);
@@ -426,6 +441,17 @@ static inline uint64_t collab_last_eval_seq(void) { return 0; }
 static inline double collab_last_eval_cycle(void) { return 0.0; }
 static inline int collab_samples_bank_mismatch(uint32_t member) {
     (void)member; return 0;
+}
+static inline int collab_samples_publish(
+    const CsManifestEntry *entries, size_t n) {
+    (void)entries; (void)n; return 0;
+}
+static inline int collab_samples_manifest_count(uint32_t member) {
+    (void)member; return -1;
+}
+static inline int collab_samples_manifest(uint32_t member,
+    CsManifestEntry *out, size_t cap) {
+    (void)member; (void)out; (void)cap; return -1;
 }
 static inline uint32_t collab_self_id(void) { return 0; }
 static inline int collab_member_count(void) { return 0; }

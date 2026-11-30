@@ -1498,7 +1498,10 @@ green, docs updated. Milestones map to brief §19 phases.
       record plus `cs_manifest_parse/hash/check` landed with round-trip,
       strictness and avalanche coverage; sealed type-5 announce on
       synced/member-joined plus per-member mismatch store landed with
-      `test_collab_flow` matching/diverging coverage; prefetch and
+      `test_collab_flow` matching/diverging coverage; file-level
+      `{"v":1,"entries":[...]}` publish/store/query landed with
+      `test_collab_flow` 2→1-entry update, unknown-version drop and
+      per-file hash-check coverage; prefetch and
       mismatch UI still pending).
 - [ ] Optional user-sound sharing through the director blob store as
       ciphertext, self-hosted only (D6).

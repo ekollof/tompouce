@@ -261,6 +261,11 @@ set_tests_properties(hydra_webgl PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120)
 add_test(NAME text_encoding COMMAND node js/test-text-encoding.mjs)
 set_tests_properties(text_encoding PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 30)
+add_test(NAME collab_link_vectors COMMAND node js/test-collab-link-vectors.mjs)
+set_tests_properties(collab_link_vectors PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 30)
+add_test(NAME collab_acceptance COMMAND node scripts/collab-acceptance-qa.mjs)
+set_tests_properties(collab_acceptance PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120
+    ENVIRONMENT "TOMPOUCE_DIRECTOR_BIN=$<TARGET_FILE:tompouce-director>")
 add_test(NAME web_collab COMMAND node scripts/web-collab-qa.mjs /tmp/tompouce-web-collab-qa)
 set_tests_properties(web_collab PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120)
 add_test(NAME qr_render COMMAND node scripts/qr-render-qa.mjs)

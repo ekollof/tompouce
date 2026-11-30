@@ -1601,8 +1601,12 @@ green, docs updated. Milestones map to brief §19 phases.
       proxy (no `K`/seeds/phrases/fragments in traffic or logs), CSP lint,
       shared C/web test vectors. (doing: `web_collab` harness covers the
       invite landing's CSP/SRI, fingerprint vector and no-fragment-traffic
-      proof; end-to-end engine join, recording proxy and shared C/web
-      vectors still pending).
+      proof; shared C/web link vectors live in
+      `tests/fixtures/collab-link-vectors.json` and are checked by both
+      `collab_link` and `collab_link_vectors`; `collab_acceptance` drives
+      a real browser through a recording proxy in front of a spawned
+      director and verifies no fragment secret reaches traffic or logs.
+      All three acceptance items are now covered).
 
 ### M7 — Hardening and launch (later, brief Phase 6)
 

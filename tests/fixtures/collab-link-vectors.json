@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "links": [
+    {
+      "name": "invite",
+      "url": "https://example.com:7443/j/mfrggzdfmztwq2lknnwg23tpoa#v=1&o=QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8&n=aaaqeayeaudaocajbifqydiob4&i=ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8prLrhQbzK8LIuGpTTTQvHNh5SbQv-EsiXlLyTIpZt1w&k=gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8&e=7",
+      "host": "example.com",
+      "port": 7443,
+      "room": "mfrggzdfmztwq2lknnwg23tpoa",
+      "kind": "invite",
+      "epoch": 7,
+      "opk": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "invite_id": "000102030405060708090a0b0c0d0e0f",
+      "isk": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f29acbae141bccaf0b22e1a94d34d0bc7361e526d0bfe12c89794bc9322966dd7",
+      "room_key": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "fingerprint": "zive7zzh7kxm6fxm"
+    },
+    {
+      "name": "owner",
+      "url": "https://example.com/o/mfrggzdfmztwq2lknnwg23tpoa#v=1&s=MDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8&k=gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8&e=1",
+      "host": "example.com",
+      "port": 443,
+      "room": "mfrggzdfmztwq2lknnwg23tpoa",
+      "kind": "owner",
+      "epoch": 1,
+      "owner_seed": "303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f",
+      "room_key": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+      "fingerprint": "blqcsbwjzl4xcbew"
+    }
+  ]
+}

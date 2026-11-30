@@ -1,6 +1,7 @@
 /* Jam-mode invite/owner link codec, join-handler policy and --join consent. */
 #include "collab.h"
 #include "collab_proto.h"
+#include <cjson/cJSON.h>
 #include <errno.h>
 #include <sodium.h>
 #include <stdio.h>
@@ -20,6 +21,89 @@ static void check(int ok, const char *what, int line) {
     }
 }
 #define CHECK(ok, what) check(!!(ok), what, __LINE__)
+static int hex_bytes(const char *text, uint8_t *out, size_t cap) {
+    size_t i, n=strlen(text);
+    if (n%2 || n/2>cap) return 0;
+    for (i=0;i<n/2;i++) {
+        int hi=-1, lo=-1;
+        char a=text[2*i], b=text[2*i+1];
+        hi=(a>='0'&&a<='9')?a-'0':(a>='a'&&a<='f')?a-'a'+10:
+            (a>='A'&&a<='F')?a-'A'+10:-1;
+        lo=(b>='0'&&b<='9')?b-'0':(b>='a'&&b<='f')?b-'a'+10:
+            (b>='A'&&b<='F')?b-'A'+10:-1;
+        if (hi<0 || lo<0) return 0;
+        out[i]=(uint8_t)((hi<<4)|lo);
+    }
+    return 1;
+}
+static void check_vectors(void) {
+    const char *path="tests/fixtures/collab-link-vectors.json";
+    FILE *file=fopen(path,"rb");
+    char buf[32768];
+    size_t used;
+    cJSON *root, *links, *item;
+    CHECK(file!=NULL,"vector file");
+    used=fread(buf,1,sizeof(buf)-1,file);
+    fclose(file);
+    CHECK(used>0 && used<sizeof(buf),"vector size");
+    buf[used]=0;
+    root=cJSON_Parse(buf);
+    CHECK(root!=NULL,"vector json");
+    CHECK(cJSON_GetObjectItemCaseSensitive(root,"version")->valuedouble==1.0,
+        "vector version");
+    links=cJSON_GetObjectItemCaseSensitive(root,"links");
+    CHECK(cJSON_IsArray(links),"vector links");
+    cJSON_ArrayForEach(item,links) {
+        const cJSON *field;
+        CollabLink parsed;
+        char detail[512];
+        uint8_t bytes[64];
+        char err[256]="";
+        const char *name=cJSON_GetObjectItemCaseSensitive(item,"name")->valuestring;
+        const char *url=cJSON_GetObjectItemCaseSensitive(item,"url")->valuestring;
+        if (!cl_parse_link(url,&parsed,err,sizeof(err))) {
+            fprintf(stderr,"vector %s: %s\n",url,err);
+            CHECK(0,"vector link parses");
+        }
+        field=cJSON_GetObjectItemCaseSensitive(item,"host");
+        CHECK(!strcmp(parsed.host,field->valuestring),"vector host");
+        field=cJSON_GetObjectItemCaseSensitive(item,"room");
+        CHECK(!strcmp(parsed.room,field->valuestring),"vector room");
+        field=cJSON_GetObjectItemCaseSensitive(item,"port");
+        CHECK(parsed.port==(unsigned)field->valuedouble,"vector port");
+        field=cJSON_GetObjectItemCaseSensitive(item,"epoch");
+        CHECK(parsed.epoch==(unsigned)field->valuedouble,"vector epoch");
+        field=cJSON_GetObjectItemCaseSensitive(item,"kind");
+        CHECK(parsed.kind==(field->valuestring[0]=='o'?
+            COLLAB_LINK_OWNER:COLLAB_LINK_INVITE),"vector kind");
+        field=cJSON_GetObjectItemCaseSensitive(item,"room_key");
+        CHECK(hex_bytes(field->valuestring,bytes,32) &&
+            !memcmp(bytes,parsed.room_key,32),"vector room key");
+        if (parsed.kind==COLLAB_LINK_OWNER) {
+            field=cJSON_GetObjectItemCaseSensitive(item,"owner_seed");
+            CHECK(hex_bytes(field->valuestring,bytes,32) &&
+                !memcmp(bytes,parsed.owner_seed,32),"vector owner seed");
+        } else {
+            field=cJSON_GetObjectItemCaseSensitive(item,"opk");
+            CHECK(hex_bytes(field->valuestring,bytes,32) &&
+                !memcmp(bytes,parsed.opk,32),"vector opk");
+            field=cJSON_GetObjectItemCaseSensitive(item,"invite_id");
+            CHECK(hex_bytes(field->valuestring,bytes,16) &&
+                !memcmp(bytes,parsed.invite_id,16),"vector invite id");
+            field=cJSON_GetObjectItemCaseSensitive(item,"isk");
+            CHECK(hex_bytes(field->valuestring,bytes,64) &&
+                !memcmp(bytes,parsed.isk,64),"vector invite secret");
+        }
+        CHECK(cl_describe_link(&parsed,detail,sizeof(detail)),
+            "vector description");
+        field=cJSON_GetObjectItemCaseSensitive(item,"fingerprint");
+        CHECK(strstr(detail,field->valuestring)!=NULL,"vector fingerprint");
+        (void)name;
+        cl_link_clear(&parsed);
+    }
+    cJSON_Delete(root);
+    printf("shared link vectors ok\n");
+}
 static void fixture_link(CollabLink *link) {
     uint8_t seed[32], pk[32];
     size_t i;
@@ -110,6 +194,7 @@ int main(void) {
     char *dir=mkdtemp(template), path[1024];
     const char *room="mfrggzdfmztwq2lknnwg23tpoa";
     CHECK(sodium_init()>=0,"sodium");
+    check_vectors();
     CHECK(dir!=NULL,"mkdtemp");
     CHECK(setenv("XDG_CONFIG_HOME",dir,1)==0,"config env");
     CHECK(setenv("XDG_CACHE_HOME",dir,1)==0,"cache env");

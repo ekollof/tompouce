@@ -1228,7 +1228,7 @@ green, docs updated. Milestones map to brief §19 phases.
       profile_update verify roundtrip). Typing convergence is now covered
       by the M3 shared-document flow below; `test-security` targets pass.
 
-### M3 — Rooms and identity (doing: awareness/snapshot compaction next)
+### M3 — Rooms and identity (done: awareness delivery and snapshot compaction shipped in 43248d3)
 
 - [x] Owner key storage (`rooms/<room>.json`, 0600, load-or-create) and
       per-room member keys (M0/M1).
@@ -1411,6 +1411,10 @@ green, docs updated. Milestones map to brief §19 phases.
 
 - [ ] `collab_clock.c`: offset/drift estimation, audio↔monotonic↔room-cycle
       mapping, correction policy; epoch tempo changes; `L_out` + `L_user`.
+      (doing: pure offset/drift estimator + `test_collab_clock` landed,
+      client `ping`/`pong` sampling wired with a `test_collab_flow`
+      round-trip; audio mapping, correction policy, tempo epochs,
+      auto-schedule, status UI, `ping_req` and soak still pending).
 - [ ] Status-line `±ε` and the F4 block.
 - [ ] Director-sent `ping_req`/`pong` round (replaces untrusted client-`t0`
       sampling), min-filter smoothing, 1 s lead cap retained.

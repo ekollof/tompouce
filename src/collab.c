@@ -1,4 +1,5 @@
 #include "collab.h"
+#include "collab_clock.h"
 #include "collab_crypto.h"
 #include "collab_doc.h"
 #include "collab_proto.h"
@@ -1460,6 +1461,9 @@ static double collab_awareness_last_send=0.0;
 static double collab_awareness_last_heartbeat=0.0;
 static double collab_snapshot_req_at[CP_SLOTS_MAX];
 static int collab_awareness_warned=0;
+/* M4 clock filter (§8.2-8.3): NTP-style offset/drift fit over ping rounds.
+   Explicit pings only for now; the join-burst/2 s schedule lands next. */
+static CollabClock collab_clock;
 static void collab_replay_free_slot(int slot) {
     size_t i;
     CollabReplay *replay;
@@ -1604,6 +1608,7 @@ static void collab_doc_session_reset(void) {
     memset(collab_snapshot_req_at,0,sizeof(collab_snapshot_req_at));
     collab_awareness_warned=0;
     memset(collab_doc_seen,0,sizeof(collab_doc_seen));
+    cc_init(&collab_clock);
     collab_replay_free_all();
     for (slot=0;slot<CP_SLOTS_MAX;slot++) {
         collab_doc_known[slot]=0;
@@ -2501,6 +2506,43 @@ char *collab_awareness_states(char *err, size_t errlen) {
     if (!cd_awareness_states(CD_AWARENESS_SLOT,&json,err,errlen)) return NULL;
     return json;
 }
+/* M4 clock sampling (§8.2): one explicit ping round. The director stamps
+   t1 on receipt and t2 on send; the pong handler stamps t3 and feeds the
+   filter. Auto-schedule (join burst, 2 s cadence, post-step burst) lands
+   next; callers pace explicit pings under the 4/s ping budget. */
+int collab_ping_send(void) {
+    cJSON *ping;
+    uint64_t t0;
+    if (!collab_transport || !collab_joined_flag) return 0;
+    t0=(uint64_t)(now_seconds()*1000000.0);
+    ping=cJSON_CreateObject();
+    if (!ping) return 0;
+    cJSON_AddStringToObject(ping,"t","ping");
+    cJSON_AddNumberToObject(ping,"t0",(double)t0);
+    if (!collab_send_json(ping)) {
+        cJSON_Delete(ping);
+        return 0;
+    }
+    cJSON_Delete(ping);
+    return 1;
+}
+int collab_clock_have_fit(void) {
+    return collab_clock.have_fit;
+}
+double collab_clock_offset_us(void) {
+    uint64_t now_us;
+    if (!collab_clock.have_fit) return 0.0;
+    now_us=(uint64_t)(now_seconds()*1000000.0);
+    return cc_server_time(&collab_clock,now_us)-(double)now_us;
+}
+double collab_clock_epsilon_us(void) {
+    if (!collab_clock.have_fit) return -1.0;
+    return collab_clock.epsilon;
+}
+double collab_clock_drift(void) {
+    if (!collab_clock.have_fit) return 0.0;
+    return collab_clock.beta;
+}
 /* Verify and decrypt before parsing CRDT or awareness bytes. Unknown
    authors, ghosts, plaintext debug frames, stale/future epochs and ACL
    violations fail closed. */
@@ -2952,8 +2994,27 @@ static int collab_handle_text(cJSON *obj) {
             cJSON_IsString(reason)?reason->valuestring:"");
         return -1;
     }
-    /* joined/auth_ok/welcome/pong/clock and future types: nothing to do
-       here (clock filter lands in M4). */
+    if (!strcmp(name,"pong")) {
+        const cJSON *t0=cJSON_GetObjectItemCaseSensitive(obj,"t0");
+        const cJSON *t1=cJSON_GetObjectItemCaseSensitive(obj,"t1");
+        const cJSON *t2=cJSON_GetObjectItemCaseSensitive(obj,"t2");
+        uint64_t now_us=(uint64_t)(now_seconds()*1000000.0);
+        if (!cJSON_IsNumber(t0) || !cJSON_IsNumber(t1) ||
+            !cJSON_IsNumber(t2)) return 1;
+        if (!isfinite(t0->valuedouble) || !isfinite(t1->valuedouble) ||
+            !isfinite(t2->valuedouble) || t0->valuedouble<0 ||
+            t1->valuedouble<0 || t2->valuedouble<0 ||
+            t0->valuedouble>9007199254740992.0 ||
+            t1->valuedouble>9007199254740992.0 ||
+            t2->valuedouble>9007199254740992.0 ||
+            floor(t0->valuedouble)!=t0->valuedouble ||
+            floor(t1->valuedouble)!=t1->valuedouble ||
+            floor(t2->valuedouble)!=t2->valuedouble) return 1;
+        cc_add_sample(&collab_clock,(uint64_t)t0->valuedouble,
+            (uint64_t)t1->valuedouble,(uint64_t)t2->valuedouble,now_us);
+        return 1;
+    }
+    /* joined/auth_ok/welcome/clock and future types: nothing to do here. */
     (void)name;
     return 1;
 }

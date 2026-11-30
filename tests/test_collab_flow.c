@@ -1075,6 +1075,27 @@ int main(void) {
         }
         while (collab_doc_deltas(0,&drain)) free(drain);
     }
+    /* M4 clock sampling: Alice exchanges explicit pings with the real
+       director; the pong handler feeds the §8.2 filter. Loopback shares a
+       machine clock, so the offset must be small and epsilon tight. */
+    {
+        int i;
+        for (i=0;i<12;i++) {
+            CHECK(collab_ping_send(),"clock ping send");
+            CHECK(collab_poll(1000)>=0,"clock pong poll");
+        }
+        for (i=0;i<10 && !collab_clock_have_fit();i++)
+            CHECK(collab_poll(1000)>=0,"clock fit poll");
+        CHECK(collab_clock_have_fit(),"clock filter fitted");
+        {
+            double off=collab_clock_offset_us();
+            double eps=collab_clock_epsilon_us();
+            CHECK(off>-1000000.0 && off<1000000.0,"clock offset sane");
+            CHECK(eps>=0.0 && eps<100000.0,"clock epsilon tight");
+            fprintf(stderr,"flow: clock offset %.0f us eps %.0f us drift %.2f ppm\n",
+                off,eps,collab_clock_drift()*1e6);
+        }
+    }
     /* Solos override: owner switches soloing off, both branches play;
        back on, only the solo branch plays. */
     fprintf(stderr,"flow: solos off send\n");

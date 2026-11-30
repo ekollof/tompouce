@@ -133,6 +133,14 @@ int collab_doc_redo(int slot, char *err, size_t errlen);
    Updates coalesce offline and are re-announced after reconnect. */
 int collab_awareness_set(const char *json_state, char *err, size_t errlen);
 char *collab_awareness_states(char *err, size_t errlen);
+/* M4 clock sampling (§8.2): explicit ping round, filter state getters.
+   Offset/epsilon are microseconds; drift is relative (e.g. 1e-4 = 100 ppm).
+   Epsilon is -1 until the first fit; offset/drift read 0 until then. */
+int collab_ping_send(void);
+int collab_clock_have_fit(void);
+double collab_clock_offset_us(void);
+double collab_clock_epsilon_us(void);
+double collab_clock_drift(void);
 /* 1 while a joined or resumable room session owns shared documents. */
 int collab_session_remembered(void);
 /* Editor-facing write check: current ACL while joined, last remembered ACL
@@ -311,6 +319,11 @@ static inline int collab_awareness_set(const char *json_state, char *err,
     size_t errlen) {
     (void)json_state; (void)err; (void)errlen; return 0;
 }
+static inline int collab_ping_send(void) { return 0; }
+static inline int collab_clock_have_fit(void) { return 0; }
+static inline double collab_clock_offset_us(void) { return 0.0; }
+static inline double collab_clock_epsilon_us(void) { return -1.0; }
+static inline double collab_clock_drift(void) { return 0.0; }
 static inline char *collab_awareness_states(char *err, size_t errlen) {
     (void)err; (void)errlen; return NULL;
 }

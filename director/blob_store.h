@@ -27,6 +27,9 @@ int director_blob_get(const char *room_id, const char *blob_id,
     uint8_t **data_out, size_t *len_out);
 /* Live byte total for a room (0 when disabled, unknown or empty). */
 size_t director_blob_room_bytes(const char *room_id);
+/* Validators shared with the HTTP endpoint (same gates as put/get). */
+int director_blob_room_ok(const char *room_id);
+int director_blob_id_ok(const char *blob_id);
 /* Drop a room's blobs (room deleted or reaped). */
 void director_blob_drop_room(const char *room_id);
 /* Drop everything (tests; clean shutdown). */

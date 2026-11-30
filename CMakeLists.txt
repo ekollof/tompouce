@@ -184,7 +184,7 @@ if(WITH_DIRECTOR)
     pkg_check_modules(LIBSODIUM REQUIRED IMPORTED_TARGET libsodium>=1.0.20)
     pkg_check_modules(LIBCJSON REQUIRED IMPORTED_TARGET libcjson)
     add_executable(tompouce-director director/main.c director/session.c
-        director/room.c director/store.c director/blob_store.c director/rate_limits.c src/collab_proto.c)
+        director/room.c director/store.c director/blob_store.c director/blob_http.c director/rate_limits.c src/collab_proto.c)
     target_include_directories(tompouce-director PRIVATE include director)
     target_compile_options(tompouce-director PRIVATE -Wall -Wextra -Werror -pedantic)
     target_link_libraries(tompouce-director PRIVATE PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM PkgConfig::LIBCJSON m)

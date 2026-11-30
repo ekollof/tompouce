@@ -1523,8 +1523,13 @@ green, docs updated. Milestones map to brief §19 phases.
       opt-in blob store (`director/blob_store`, 2 MiB/file and 16 MiB/room
       caps, replace accounting, per-room drop/reset, `--blob-store` flag
       default off) landed with hermetic `blob_store` cap/isolation
-      coverage; next is peer fetch transport with the missing-sound
-      fallback).
+      coverage; peer fetch transport (`PUT/GET /v1/blob/<id>?room=…`
+      with resume-token bearer auth, read-only token checks, per-room and
+      per-id validation, 2 MiB and room-cap enforcement, blobs dropped
+      with the room) landed with end-to-end `blob_http` coverage
+      (disabled-mode 404s, auth failures, cap rejects, byte-exact
+      round trip and replace, token still valid for WS resume); next is
+      client fetch integration with the missing-sound fallback).
 - [ ] Companion asset allowlist (`/assets/<room>/`, unveil-style boundary).
 - [ ] Acceptance: pre-activation prefetch proven by trace, mismatch and
       differing-locks warnings, no names/URLs/digests in director logs/store.

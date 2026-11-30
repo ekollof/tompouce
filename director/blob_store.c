@@ -27,7 +27,7 @@ int director_blob_store_enabled(void) {
 }
 /* Room ids are 26 lowercase base32 chars (same gate as the opaque
    store); blob ids are director-minted URL-safe tokens. */
-static int room_ok(const char *id) {
+int director_blob_room_ok(const char *id) {
     size_t i;
     uint8_t raw[16];
     size_t outlen=0;
@@ -40,7 +40,7 @@ static int room_ok(const char *id) {
     return cp_b32_decode(id,raw,sizeof(raw),&outlen) &&
         outlen==sizeof(raw);
 }
-static int blob_id_ok(const char *id) {
+int director_blob_id_ok(const char *id) {
     size_t i, n;
     if (!id || !(n=strlen(id)) || n>=DIRECTOR_BLOB_ID_MAX) return 0;
     for (i=0;i<n;i++) {
@@ -69,7 +69,9 @@ int director_blob_put(const char *room_id, const char *blob_id,
     Blob *b;
     uint8_t *copy=NULL;
     if (!blob_enabled) return 0;
-    if (!room_ok(room_id) || !blob_id_ok(blob_id)) return 0;
+    if (!director_blob_room_ok(room_id) ||
+        !director_blob_id_ok(blob_id))
+        return 0;
     if (!data || !len || len>DIRECTOR_BLOB_FILE_MAX) return 0;
     r=find_room(room_id,1);
     if (!r) return 0;
@@ -114,7 +116,9 @@ int director_blob_get(const char *room_id, const char *blob_id,
     if (data_out) *data_out=NULL;
     if (len_out) *len_out=0;
     if (!blob_enabled) return 0;
-    if (!room_ok(room_id) || !blob_id_ok(blob_id)) return 0;
+    if (!director_blob_room_ok(room_id) ||
+        !director_blob_id_ok(blob_id))
+        return 0;
     r=find_room(room_id,0);
     if (!r) return 0;
     for (b=r->blobs;b;b=b->next)
@@ -130,13 +134,13 @@ int director_blob_get(const char *room_id, const char *blob_id,
 }
 size_t director_blob_room_bytes(const char *room_id) {
     BlobRoom *r;
-    if (!blob_enabled || !room_ok(room_id)) return 0;
+    if (!blob_enabled || !director_blob_room_ok(room_id)) return 0;
     r=find_room(room_id,0);
     return r?r->total:0;
 }
 void director_blob_drop_room(const char *room_id) {
     BlobRoom **link, *r;
-    if (!room_ok(room_id)) return;
+    if (!director_blob_room_ok(room_id)) return;
     for (link=&blob_rooms;(r=*link);link=&r->next) {
         Blob *b, *next;
         if (strcmp(r->room,room_id)) continue;

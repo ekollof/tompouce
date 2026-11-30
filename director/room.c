@@ -1,5 +1,7 @@
 #include "room.h"
+#include "blob_store.h"
 #include <math.h>
+#include <sodium.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -61,7 +63,9 @@ DirectorRoom *director_room_create(const char *id, const uint8_t *opk,
 }
 void director_room_destroy(DirectorRoom *room) {
     unsigned slot, k;
+    char id[27];
     if (!room) return;
+    memcpy(id,room->id,sizeof(id));
     for (slot=0;slot<DIRECTOR_SLOTS_MAX;slot++) {
         DirectorSlot *state=&room->slots[slot];
         free(state->snapshot.data);
@@ -74,6 +78,8 @@ void director_room_destroy(DirectorRoom *room) {
         }
     }
     memset(room,0,sizeof(*room));
+    /* Ciphertext blobs die with the room (memory-only store). */
+    director_blob_drop_room(id);
 }
 int director_room_expired(const DirectorRoom *room, uint64_t now_us) {
     unsigned i;
@@ -135,6 +141,15 @@ void director_member_remove(DirectorRoom *room, DirectorMember *member) {
     free(member->profile);
     memset(member,0,sizeof(*member));
     room->active_us=director_now_us();
+}
+int director_member_check_resume(const DirectorMember *member,
+    const uint8_t token[32], uint64_t now_us) {
+    if (!member || !token || !member->used || !member->resume.present)
+        return 0;
+    if (now_us-member->resume.issued_us>
+        (uint64_t)DIRECTOR_RESUME_SECS*1000000u)
+        return 0;
+    return sodium_memcmp(member->resume.key,token,32)==0;
 }
 double director_cycle_at(const DirectorRoom *room, uint64_t now_us) {
     double base, delta;

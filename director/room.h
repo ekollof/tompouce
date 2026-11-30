@@ -194,6 +194,11 @@ DirectorMember *director_member_add(DirectorRoom *room, const uint8_t *pk,
 DirectorMember *director_member_by_pk(DirectorRoom *room, const uint8_t *pk);
 DirectorMember *director_member_by_id(DirectorRoom *room, uint32_t id);
 void director_member_remove(DirectorRoom *room, DirectorMember *member);
+/* Resume-token bearer check for the blob HTTP endpoint (§11.2). Returns
+   nonzero when the member holds the token live. Read-only: unlike WS
+   auth it never consumes the token, so WS resume keeps working. */
+int director_member_check_resume(const DirectorMember *member,
+    const uint8_t token[32], uint64_t now_us);
 /* Room cycle c(t) under the current epoch. */
 double director_cycle_at(const DirectorRoom *room, uint64_t now_us);
 /* Activation instant for an eval/tempo: ceil64(c(now+lead)) with

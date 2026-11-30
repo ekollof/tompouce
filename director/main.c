@@ -1,6 +1,7 @@
 /* Standalone collab director: single binary, no engine linkage.
    Speaks tompouce.collab.v1 over WebSocket; see docs/multiplayer.md. */
 #include "collab_proto.h"
+#include "blob_http.h"
 #include "blob_store.h"
 #include "session.h"
 #include "store.h"
@@ -151,6 +152,11 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
     DirectorSession *session;
     (void)user;
     switch (reason) {
+    case LWS_CALLBACK_HTTP:
+    case LWS_CALLBACK_HTTP_BODY:
+    case LWS_CALLBACK_HTTP_BODY_COMPLETION:
+    case LWS_CALLBACK_HTTP_DROP_PROTOCOL:
+        return director_blob_http(wsi,reason,in,len);
     case LWS_CALLBACK_OPENSSL_PERFORM_CLIENT_CERT_VERIFICATION:
         /* lws documents that its default callback return value would allow
            the certificate even when OpenSSL preverify failed. Enforce the
@@ -181,6 +187,8 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
         if (session->close_requested && !session->tx_head) return -1;
         break;
     case LWS_CALLBACK_CLOSED:
+        /* Pending blob uploads die with the connection. */
+        director_blob_http(wsi,reason,in,len);
         session=director_session_lookup(wsi);
         if (session) {
             director_session_closed(session,1);

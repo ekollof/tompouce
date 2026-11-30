@@ -1,0 +1,156 @@
+# Jam mode: two-machine alignment procedure (manual)
+
+Manual acceptance check for the M4 clock sync milestone
+(docs/multiplayer.md §8, Phase 3 acceptance). The automated gates cover
+loopback only (`test_collab_clock` matrix, impaired `test_collab_loopback`,
+`TOMPOUCE_COLLAB_CLOCK_SKEW` flow coverage, `TOMPOUCE_SOAK_SECONDS` soak);
+this procedure checks what loopback cannot: two independent audio clocks,
+two output backends, and the real network between them.
+
+Status: Jam mode is still work in progress and not close to working
+(see `docs/wiki/Collaborative-Jamming.md` for what exists today).
+This file currently holds only this procedure; the full user guide and
+protocol reference land with M5.
+
+## What it proves
+
+Both machines evaluate the same shared program at the same shared room
+instant. After output-latency trim (`/collab latency`), cycle-boundary
+transients rendered on the two machines coincide within 5 ms. That number
+has two independent halves; the procedure checks both:
+
+- clock agreement: both filters estimate the same director time `S(m)`
+  (read it in `/collab status`, no recording needed);
+- audio-path agreement: each machine's `S(c)` maps onto its real sound
+  card output identically (needs the recording below; this is what the
+  trim absorbs).
+
+## Prerequisites
+
+- Both machines run the same tompouce commit, built with collab support
+  (needs libcurl 8.11+ with WebSocket support).
+- A reachable director: the public Bakery server or a local
+  `tompouce-director` both machines can open a WebSocket to. LAN is best;
+  anything with stable sub-20 ms jitter works.
+- A stereo line-in recorder both machines can feed at once: a USB audio
+  interface, field recorder, or second sound card, plus two 3.5 mm cables
+  (each machine's headphone/line out into the recorder). Fallback: both
+  machines in one room and a single microphone exactly equidistant from
+  both speakers (±30 cm ≈ ±1 ms); the mic hears both clicks in one track.
+- 60 seconds of quiet per take.
+
+## 1. Join one room and settle
+
+One machine hosts (`/collab host` prints `hosting <room>` plus the
+"share the room id plus the key out of band" reminder). The other joins
+with the invite link (`/collab join <link>`) or room id plus key
+(`/collab join <room-id> <64-hex-key>`).
+
+Wait for both status bars to show the room clock segment as `⇄ ±ε`
+(e.g. `JAM:0 ⇄ ±55µs`), not `…` (still syncing, no fit yet) and not `⚠`
+(epsilon past 25 ms or drift past 200 ppm: the path is too asymmetric
+or jittery for a 5 ms claim; fix the network first).
+
+Record the baseline on each machine with `/collab status`:
+
+```text
+Jam: clock offset +0.1ms eps 0.1ms drift +3ppm
+Jam: audio rho 1.0000000
+```
+
+What good looks like on a LAN: epsilon a few hundred microseconds,
+drift well under 200 ppm, `audio rho` within a few ppm of exactly 1.
+The F4 state pane shows the same numbers on one line starting with
+`jam clock`, or `jam clock syncing…` before the first fit. Leave the
+tempo at its default while measuring.
+
+## 2. Play the click pattern
+
+The room owner evaluates one transient per cycle start in the shared
+slot 0, so both machines render identical content:
+
+```text
+$: note("c6 ~ ~ ~").s("sine").gain(.8)
+```
+
+Activation takes about a third to half a second on a LAN (the room lead
+is 250 ms floor plus measured delay plus a 350 ms compile allowance,
+capped at 1 s). A member slower than the lead activates late instead of
+stalling the room and reports it: `Jam: peer applied eval #N M ms
+late`. If you see late-by messages, the room is too slow for live
+evals; do not measure alignment off that take.
+
+## 3. Capture one stereo take
+
+Pan is not per-machine in a shared room, so keep the machines
+identifiable by channel, not by sound: machine A feeds the recorder's
+left input, machine B the right input. Record at least 60 seconds of
+the click pattern (about 30 transients at the default tempo):
+
+```sh
+pw-record --target <monitor-or-line-in> take.wav
+```
+
+Use the monitor source of the sink tompouce plays to for loopback, or
+the line-in ports for the two-machine capture. (`arecord -D <device>
+-f cd take.wav` works where PipeWire is absent.) Keep desktop
+notifications and other audio off the recorded inputs.
+
+## 4. Measure the per-cycle offset
+
+Open the take in Audacity (or any sample editor). Zoom to single
+samples at 44.1/48 kHz (≈0.02 ms per sample, far below the budget).
+For each cycle's transient pair, read the onset of the left channel
+`t_L` and of the right channel `t_R` (first sustained deviation from
+silence, same criterion both channels) and note `t_R − t_L`. The
+median over all cycles of the take is the misalignment; the sign tells
+which machine lags (positive: B lags A).
+
+Criterion: **median |offset| ≤ 5 ms.**
+
+If the two clicks are visually a single transient, the machines are
+aligned; a visible flam is the misalignment in milliseconds.
+
+## 5. Trim and re-measure
+
+The trim absorbs output latency no API reports (DACs, Bluetooth, USB
+buffering). On the lagging machine only:
+
+```text
+/collab latency +12
+```
+
+`/collab latency` alone prints the current accounting, e.g.
+`Jam: output latency 32.0ms (backend 20.0ms + trim +12ms)`.
+The trim is bounded to ±500 ms, persists per output backend, and shifts
+that machine's schedule earlier (positive trim plays earlier). Move it
+by the measured median, re-record, and confirm the median is back
+inside 5 ms. Iterate at most twice; if the number wanders instead of
+converging, the path is unstable (see below) and the take does not
+count.
+
+## 6. Troubleshooting
+
+- `…` never becomes `⇄`: no fit yet. Wait for the 16-ping join burst
+  plus a few 2 s cadence rounds. Check the director is reachable and
+  the room shows both members in `/collab status` (`Jam: member …`).
+- `⚠` or epsilon in the tens of milliseconds: asymmetric or jittery
+  route. Delay asymmetry biases each estimate by up to half the
+  asymmetry (documented in §8.7); nothing in the client can remove it.
+  Use a cleaner link.
+- `collab: re-anchored by ±N ms` in the console: normal on tempo and
+  program changes (the window re-anchors at the next integer cycle).
+  Repeated re-anchors on a steady room mean the audio fit or the
+  network fit is flapping; capture `/collab status` on both sides.
+- `Jam: peer applied eval #N M ms late`: that member compiled slower
+  than the room lead. Slow first compiles (cold caches) are normal once;
+  repeated lates invalidate the take.
+- `jam clock syncing…` in F4: same as `…` above.
+
+## Results log
+
+Record each attempt (both machines, commit, link, numbers) here:
+
+| date | A (host) | B | commit | link | eps A/B | drift A/B | median offset | trim | pass |
+|------|----------|---|--------|------|---------|------------|---------------|------|------|
+|      |          |   |        |      |         |            |               |      |      |

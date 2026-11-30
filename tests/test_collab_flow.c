@@ -27,6 +27,7 @@
 #include "collab_doc.h"
 #include "collab_proto.h"
 #include "collab_samples.h"
+#include "sound_store.h"
 #include "track.h"
 #include "websamp.h"
 #define TEST_ROOM "mfrggzdfmztwq2lknnwg23tpoa"
@@ -44,6 +45,7 @@ static pid_t test_child=-1;
 static pid_t test_proxy=-1;
 static char test_keypath[1024]="";
 static char test_proxy_ready[1024]="";
+static char test_sound_root[128]="";
 static void test_cleanup(void) {
     if (test_proxy>0) {
         kill(test_proxy,15);
@@ -57,6 +59,10 @@ static void test_cleanup(void) {
     }
     if (test_keypath[0]) unlink(test_keypath);
     if (test_proxy_ready[0]) unlink(test_proxy_ready);
+    if (test_sound_root[0]) {
+        (void)rmdir(test_sound_root);
+        test_sound_root[0]=0;
+    }
 }
 static void check(int ok, const char *what, int line) {
     if (!ok) {
@@ -761,6 +767,13 @@ int main(void) {
         return 0;
     }
     if (atexit(test_cleanup)!=0) return 1;
+    /* Redirect the sound store for the whole process: the import hook
+       runs on every eval, so it must never touch the user's config. */
+    (void)snprintf(test_sound_root,sizeof(test_sound_root),
+        "/tmp/tompouce-flow-sounds-XXXXXX");
+    CHECK(mkdtemp(test_sound_root)!=NULL,"sound root");
+    CHECK(setenv("TOMPOUCE_TEST_SOUND_ROOT",test_sound_root,1)==0,
+        "sound root env");
     keyfd=mkstemp(keypath);
     CHECK(keyfd>=0,"mkstemp");
     /* Admission key pinned by the brief: kdf(room_key, id 0, "tpcadm01"). */
@@ -1457,6 +1470,86 @@ int main(void) {
             fprintf(stderr,"flow: blob fetch ok (verify-then-surface)\n");
         }
     }
+    /* Hook wiring (§11.2/11.3): Bob publishes a file manifest with one
+       entry backed by his blob map and one unbacked entry, plus the
+       ciphertext PUT. The next eval's pre-activation hook imports the
+       verified bytes into the user store and records the other entry
+       as missing; the UI query APIs must show exactly that. */
+    {
+        static const uint8_t shared[]="shared-bytes-0123456789";
+        CsManifestEntry entries[2];
+        CsBlobEntry maps[1];
+        uint8_t digest[32], other[32], *enc=NULL;
+        char *json=NULL, *b64=NULL, path[1400];
+        cJSON *req=NULL;
+        size_t enclen=0, k;
+        int tries, n;
+        const char *dirs[]={"sounds","sounds/assets"};
+        for (k=0;k<2;k++) {
+            (void)snprintf(path,sizeof(path),"%s/%s",test_sound_root,
+                dirs[k]);
+            CHECK(mkdir(path,0700)==0 || errno==EEXIST,"sound dir");
+        }
+        crypto_hash_sha256(digest,shared,sizeof(shared));
+        memset(other,0x77,sizeof(other));
+        CHECK(collab_samples_missing_count()==0,"no missing yet");
+        CHECK(bob_blob_put(url,bob_resume_b64,"sh1",shared,
+            sizeof(shared))==200,"bob shared put");
+        memset(entries,0,sizeof(entries));
+        (void)snprintf(entries[0].name,sizeof(entries[0].name),
+            "%s","missone");
+        (void)snprintf(entries[0].url,sizeof(entries[0].url),"%s",
+            "https://example.invalid/miss.wav");
+        memcpy(entries[0].sha256,other,32);
+        entries[0].size=10;
+        (void)snprintf(entries[1].name,sizeof(entries[1].name),
+            "%s","shared");
+        entries[1].idx=0;
+        (void)snprintf(entries[1].url,sizeof(entries[1].url),"%s",
+            "https://example.invalid/shared.wav");
+        memcpy(entries[1].sha256,digest,32);
+        entries[1].size=sizeof(shared);
+        memset(maps,0,sizeof(maps));
+        memcpy(maps[0].sha256,digest,32);
+        (void)snprintf(maps[0].blob,sizeof(maps[0].blob),"%s","sh1");
+        /* Publish manifest then blob map; both sealed type 5. */
+        for (k=0;k<2;k++) {
+            json=k?cs_blobmap_build(maps,1):
+                cs_manifest_build(entries,2);
+            CHECK(json!=NULL,"hook record build");
+            {
+                uint8_t nonce[24];
+                for (size_t j=0;j<sizeof(nonce);j++)
+                    nonce[j]=(uint8_t)((k?0xfa:0xf9)+j);
+                CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,
+                    CCR_CTRL_MANIFEST,0,bob_pk,bob_sk,nonce,
+                    (const uint8_t *)json,strlen(json),&enc,
+                    &enclen),"hook record seal");
+            }
+            free(json);
+            b64=malloc(4*((enclen+2)/3)+1);
+            CHECK(b64!=NULL,"oom");
+            b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+            sodium_memzero(enc,enclen);
+            free(enc);
+            enc=NULL;
+            req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","sealed_msg");
+            cJSON_AddStringToObject(req,"enc",b64);
+            free(b64);
+            raw_send_json(&bob,req);
+            cJSON_Delete(req);
+        }
+        for (tries=0;tries<50;tries++) {
+            CHECK(collab_poll(1000)>=0,"hook records poll");
+            n=collab_samples_manifest_count(2);
+            if (n==2 && collab_samples_blobmap_count(2)==1) break;
+        }
+        CHECK(n==2 && collab_samples_blobmap_count(2)==1,
+            "hook records stored");
+        /* The next Bob eval (sent below) drives the hook; assertions
+           follow 'alice applied' in the block below. */
+    }
     /* Bob's sealed eval reaches Alice, stages at the shared instant, and
        Alice's ack relays back with the director's eval_seq. */
     char *bob_good_enc=NULL;
@@ -1506,6 +1599,7 @@ int main(void) {
         (unsigned long long)eval_seq);
     {
         int tries, checked0, fetched0, mism0, wcalls0, wok0;
+        int checked1, fetched1, mism1, wcalls1, wok1;
         collab_samples_prefetch_stats(&checked0,&fetched0,&mism0);
         websamp_prefetch_stats(&wcalls0,&wok0);
         for (tries=0;tries<50 && collab_last_eval_seq()<eval_seq;tries++)
@@ -1515,7 +1609,6 @@ int main(void) {
            1-entry file manifest was checked (example.invalid misses the
            fetch, so staging proceeds on the lazy-load path). */
         {
-            int checked1, fetched1, mism1, wcalls1, wok1;
             collab_samples_prefetch_stats(&checked1,&fetched1,&mism1);
             websamp_prefetch_stats(&wcalls1,&wok1);
             CHECK(checked1>checked0,"prefetch hook checked manifest");
@@ -1524,6 +1617,40 @@ int main(void) {
                 "fetched %d->%d mismatch %d->%d websamp %d->%d\n",
                 checked0,checked1,fetched0,fetched1,mism0,mism1,
                 wcalls0,wcalls1);
+        }
+        /* Blob fallback ran: verified bytes imported into the user
+           store, and the unbacked entry surfaced as a missing sound. */
+        {
+            char fpath[1400];
+            uint8_t got[sizeof("shared-bytes-0123456789")];
+            FILE *f;
+            uint32_t mem[32];
+            char names[32][64];
+            int idxs[32], n, found=0, k;
+            CHECK(fetched1>fetched0,"blob fetched and imported");
+            CHECK(user_sounds_slot_count("shared")==1,
+                "shared slot imported");
+            CHECK(user_sounds_slot_file("shared",0,fpath,
+                sizeof(fpath))==1,"imported path resolves");
+            f=fopen(fpath,"rb");
+            CHECK(f!=NULL,"imported file open");
+            CHECK(fread(got,1,sizeof(got),f)==sizeof(got),
+                "imported bytes");
+            CHECK(!memcmp(got,"shared-bytes-0123456789",sizeof(got)),
+                "imported bytes exact");
+            CHECK(fclose(f)==0,"imported file close");
+            CHECK(collab_samples_missing_count()==1,
+                "one missing sound recorded");
+            n=collab_samples_missing(mem,names,idxs,32);
+            CHECK(n==1,"missing list copy");
+            for (k=0;k<n;k++)
+                if (mem[k]==2 && !strcmp(names[k],"missone") &&
+                    idxs[k]==0)
+                    found=1;
+            CHECK(found,"missing entry is (2,missone,0)");
+            CHECK(collab_samples_any_mismatch()==1,
+                "missing sound warns in UI");
+            fprintf(stderr,"flow: hook import + missing ok\n");
         }
     }
     fprintf(stderr,"flow: alice applied\n");

@@ -1537,9 +1537,14 @@ green, docs updated. Milestones map to brief §19 phases.
       ws→http derivation under the transport policy, resume bearer, 2 MiB
       bound, size+SHA-256 verify-before-surface) landed with
       `test_collab_flow` byte-exact, unknown-id, tampered-bytes and
-      oversize-claim coverage; next is hook wiring (fetch on miss when
-      the author's map names a blob), user-store import, and the
-      missing-sound fallback UI).
+      oversize-claim coverage; hook wiring (`collab_samples_fetch_blob()`
+      on URL-miss via the author's sealed blob map), verified-bytes
+      import (`user_sounds_import_bytes()` hash-addressed, confined,
+      atomic index.json, next-slot-only), and bounded missing-sound
+      list with `⚠samples` status bar plus `/collab status` detail all
+      landed with `test_user_sounds` importer coverage and
+      `test_collab_flow` hook import + missing coverage; remaining is
+      companion asset allowlist and the acceptance trace).
 - [ ] Companion asset allowlist (`/assets/<room>/`, unveil-style boundary).
 - [ ] Acceptance: pre-activation prefetch proven by trace, mismatch and
       differing-locks warnings, no names/URLs/digests in director logs/store.

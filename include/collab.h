@@ -256,7 +256,13 @@ void collab_samples_prefetch_stats(int *checked, int *fetched,
 int collab_samples_entry_mismatch_count(void);
 int collab_samples_entry_mismatches(uint32_t *members, char names[][64],
     int *idxs, int cap);
-/* 1 when any bank-set or per-entry sample verdict currently warns. */
+/* Unresolved user sounds: (member, name, idx) entries the author's
+   manifest names but which are neither local nor fetchable yet. Count
+   and bounded copy helper (cap<=0 or all-NULL outputs read 0). */
+int collab_samples_missing_count(void);
+int collab_samples_missing(uint32_t *members, char names[][64],
+    int *idxs, int cap);
+/* 1 when any bank-set, mismatch or missing verdict currently warns. */
 int collab_samples_any_mismatch(void);
 /* Display nick for a member: verified sealed profile, else "member-<id>".
    Returns 1 for a verified nick, 0 for the fallback. */
@@ -514,6 +520,11 @@ static inline void collab_samples_prefetch_stats(int *checked, int *fetched,
 }
 static inline int collab_samples_entry_mismatch_count(void) { return 0; }
 static inline int collab_samples_entry_mismatches(uint32_t *members,
+    char names[][64], int *idxs, int cap) {
+    (void)members; (void)names; (void)idxs; (void)cap; return 0;
+}
+static inline int collab_samples_missing_count(void) { return 0; }
+static inline int collab_samples_missing(uint32_t *members,
     char names[][64], int *idxs, int cap) {
     (void)members; (void)names; (void)idxs; (void)cap; return 0;
 }

@@ -4889,6 +4889,19 @@ static void collab_status_console(void) {
                     mn[k],mi[k],nick);
             }
         }
+        {
+            uint32_t mm[32];
+            char mn[32][64];
+            int mi[32], gotn, k;
+            log_console("Jam: samples missing=%d",
+                collab_samples_missing_count());
+            gotn=collab_samples_missing(mm,mn,mi,32);
+            for (k=0;k<gotn;k++) {
+                collab_member_nick(mm[k],nick,sizeof(nick));
+                log_console("Jam: missing sound %s:%d from %s",
+                    mn[k],mi[k],nick);
+            }
+        }
     }
     ns=collab_room_slots(slots,16);
     for (i=0;i<ns;i++) {

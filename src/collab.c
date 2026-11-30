@@ -5,6 +5,7 @@
 #include "collab_proto.h"
 #include "collab_samples.h"
 #include "collab_transport.h"
+#include "sound_store.h"
 #include "websamp.h"
 #include "common.h"
 #include "javascript.h"
@@ -1591,6 +1592,16 @@ static struct {
     char name[CS_MANIFEST_NAME_MAX];
     int idx;
 } collab_sample_mismatches[COLLAB_SAMPLE_MISMATCH_MAX];
+/* User-sound entries we could not resolve (§11.2): the author's blob
+   map has no entry, the fetch failed, or the slot cannot be imported
+   yet. Bounded; surfaced as "⚠ missing sounds" in the UI. */
+#define COLLAB_SAMPLE_MISSING_MAX 32
+static struct {
+    int used;
+    uint32_t member;
+    char name[CS_MANIFEST_NAME_MAX];
+    int idx;
+} collab_sample_missing[COLLAB_SAMPLE_MISSING_MAX];
 static int collab_am_owner=0;
 static uint8_t collab_self_pk[CCR_PK_BYTES];
 static uint8_t collab_self_sk[CCR_SK_BYTES];
@@ -1897,6 +1908,7 @@ static void collab_session_reset(void) {
     collab_have_self=0;
     memset(collab_bank_digests,0,sizeof(collab_bank_digests));
     memset(collab_sample_mismatches,0,sizeof(collab_sample_mismatches));
+    memset(collab_sample_missing,0,sizeof(collab_sample_missing));
     {
         size_t mi;
         for (mi=0;mi<sizeof(collab_file_manifests)/
@@ -3899,6 +3911,11 @@ static void collab_samples_forget_member(uint32_t member) {
             collab_sample_mismatches[i].member==member)
             memset(&collab_sample_mismatches[i],0,
                 sizeof(collab_sample_mismatches[i]));
+    for (i=0;i<COLLAB_SAMPLE_MISSING_MAX;i++)
+        if (collab_sample_missing[i].used &&
+            collab_sample_missing[i].member==member)
+            memset(&collab_sample_missing[i],0,
+                sizeof(collab_sample_missing[i]));
 }
 /* Record one mismatch; duplicates stay quiet, overflow drops (the
    aggregate counter still advances). */
@@ -3941,6 +3958,63 @@ int collab_samples_entry_mismatch_count(void) {
         if (collab_sample_mismatches[i].used) n++;
     return n;
 }
+/* Record one unresolved (member,name,idx); duplicates stay quiet. */
+static void collab_samples_note_missing(uint32_t member,
+    const char *name, int idx) {
+    int i, free_at=-1;
+    if (!name) return;
+    for (i=0;i<COLLAB_SAMPLE_MISSING_MAX;i++) {
+        if (collab_sample_missing[i].used &&
+            collab_sample_missing[i].member==member &&
+            collab_sample_missing[i].idx==idx &&
+            !strncmp(collab_sample_missing[i].name,name,
+                CS_MANIFEST_NAME_MAX))
+            return;
+        if (!collab_sample_missing[i].used && free_at<0) free_at=i;
+    }
+    if (free_at<0) return;
+    memset(&collab_sample_missing[free_at],0,
+        sizeof(collab_sample_missing[free_at]));
+    collab_sample_missing[free_at].used=1;
+    collab_sample_missing[free_at].member=member;
+    (void)snprintf(collab_sample_missing[free_at].name,
+        sizeof(collab_sample_missing[free_at].name),"%s",name);
+    collab_sample_missing[free_at].idx=idx;
+}
+static void collab_samples_clear_missing(uint32_t member,
+    const char *name, int idx) {
+    int i;
+    if (!name) return;
+    for (i=0;i<COLLAB_SAMPLE_MISSING_MAX;i++)
+        if (collab_sample_missing[i].used &&
+            collab_sample_missing[i].member==member &&
+            collab_sample_missing[i].idx==idx &&
+            !strncmp(collab_sample_missing[i].name,name,
+                CS_MANIFEST_NAME_MAX))
+            memset(&collab_sample_missing[i],0,
+                sizeof(collab_sample_missing[i]));
+}
+int collab_samples_missing_count(void) {
+    int i, n=0;
+    for (i=0;i<COLLAB_SAMPLE_MISSING_MAX;i++)
+        if (collab_sample_missing[i].used) n++;
+    return n;
+}
+int collab_samples_missing(uint32_t *members, char names[][64],
+    int *idxs, int cap) {
+    int i, n=0;
+    if ((!members && !names && !idxs) || cap<=0) return 0;
+    for (i=0;i<COLLAB_SAMPLE_MISSING_MAX && n<cap;i++) {
+        if (!collab_sample_missing[i].used) continue;
+        if (members) members[n]=collab_sample_missing[i].member;
+        if (names)
+            (void)snprintf(names[n],64,"%s",
+                collab_sample_missing[i].name);
+        if (idxs) idxs[n]=collab_sample_missing[i].idx;
+        n++;
+    }
+    return n;
+}
 int collab_samples_entry_mismatches(uint32_t *members, char names[][64],
     int *idxs, int cap) {
     int i, n=0;
@@ -3963,7 +4037,30 @@ int collab_samples_any_mismatch(void) {
         if (collab_bank_digests[i].used &&
             collab_bank_digests[i].mismatch)
             return 1;
-    return collab_samples_entry_mismatch_count()>0;
+    if (collab_samples_entry_mismatch_count()>0 ||
+        collab_samples_missing_count()>0)
+        return 1;
+    return 0;
+}
+/* Look up the blob id a member published for sha256. Uses the bounded
+   per-member store; no digest or blob id is ever logged. */
+static int collab_samples_blob_for(uint32_t member,
+    const uint8_t sha256[32], char out[CS_BLOB_ID_MAX]) {
+    CsBlobEntry *entries;
+    int n, at, found=0;
+    if (!out || !sha256) return 0;
+    entries=malloc(sizeof(*entries)*CS_BLOB_MAX_ENTRIES);
+    if (!entries) return 0;
+    n=collab_samples_blobmap(member,entries,CS_BLOB_MAX_ENTRIES);
+    if (n>=0) {
+        at=cs_blobmap_find(entries,(size_t)n,sha256);
+        if (at>=0) {
+            (void)snprintf(out,CS_BLOB_ID_MAX,"%s",entries[at].blob);
+            found=1;
+        }
+    }
+    free(entries);
+    return found;
 }
 /* Pre-activation prefetch (§11.3) trace counters: entries checked,
    downloads that succeeded, hash/size mismatches seen. */
@@ -4005,11 +4102,8 @@ static void collab_samples_prefetch_hook(void) {
             uint8_t digest[32];
             uint64_t size=0;
             collab_prefetch_checked++;
-            if (!websamp_url_allowed(en->url)) {
-                log_console("Jam: samples: prefetch skip %s:%d "
-                    "(URL not allowed)",en->name,en->idx);
-                continue;
-            }
+            /* A local hit is authoritative; verify it against the
+               manifest, clear the missing verdict on success. */
             if (websamp_cached_path(en->url,path,sizeof(path))) {
                 if (!cs_manifest_hash_file(path,digest,&size) ||
                     size!=en->size || memcmp(digest,en->sha256,32)) {
@@ -4022,32 +4116,75 @@ static void collab_samples_prefetch_hook(void) {
                 } else {
                     collab_samples_clear_entry_mismatch(owner,en->name,
                         en->idx);
+                    collab_samples_clear_missing(owner,en->name,en->idx);
                 }
                 continue;
             }
-            if (!websamp_prefetch(en->url)) {
-                log_console("Jam: samples: prefetch miss %s:%d "
-                    "(still lazy-loads)",en->name,en->idx);
+            if (websamp_url_allowed(en->url) &&
+                websamp_prefetch(en->url) &&
+                websamp_cached_path(en->url,path,sizeof(path))) {
+                collab_prefetch_fetched++;
+                if (!cs_manifest_hash_file(path,digest,&size) ||
+                    size!=en->size || memcmp(digest,en->sha256,32)) {
+                    collab_prefetch_mismatch++;
+                    collab_samples_note_entry_mismatch(owner,en->name,
+                        en->idx);
+                    log_console("Jam: samples: mismatch %s:%d "
+                        "(downloaded file differs from manifest)",
+                        en->name,en->idx);
+                } else {
+                    collab_samples_clear_entry_mismatch(owner,en->name,
+                        en->idx);
+                    collab_samples_clear_missing(owner,en->name,en->idx);
+                }
                 continue;
             }
-            collab_prefetch_fetched++;
-            if (!websamp_cached_path(en->url,path,sizeof(path))) {
-                log_console("Jam: samples: prefetch miss %s:%d "
-                    "(downloaded file not in cache)",en->name,en->idx);
-                continue;
+            /* Shared user sounds: the author's sealed blob map names
+               the exact bytes. Fetch by id, re-verify in the import,
+               then append the next slot. No URL or digest is logged. */
+            {
+                char blob_id[CS_BLOB_ID_MAX], ext[8];
+                const char *dot;
+                uint8_t *data=NULL;
+                size_t len=0, k;
+                int imported=0;
+                if (collab_samples_blob_for(owner,en->sha256,blob_id) &&
+                    collab_samples_fetch_blob(blob_id,en->sha256,
+                        en->size,&data,&len)) {
+                    dot=strrchr(en->url,'.');
+                    ext[0]=0;
+                    if (dot && dot[1] && strlen(dot+1)<sizeof(ext)) {
+                        for (k=1;dot[k];k++) {
+                            unsigned char c=(unsigned char)dot[k];
+                            if (!(c>='a' && c<='z') &&
+                                !(c>='A' && c<='Z') &&
+                                !(c>='0' && c<='9'))
+                                break;
+                        }
+                        if (dot[k]==0)
+                            (void)snprintf(ext,sizeof(ext),"%s",dot+1);
+                    }
+                    if (!ext[0])
+                        (void)snprintf(ext,sizeof(ext),"%s","wav");
+                    imported=user_sounds_import_bytes(en->name,en->idx,
+                        ext,data,len,en->sha256);
+                    sodium_memzero(data,len);
+                    free(data);
+                    if (imported==1) {
+                        collab_prefetch_fetched++;
+                        collab_samples_clear_missing(owner,en->name,
+                            en->idx);
+                        collab_samples_clear_entry_mismatch(owner,
+                            en->name,en->idx);
+                        log_console("Jam: samples: imported %s:%d",
+                            en->name,en->idx);
+                        continue;
+                    }
+                }
             }
-            if (!cs_manifest_hash_file(path,digest,&size) ||
-                size!=en->size || memcmp(digest,en->sha256,32)) {
-                collab_prefetch_mismatch++;
-                collab_samples_note_entry_mismatch(owner,en->name,
-                    en->idx);
-                log_console("Jam: samples: mismatch %s:%d "
-                    "(downloaded file differs from manifest)",en->name,
-                    en->idx);
-            } else {
-                collab_samples_clear_entry_mismatch(owner,en->name,
-                    en->idx);
-            }
+            collab_samples_note_missing(owner,en->name,en->idx);
+            log_console("Jam: samples: missing %s:%d "
+                "(still lazy-loads)",en->name,en->idx);
         }
     }
 }

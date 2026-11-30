@@ -4,6 +4,7 @@
    here: a stable (name, idx) identity plus the bytes to hash. */
 #include "sound_store.h"
 #include <assert.h>
+#include <sodium.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,6 +79,81 @@ int main(void) {
     assert(user_sounds_slot_file("fixture",0,got,4)==-1);
     /* Case-insensitive name lookup matches acquire. */
     assert(user_sounds_acquire("FIXTURE",0,60)>=0);
+    /* Verified-bytes import into a fresh scratch store: creates the
+       group, hash-addresses the asset, rewrites index.json atomically,
+       and reloads. Out-of-order slots and hash mismatches fail closed. */
+    {
+        char iroot[]="/tmp/tompouce-import-store-XXXXXX", ipath[1400];
+        const char *saved2=getenv("XDG_CONFIG_HOME");
+        char *saved2copy=saved2?strdup(saved2):NULL;
+        uint8_t bytes[24], digest[32], wrong[32];
+        char hex[65], resolved[1400];
+        size_t i;
+        const char *dirs2[]={"tompouce","tompouce/sounds",
+            "tompouce/sounds/assets"};
+        assert(!saved2 || saved2copy!=NULL);
+        assert(mkdtemp(iroot) && setenv("XDG_CONFIG_HOME",iroot,1)==0);
+        for (i=0;i<3;i++) {
+            snprintf(ipath,sizeof(ipath),"%s/%s",iroot,dirs2[i]);
+            assert(mkdir(ipath,0700)==0);
+        }
+        for (i=0;i<sizeof(bytes);i++) bytes[i]=(uint8_t)(0x30+i);
+        crypto_hash_sha256(digest,bytes,sizeof(bytes));
+        memset(wrong,0xee,sizeof(wrong));
+        assert(user_sounds_import_bytes("shared",0,"wav",bytes,
+            sizeof(bytes),wrong)==-1 && "hash mismatch rejected");
+        assert(user_sounds_slot_count("shared")==-1 &&
+            "no group after failure");
+        assert(user_sounds_import_bytes("shared",1,"wav",bytes,
+            sizeof(bytes),digest)==0 && "out-of-order ignored");
+        assert(user_sounds_import_bytes("shared",0,"wav",bytes,
+            sizeof(bytes),digest)==1 && "slot 0 imported");
+        assert(user_sounds_slot_count("shared")==1);
+        assert(user_sounds_slot_file("shared",0,resolved,
+            sizeof(resolved))==1);
+        {
+            unsigned k;
+            static const char digits[]="0123456789abcdef";
+            for (k=0;k<32;k++) {
+                hex[2*k]=digits[digest[k]>>4];
+                hex[2*k+1]=digits[digest[k]&15];
+            }
+            hex[64]=0;
+        }
+        assert(strstr(resolved,hex)!=NULL &&
+            strstr(resolved,".wav")!=NULL && "hash-addressed asset");
+        {
+            FILE *f=fopen(resolved,"rb");
+            uint8_t got[sizeof(bytes)];
+            assert(f!=NULL);
+            assert(fread(got,1,sizeof(got),f)==sizeof(got));
+            assert(!memcmp(got,bytes,sizeof(got)) && "bytes exact");
+            assert(fclose(f)==0);
+        }
+        assert(user_sounds_import_bytes("shared",1,"wav",bytes,
+            sizeof(bytes),digest)==1 && "slot 1 appended");
+        assert(user_sounds_slot_count("shared")==2);
+        assert(user_sounds_import_bytes("shared",1,"wav",bytes,
+            sizeof(bytes),digest)==0 && "duplicate ignored");
+        assert(user_sounds_import_bytes("shared",2,"ogg",bytes,
+            sizeof(bytes),digest)==-1 && "bad extension");
+        assert(user_sounds_import_bytes(NULL,0,"wav",bytes,
+            sizeof(bytes),digest)==-1 && "bad name");
+        /* Teardown of the second store. */
+        assert(!unlink(resolved));
+        snprintf(ipath,sizeof(ipath),"%s/tompouce/sounds/index.json",
+            iroot);
+        assert(!unlink(ipath));
+        for (i=3;i-->0;) {
+            snprintf(ipath,sizeof(ipath),"%s/%s",iroot,dirs2[i]);
+            assert(!rmdir(ipath));
+        }
+        assert(!rmdir(iroot));
+        assert(saved2copy?!setenv("XDG_CONFIG_HOME",saved2copy,1):
+            !unsetenv("XDG_CONFIG_HOME"));
+        free(saved2copy);
+        user_sounds_reload();
+    }
     /* Teardown restores the environment exactly. */
     snprintf(path,sizeof(path),"%s/tompouce/sounds/index.json",root);
     assert(!unlink(path));

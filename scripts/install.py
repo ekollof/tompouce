@@ -35,7 +35,9 @@ STAGED_FILES = ('CMakeLists.txt', 'README.md', 'LICENSE', 'NOTICE', 'strudeltuto
 RUNTIME_FILES = [
     'tompouce', 'alsoft.conf', 'README.md', 'LICENSE', 'NOTICE', 'scripts/companion.py', 'scripts/sound_import.py', 'scripts/query-worker.mjs',
     'scripts/banks.lock.json', 'scripts/gm-webaudiofont.lock.json',
-    'scripts/tompoucectl.py', 'scripts/install-daemon.py', 'systemd/tompouce-daemon.service.in',
+    'scripts/tompoucectl.py', 'scripts/install-daemon.py', 'scripts/qr-render.mjs',
+    'systemd/tompouce-daemon.service.in',
+    'web-collab/dist/qr.js', 'web-collab/dist/licenses.txt',
     'web/index.html', 'web/hydra.html', 'web/hydra.js', 'web/dist/patterns.js',
     'web/companion.js', 'web/sounds.js', 'web/companion.css',
     'web/dist/editor.js', 'web/dist/licenses.txt', 'js/dist/licenses.txt',
@@ -631,7 +633,7 @@ def main(argv=None):
             for name in STAGED_FILES:
                 shutil.copy2(SOURCE / name, build / name)
             ignore = shutil.ignore_patterns('*.o', '*.d', '*.inc', 'node_modules', '__pycache__', '.git')
-            for relative in ('cmake', 'src', 'include', 'thirdparty', 'js/dist', 'web'):
+            for relative in ('cmake', 'src', 'include', 'thirdparty', 'js/dist', 'web', 'web-collab'):
                 shutil.copytree(SOURCE / relative, build / relative, ignore=ignore)
             directory(build / 'tests')
             shutil.copy2(SOURCE / 'tests/test_install_runtime.c',build / 'tests/test_install_runtime.c')

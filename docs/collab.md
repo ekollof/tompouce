@@ -9,8 +9,44 @@ two output backends, and the real network between them.
 
 Status: Jam mode is still work in progress and not close to working
 (see `docs/wiki/Collaborative-Jamming.md` for what exists today).
-This file currently holds only this procedure; the full user guide and
-protocol reference land with M5.
+This file currently holds the manual procedure plus a short user guide;
+the protocol reference remains in `docs/multiplayer.md`.
+
+## User guide (current build)
+
+Jam mode is still experimental. Do not use it for anything you cannot
+repeat from a fresh room. The director sees room ids, timing and sealed
+ciphertext; it never sees your code, note history, nicks or invite secrets.
+
+**Host a room.** In Tompouce, run `/collab host`, then `/collab status`
+to read the room id and epoch. Only the owner key can create invites and
+change room policy; keep it safe (it lives in a 0600 secrets file).
+
+**Invite someone.** `/collab invite editor [max_uses] [ttl_seconds]`
+prints an invite id and secret. Send both out of band. Add `--qr` to
+render the same link as a terminal QR code; the link is passed to the
+renderer on a private pipe, never in process arguments or logs. A phone
+can scan that QR and hand the link to a client. The web owner console at
+`/o/<room>#…` can also create and revoke invites and lock the room after
+confirming with an Ed25519 signature; the owner seed stays in the link
+fragment and is never uploaded.
+
+**Join.** Use `tompouce://join/…`, `https://host/j/<room>#…`, or
+`:join <link>` / `/collab join <link>`. `--join LINK` works from a
+desktop `tompouce://` handler. Every link shows the host, room, owner
+fingerprint and role before admission; an explicit per-host allowlist is
+the only way to skip that prompt. `tompouce://` registrations from the
+installer, AppImage and AUR all route through `--join`.
+
+**Join with a code.** `/j/<room>` without a fragment asks for a join code
+and passphrase. The director serves only a passphrase-wrapped blob;
+KDF limits are enforced in the browser and the unwrapping is local.
+
+**Safety and limits.** An invite secret is equivalent to a link: anyone
+holding it can join until revoked, expired or exhausted. Links that reach
+chat history or logs should be treated as leaked; revoke the invite and
+rotate the room key. This build still has no automatic owner succession,
+no browser audio client and no forward secrecy for past content.
 
 ## What it proves
 

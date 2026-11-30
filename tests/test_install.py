@@ -39,6 +39,9 @@ class InstallerTest(unittest.TestCase):
             self.assertIn(name, installer.RUNTIME_FILES)
 
     def test_out_of_tree_runtime_copy(self):
+        self.assertIn('scripts/qr-render.mjs', installer.RUNTIME_FILES)
+        self.assertIn('web-collab/dist/qr.js', installer.RUNTIME_FILES)
+        self.assertIn('web-collab/dist/licenses.txt', installer.RUNTIME_FILES)
         with tempfile.TemporaryDirectory() as root:
             source, application = Path(root) / 'source', Path(root) / 'installed'
             for relative in installer.RUNTIME_FILES:

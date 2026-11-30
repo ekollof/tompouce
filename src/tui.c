@@ -20,6 +20,7 @@
 #ifdef HAVE_COLLAB
 #include "collab.h"
 #include "collab_proto.h"
+#include <sodium.h>
 #endif
 #include "terminal_graphics.h"
 #include <cjson/cJSON.h>
@@ -5116,24 +5117,37 @@ static void collab_command(char *save) {
         char *role_arg=strtok_r(NULL," \t",&save);
         char *uses_arg=strtok_r(NULL," \t",&save);
         char *ttl_arg=strtok_r(NULL," \t",&save);
-        char invite_id[27], invite_isk[88];
-        int role=0;
+        char *extra=strtok_r(NULL," \t",&save);
+        char invite_id[27], invite_isk[88], invite_url[1024];
+        int role=0, qr=0;
         unsigned long max_uses=1, ttl=86400;
-        if (!role_arg || strtok_r(NULL," \t",&save)) {
-            log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds]");
+        if (uses_arg && !strcmp(uses_arg,"--qr")) {
+            qr=1;
+            uses_arg=NULL;
+        }
+        if (ttl_arg && !strcmp(ttl_arg,"--qr")) {
+            qr=1;
+            ttl_arg=NULL;
+        }
+        if (extra && !strcmp(extra,"--qr") && !qr) {
+            qr=1;
+            extra=NULL;
+        }
+        if (!role_arg || extra || strtok_r(NULL," \t",&save)) {
+            log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds] [--qr]");
             return;
         }
         if (!strcmp(role_arg,"editor")) role=1;
         else if (!strcmp(role_arg,"listener")) role=2;
         else {
-            log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds]");
+            log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds] [--qr]");
             return;
         }
         if (uses_arg) {
             char *end=NULL;
             max_uses=strtoul(uses_arg,&end,10);
             if (end==uses_arg || *end || max_uses<1 || max_uses>65535) {
-                log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds]");
+                log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds] [--qr]");
                 return;
             }
         }
@@ -5141,7 +5155,7 @@ static void collab_command(char *save) {
             char *end=NULL;
             ttl=strtoul(ttl_arg,&end,10);
             if (end==ttl_arg || *end || ttl<1) {
-                log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds]");
+                log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds] [--qr]");
                 return;
             }
         }
@@ -5149,6 +5163,16 @@ static void collab_command(char *save) {
                 invite_id,invite_isk,err,sizeof(err))) {
             log_console("invite %s secret %s (send both out of band; secret never goes to the server)",
                 invite_id,invite_isk);
+            if (qr) {
+                if (collab_invite_link(invite_id,invite_isk,invite_url,
+                        sizeof(invite_url))) {
+                    if (!companion_qr_render(invite_url))
+                        log_console("QR renderer unavailable; use the web invite page");
+                } else {
+                    log_console("QR skipped: could not build the invite link");
+                }
+                sodium_memzero(invite_url,sizeof(invite_url));
+            }
             snprintf(status_msg,sizeof(status_msg),"invite %s created",
                 invite_id);
         } else log_console("invite failed: %s",err[0]?err:"no reason");

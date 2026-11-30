@@ -297,6 +297,12 @@ int collab_room_set_quantum(uint64_t num, unsigned den, char *err,
    delivery. TTL is clamped to 1s..7d. */
 int collab_invite_create(int role, unsigned max_uses, unsigned long ttl_s,
     char out_id[27], char out_isk_b64[88], char *err, size_t errlen);
+/* Build the canonical https invite link for a freshly created invite from
+   the live room session (owner key, room key, epoch, host). Returns 0 when
+   not joined or on bad id/secret/output; the link contains the secret and
+   must never be logged. */
+int collab_invite_link(const char *id_b32, const char *isk_b64,
+    char *out, size_t cap);
 /* Join with an invite instead of the preshared proof. pinned_opk pins the
    room trust root (from the link); NULL falls back to trust-on-first-use
    with the fingerprint logged for out-of-band comparison. */
@@ -582,6 +588,12 @@ static inline int collab_invite_create(int role, unsigned max_uses,
     size_t errlen) {
     (void)role; (void)max_uses; (void)ttl_s; (void)out_id; (void)out_isk_b64;
     (void)err; (void)errlen; return 0;
+}
+static inline int collab_invite_link(const char *id_b32,
+    const char *isk_b64, char *out, size_t cap) {
+    (void)id_b32; (void)isk_b64;
+    if (out && cap) out[0]=0;
+    return 0;
 }
 static inline int collab_join_invite(const char *room_id,
     const uint8_t room_key[32], const char *invite_id, const uint8_t isk[64],

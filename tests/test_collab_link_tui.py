@@ -76,6 +76,10 @@ def wait_for(master, process, output, needles, state, timeout=8):
 
 
 def main():
+    guide = (Path(__file__).resolve().parents[1] / 'docs/collab.md').read_text()
+    assert '## User guide (current build)' in guide
+    assert 'work in progress' in guide
+    assert '--qr' in guide
     link, secret = invite_link()
     owner, owner_secrets = owner_link()
     with tempfile.TemporaryDirectory(prefix="tompouce-link-tui-") as root:
@@ -120,6 +124,12 @@ def main():
                        for value in owner_secrets)
             os.write(master, b"n")
             wait_for(master, process, output, [b"Jam join cancelled"], state)
+            # QR flag is parsed before the owner check; bad extra tokens
+            # still show the documented usage.
+            os.write(master, b"\x1bOQ/collab invite editor --qr\r")
+            wait_for(master, process, output, [b"join a room first"], state)
+            os.write(master, b"\x1bOQ/collab invite editor 1 1 --qr extra\r")
+            wait_for(master, process, output, [b"usage: /collab invite"], state)
             os.write(master, b"\x11")
             deadline = time.monotonic() + 8
             while process.poll() is None and time.monotonic() < deadline:

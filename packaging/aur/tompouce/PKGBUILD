@@ -41,10 +41,11 @@ package() {
   local files=(
     README.md LICENSE NOTICE alsoft.conf
     scripts/companion.py scripts/sound_import.py scripts/query-worker.mjs
-    scripts/tompoucectl.py scripts/install-daemon.py
+    scripts/tompoucectl.py scripts/install-daemon.py scripts/qr-render.mjs
     systemd/tompouce-daemon.service.in
     web/index.html web/companion.js web/sounds.js web/companion.css
     web/dist/editor.js web/dist/licenses.txt js/dist/licenses.txt
+    web-collab/dist/qr.js web-collab/dist/licenses.txt
     thirdparty/STRUDEL-LICENSE thirdparty/quickjs/LICENSE
     thirdparty/tree-sitter-javascript/LICENSE thirdparty/strudel-csound/README.md
     thirdparty/minimp3.h thirdparty/dr_flac.h

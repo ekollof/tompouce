@@ -6304,6 +6304,56 @@ int collab_invite_create(int role, unsigned max_uses, unsigned long ttl_s,
     sodium_memzero(isk,sizeof(isk));
     return 1;
 }
+int collab_invite_link(const char *id_b32, const char *isk_b64,
+    char *out, size_t cap) {
+    CollabLink link;
+    const char *rest;
+    size_t hostlen, outlen=0;
+    char authority[CL_HOST_MAX+16];
+    unsigned port=443;
+    int ok=0;
+    if (!out || !cap || !id_b32 || !isk_b64 || !collab_url[0] ||
+        !collab_joined_flag || !collab_have_roomkey)
+        return 0;
+    out[0]=0;
+    rest=strstr(collab_url,"://");
+    if (!rest) return 0;
+    rest+=3;
+    hostlen=strcspn(rest,"/?#");
+    if (!hostlen || hostlen>CL_HOST_MAX || hostlen>=sizeof(authority))
+        return 0;
+    memcpy(authority,rest,hostlen);
+    authority[hostlen]=0;
+    if (!strncmp(collab_url,"ws://",5)) {
+        /* Derive the optional port from authority. */
+        char *colon=strrchr(authority,':');
+        if (colon && colon>authority && colon[1]) {
+            char *end=NULL;
+            unsigned long p=strtoul(colon+1,&end,10);
+            if (end==colon+1 || *end || !p || p>65535) return 0;
+            port=(unsigned)p;
+            *colon=0;
+        } else port=80;
+    }
+    memset(&link,0,sizeof(link));
+    link.kind=COLLAB_LINK_INVITE;
+    (void)snprintf(link.host,sizeof(link.host),"%s",authority);
+    link.port=port?port:443;
+    (void)snprintf(link.room,sizeof(link.room),"%s",collab_roomid);
+    memcpy(link.opk,collab_opk,sizeof(link.opk));
+    memcpy(link.room_key,collab_roomkey,sizeof(link.room_key));
+    link.epoch=collab_key_epoch_value;
+    if (strlen(id_b32)!=26 ||
+        !cp_b32_decode(id_b32,link.invite_id,sizeof(link.invite_id),
+            &outlen) || outlen!=sizeof(link.invite_id) ||
+        !cp_b64_decode(isk_b64,link.isk,sizeof(link.isk),&outlen) ||
+        outlen!=sizeof(link.isk))
+        goto done;
+    ok=cl_build_link(&link,0,out,cap)>0;
+done:
+    cl_link_clear(&link);
+    return ok;
+}
 /* Random room id: 16 bytes as 26 lowercase base32 chars (no padding). */
 static void collab_b32(const uint8_t *in, char *out) {
     static const char alphabet[]="abcdefghijklmnopqrstuvwxyz234567";

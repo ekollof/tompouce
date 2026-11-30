@@ -8,8 +8,8 @@
     },
     "qr.js": {
       "path": "/j/dist/qr.js",
-      "integrity": "sha384-Erqq3FWVZKy73Zm9ABJrVcGykZIBZpf7a8VndA5OkJ7LLZt1shSVg2IFj169CYgA",
-      "bytes": 21349
+      "integrity": "sha384-eEqq3KDniD7Xlog9HVBnnlrbprc/zlkWeQ/ZmHUMySc6D22xaj9zeoYlALJMg6r8",
+      "bytes": 21472
     },
     "code.js": {
       "path": "/j/dist/code.js",
@@ -33,7 +33,7 @@
     },
     "join.html": {
       "path": "/j/dist/join.html",
-      "integrity": "sha384-w2RNi5+QWHX5YU4TQEQJURs/q7REPJNXPIUisxaYQJhQR9cnGSduHjLTsJlVbC7I",
+      "integrity": "sha384-HgknpWJAiiDHKuDtI3fcz/F3RFAByJzSvZpmU4Rrmz9hg2cvT5tn6aMqh0CnduiT",
       "bytes": 1838
     },
     "create.html": {

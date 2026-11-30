@@ -13,6 +13,7 @@
 extern char **environ;
 typedef struct { pid_t child; int output_fd, stopping; char pending[1024]; size_t pending_size; } Helper;
 static Helper bridge = {.output_fd = -1}, importer = {.output_fd = -1}, hydra = {.output_fd = -1};
+static Helper qr = {.output_fd = -1};
 static int helper_script(const char *name, char *script, size_t size);
 static int helper_spawn(Helper *helper, char *const *argv, const char *secret);
 
@@ -55,6 +56,7 @@ void companion_poll(void) {
     (void)helper_poll(&bridge,"companion");
     (void)helper_poll(&hydra,"hydra");
     if (helper_poll(&importer,"sound import")) (void)user_sounds_reload();
+    (void)helper_poll(&qr,"invite QR");
 }
 
 static void helper_stop(Helper *helper) {
@@ -67,7 +69,7 @@ static void helper_stop(Helper *helper) {
 void companion_stop(void) { companion_poll(); helper_stop(&bridge); }
 void hydra_stop(void) { helper_poll(&hydra,"hydra"); helper_stop(&hydra); }
 void companion_shutdown(void) {
-    companion_poll(); helper_stop(&bridge); helper_stop(&hydra); helper_stop(&importer);
+    companion_poll(); helper_stop(&bridge); helper_stop(&hydra); helper_stop(&importer); helper_stop(&qr);
 }
 
 int hydra_start(int mcp_port) {
@@ -99,7 +101,8 @@ static int helper_script(const char *name, char *script, size_t size) {
     return 1;
 }
 
-static int helper_spawn(Helper *helper, char *const *argv, const char *secret) {
+static int helper_spawn_as(Helper *helper, const char *program,
+    char *const *argv, const char *secret) {
     int pipefd[2];
     if (pipe2(pipefd,O_CLOEXEC)) return 0;
     int flags = fcntl(pipefd[0],F_GETFL);
@@ -124,7 +127,7 @@ static int helper_spawn(Helper *helper, char *const *argv, const char *secret) {
     if (!error) error = posix_spawn_file_actions_adddup2(&actions,pipefd[1],STDERR_FILENO);
     if (!error) error = posix_spawn_file_actions_addclosefrom_np(&actions,3);
     pid_t launched = 0;
-    if (!error) error = posix_spawnp(&launched,"python3",&actions,NULL,argv,environ);
+    if (!error) error = posix_spawnp(&launched,program,&actions,NULL,argv,environ);
     posix_spawn_file_actions_destroy(&actions);
     if (credentials[0]>=0) close(credentials[0]);
     close(pipefd[1]);
@@ -132,6 +135,21 @@ static int helper_spawn(Helper *helper, char *const *argv, const char *secret) {
         close(pipefd[0]); log_console("companion: launch failed: %s",strerror(error)); return 0;
     }
     helper->child = launched; helper->output_fd = pipefd[0]; helper->pending_size = 0;
+    return 1;
+}
+
+static int helper_spawn(Helper *helper, char *const *argv, const char *secret) {
+    return helper_spawn_as(helper,"python3",argv,secret);
+}
+
+int companion_qr_render(const char *link) {
+    companion_poll();
+    if (qr.child>0 || !link || !*link || strlen(link)>2048) return 0;
+    char script[PATH_MAX];
+    if (!helper_script("qr-render.mjs",script,sizeof(script))) return 0;
+    char *argv[]={"node",script,NULL};
+    if (!helper_spawn_as(&qr,"node",argv,link)) return 0;
+    log_console("rendering invite QR locally...");
     return 1;
 }
 

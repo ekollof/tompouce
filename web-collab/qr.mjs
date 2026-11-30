@@ -4,12 +4,27 @@
    ever sees the invite secret. Drawing is local and bounded. */
 import qrcode from 'qrcode-generator';
 
-export function renderQr(canvas, text, maximum = 512) {
-  if (!canvas || !text || text.length > 2048) return null;
+/* Build the module matrix for text without touching a canvas. Shared by
+   the web page and the terminal QR helper (stdin, no argv secrets). */
+export function qrMatrix(text) {
+  if (!text || text.length > 2048) return null;
   const qr = qrcode(0, 'M');
   qr.addData(text);
   qr.make();
   const count = qr.getModuleCount();
+  const matrix = [];
+  for (let row = 0; row < count; row++) {
+    const line = [];
+    for (let column = 0; column < count; column++)
+      line.push(qr.isDark(row, column) ? 1 : 0);
+    matrix.push(line);
+  }
+  return matrix;
+}
+export function renderQr(canvas, text, maximum = 512) {
+  const matrix = qrMatrix(text);
+  if (!matrix) return null;
+  const count = matrix.length;
   const quiet = 4;
   const total = count + quiet * 2;
   const scale = Math.max(1, Math.floor(maximum / total));
@@ -20,19 +35,13 @@ export function renderQr(canvas, text, maximum = 512) {
   context.fillStyle = '#ffffff';
   context.fillRect(0, 0, size, size);
   context.fillStyle = '#000000';
-  const matrix = [];
-  for (let row = 0; row < count; row++) {
-    const line = [];
-    for (let column = 0; column < count; column++) {
-      if (!qr.isDark(row, column)) { line.push(0); continue; }
-      line.push(1);
-      context.fillRect((column + quiet) * scale, (row + quiet) * scale,
-        scale, scale);
-    }
-    matrix.push(line);
-  }
+  for (let row = 0; row < count; row++)
+    for (let column = 0; column < count; column++)
+      if (matrix[row][column])
+        context.fillRect((column + quiet) * scale, (row + quiet) * scale,
+          scale, scale);
   return { moduleCount: count, size, matrix };
 }
 /* Exposed for the landing page: both bundles are same-origin and SRI
    checked, and the QR encoder is only loaded by this page. */
-window.__jamQrRender = renderQr;
+if (typeof window !== 'undefined') window.__jamQrRender = renderQr;

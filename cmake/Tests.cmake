@@ -58,8 +58,8 @@ if(WITH_COLLAB)
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 60
         ENVIRONMENT "TOMPOUCE_TEST_BINARY=$<TARGET_FILE:tompouce>")
     # Userspace impairment proxy self-test (§17.3 approach A): echo server
-    # plus subprocess proxy, stdlib only. The C-harness matrix that drives
-    # real clients through it lands next.
+    # plus subprocess proxy, stdlib only. The flow suite drives Alice and
+    # Bob through it when TOMPOUCE_NETEM is set (see scripts/netem-matrix.sh).
     add_test(NAME netem_proxy COMMAND "${Python3_EXECUTABLE}"
         tests/test_netem_proxy.py)
     set_tests_properties(netem_proxy PROPERTIES
@@ -67,6 +67,11 @@ if(WITH_COLLAB)
     target_link_libraries(test_collab_crypto PRIVATE PkgConfig::LIBSODIUM_COLLAB)
     target_link_libraries(test_collab_flow PRIVATE PkgConfig::LIBSODIUM_COLLAB)
     target_link_libraries(test_collab_room PRIVATE PkgConfig::LIBSODIUM_COLLAB)
+    # Impaired-path matrix: scripted clients and the real client route
+    # through netem_proxy.py when TOMPOUCE_NETEM is set.
+    target_compile_definitions(test_collab_flow PRIVATE
+        "TOMPOUCE_PYTHON_BIN=\"${Python3_EXECUTABLE}\""
+        "TOMPOUCE_NETEM_PROXY=\"${CMAKE_CURRENT_SOURCE_DIR}/tests/netem_proxy.py\"")
     if(TARGET tompouce-director)
         add_dependencies(test_collab_transport tompouce-director)
         target_compile_definitions(test_collab_transport PRIVATE "TOMPOUCE_DIRECTOR_BIN=\"$<TARGET_FILE:tompouce-director>\"")

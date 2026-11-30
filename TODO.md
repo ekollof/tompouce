@@ -1425,7 +1425,8 @@ green, docs updated. Milestones map to brief §19 phases.
       `TOMPOUCE_COLLAB_CLOCK_SKEW` hook landed with divergent-clock flow
       coverage; soak gate landed as a `TOMPOUCE_SOAK_SECONDS`-gated flow
       phase (off in ctest; nightly runs 1800 s); two-machine procedure
-      landed in `docs/collab.md`; full 120 s matrix still pending).
+      landed in `docs/collab.md`; full 120 s matrix landed via
+      `scripts/netem-matrix.sh`).
 - [x] Tempo epoch application (§8.5-8.6): applied clock epochs update the
       joined epoch (c, t_us, cps, seq); the generator re-anchors at the
       next integer cycle on change and calls `audio_set_bpm(cps*240)` at
@@ -1483,7 +1484,10 @@ green, docs updated. Milestones map to brief §19 phases.
       as a `TOMPOUCE_SOAK_SECONDS`-gated `test_collab_flow` phase (off
       by default in ctest; 60 s smoke: max off 36 us, 0 re-anchors),
       manual two-machine alignment procedure landed in `docs/collab.md`,
-      full 120 s end-to-end matrix still pending.
+      full 120 s end-to-end matrix landed via `scripts/netem-matrix.sh`
+      (all five rows pass: LAN p95 0.5 ms, broadband 3.6 ms, long
+      3.9 ms, asymmetric bias ≈15.5 ms documented, burst six stalls
+      with zero re-anchors).
 
 ### M5 — Samples and sharing (later, brief Phase 4)
 

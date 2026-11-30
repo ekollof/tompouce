@@ -1592,6 +1592,9 @@ static struct {
     int seen;
 } collab_last_seen[CP_SLOTS_MAX];
 static uint64_t collab_last_eval_applied=0;
+/* Room at_cycle of the last applied eval (0 when none). Stored alongside
+   the seq above so tests can check activation agreement across clients. */
+static double collab_last_eval_room_cycle=0.0;
 /* Shared-document typing sync (§9): one monotonic binary sequence per
    room membership. It survives transport drops and resumes, and resets
    only on a room change or explicit leave. Receivers do not gate on seq:
@@ -2420,6 +2423,7 @@ static int collab_apply_eval_text(uint32_t author, int slot,
         return 0;
     }
     collab_last_eval_applied=eval_seq;
+    collab_last_eval_room_cycle=at_cycle;
     return 1;
 }
 static int collab_send_ack(uint64_t eval_seq) {
@@ -3661,6 +3665,10 @@ int collab_synced(void) {
 uint64_t collab_last_eval_seq(void) {
     return collab_last_eval_applied;
 }
+/* Room at_cycle of the last applied eval (0.0 when none). */
+double collab_last_eval_cycle(void) {
+    return collab_last_eval_room_cycle;
+}
 uint32_t collab_self_id(void) {
     return collab_self_member;
 }
@@ -3914,6 +3922,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
                 collab_last_seen[i].seen=0;
             }
             collab_last_eval_applied=0;
+            collab_last_eval_room_cycle=0.0;
         }
     }
     collab_join_mode=use_resume?2:(use_invite?1:0);
@@ -4563,6 +4572,17 @@ int collab_eval_send(int slot, const char *body, char *err, size_t errlen) {
     }
     seq=++collab_author_seq[slot];
     if (!seq) seq=++collab_author_seq[slot];
+    /* Rejoin replays our own last_eval into the high-water marks while
+       the send counter restarts at zero; never emit at or below what
+       already applied, or our own (and every peer's) duplicate gate
+       drops the fresh eval. Monotonic per-slot send seqs can never look
+       like replays. */
+    if (collab_last_seen[slot].seen &&
+        collab_last_seen[slot].author==collab_self_member &&
+        seq<=collab_last_seen[slot].seq)
+        seq=collab_last_seen[slot].seq+1;
+    if (!seq) seq=1;
+    collab_author_seq[slot]=seq;
     json=ccr_eval_json(slot,seq,body);
     if (!json) {
         collab_fail(err,errlen,"collab: bad eval record");

@@ -2833,7 +2833,11 @@ restores after leave and re-admits after a director restart.
 
 ### 17.3 Latency and jitter (netem)
 
-Two approaches. Implement A; implement B where CI allows.
+Two approaches. Approach A is implemented (`tests/netem_proxy.py` plus
+its self-test); the end-to-end matrix below runs through it via
+`scripts/netem-matrix.sh`, which drives `test_collab_flow` with
+`TOMPOUCE_NETEM` set per row and the soak gate asserting the row target.
+Implement B where CI allows.
 
 - **A. Userspace impairment proxy** (`tests/netem_proxy.py`). An asyncio
   TCP proxy between each client and the director, configurable per direction
@@ -2847,7 +2851,15 @@ Two approaches. Implement A; implement B where CI allows.
   tests already skip.
 
 Matrix, where every case runs 120 s and measures the p95 `room_us`
-difference between clients:
+difference between clients. `scripts/netem-matrix.sh` runs each row as a
+120 s `test_collab_flow` soak through the proxy (same binary and
+assertions as ctest plus `TOMPOUCE_NETEM` impairment): the long-lived
+offset fit stands in for one side of the pair, the director-measured
+delay for the other, and every row additionally checks identical
+eval-activation cycles on both clients with zero late activations (a
+client that falls behind its `at_cycle` by more than 50 ms re-anchors,
+which the re-anchor gate counts; the round trip completing inside the
+expect timeouts bounds the rest).
 
 | Case | Delay | Jitter | Asymmetry | Target |
 |---|---|---|---|---|

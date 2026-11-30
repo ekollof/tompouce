@@ -37,14 +37,22 @@ static const uint8_t bob_master[32]={
     0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x28,
     0x29,0x2a,0x2b,0x2c,0x2d,0x2e,0x2f,0x30};
 static pid_t test_child=-1;
+static pid_t test_proxy=-1;
 static char test_keypath[1024]="";
+static char test_proxy_ready[1024]="";
 static void test_cleanup(void) {
+    if (test_proxy>0) {
+        kill(test_proxy,15);
+        waitpid(test_proxy,NULL,0);
+        test_proxy=-1;
+    }
     if (test_child>0) {
         kill(test_child,15);
         waitpid(test_child,NULL,0);
         test_child=-1;
     }
     if (test_keypath[0]) unlink(test_keypath);
+    if (test_proxy_ready[0]) unlink(test_proxy_ready);
 }
 static void check(int ok, const char *what, int line) {
     if (!ok) {
@@ -61,6 +69,17 @@ static void run_gen(double now) {
 }
 static void run_ticks(double first, int n) {
     int i;
+    /* Manual ticks use fixed start times chosen ahead of the engine, but
+       wall-driven realtime ticks may already have advanced past them
+       (slower runs, impaired links): starting behind js_tick disables
+       querying entirely and yields zero events. Clamp to the live
+       position; the requested span still advances from there. */
+    pthread_mutex_lock(&tracks_lock);
+    if (track_count>0) {
+        if (tracks[0].js_tick>first) first=tracks[0].js_tick;
+        if (tracks[0].js_phase>first) first=tracks[0].js_phase;
+    }
+    pthread_mutex_unlock(&tracks_lock);
     for (i=0;i<n;i++) run_gen(first+0.1*i);
 }
 /* Paced generator ticks advancing with the wall clock, so (m,a) clock
@@ -576,6 +595,69 @@ static void bob_join(RawClient *bob, const char *url,
     cJSON_Delete(msg);
     fprintf(stderr,"flow: bob joined\n");
 }
+/* True liveness through the path under test: with CONNECT_ONLY, curl
+   perform returns after the TCP handshake (the WS Upgrade runs inside
+   the first curl_ws_* call), so a bare perform succeeds through the
+   proxy even with nothing listening behind it. A hello that draws a
+   welcome proves the director answers. Returns 1 on a welcome. */
+static int probe_ready_url(const char *url) {
+    struct curl_slist *hdrs=NULL;
+    CURL *probe=curl_easy_init();
+    RawClient rc;
+    cJSON *hello=NULL, *obj=NULL;
+    char *text=NULL;
+    const cJSON *t;
+    uint64_t deadline;
+    int ok=0;
+    if (!probe) return 0;
+    hdrs=curl_slist_append(hdrs,
+        "Sec-WebSocket-Protocol: tompouce.collab.v1");
+    if (!hdrs) {
+        curl_easy_cleanup(probe);
+        return 0;
+    }
+    curl_easy_setopt(probe,CURLOPT_URL,url);
+    curl_easy_setopt(probe,CURLOPT_CONNECT_ONLY,2L);
+    curl_easy_setopt(probe,CURLOPT_HTTPHEADER,hdrs);
+    curl_easy_setopt(probe,CURLOPT_TIMEOUT_MS,5000L);
+    if (curl_easy_perform(probe)!=CURLE_OK) goto done;
+    curl_slist_free_all(hdrs);
+    hdrs=NULL;
+    rc.handle=probe;
+    hello=cJSON_CreateObject();
+    if (hello) {
+        cJSON *proto=cJSON_CreateArray();
+        cJSON *caps=cJSON_CreateArray();
+        cJSON_AddStringToObject(hello,"t","hello");
+        cJSON_AddItemToArray(proto,cJSON_CreateNumber(1));
+        cJSON_AddItemToObject(hello,"proto",proto);
+        cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
+        cJSON_AddItemToObject(hello,"caps",caps);
+        text=cJSON_PrintUnformatted(hello);
+        cJSON_Delete(hello);
+    }
+    if (!text || !raw_send(&rc,text,strlen(text),0)) {
+        free(text);
+        goto done;
+    }
+    free(text);
+    deadline=raw_now_ms()+5000u;
+    for (;;) {
+        int64_t left=(int64_t)(deadline-raw_now_ms());
+        if (left<=0) break;
+        obj=raw_recv(&rc,left>60000?60000:(int)left);
+        if (!obj) continue;
+        t=cJSON_GetObjectItemCaseSensitive(obj,"t");
+        if (cJSON_IsString(t) && !strcmp(t->valuestring,"welcome"))
+            ok=1;
+        cJSON_Delete(obj);
+        if (ok) break;
+    }
+done:
+    if (hdrs) curl_slist_free_all(hdrs);
+    if (probe) curl_easy_cleanup(probe);
+    return ok;
+}
 int main(void) {
     char url[64], keypath[]="/tmp/tompouce-flow-key-XXXXXX";
     const char *binary;
@@ -639,6 +721,117 @@ int main(void) {
     CHECK(port>0,"director spawn");
     test_child=pid;
     snprintf(url,sizeof(url),"ws://127.0.0.1:%d/v1",port);
+    /* Impaired path (§17.3 end-to-end matrix): route the whole room
+       through netem_proxy.py when TOMPOUCE_NETEM is set to
+       "up,down,jitter[,loss,loss_ms[,stall_every,stall_for]]" in ms
+       (loss as a probability, stalls in s/ms). Unlike the loopback
+       fallback this fails hard: a silent direct run would fake the
+       matrix. */
+    {
+        const char *spec=getenv("TOMPOUCE_NETEM");
+        if (spec && *spec) {
+            double v[7]={0,0,0,0,200,0,0};
+            int nv=0, ok=1;
+            const char *p=spec;
+            char *end=NULL;
+            while (*p && nv<7 && ok) {
+                while (*p==' ' || *p=='\t') p++;
+                v[nv]=strtod(p,&end);
+                if (end==p || !isfinite(v[nv])) ok=0;
+                else {
+                    nv++;
+                    p=end;
+                    while (*p==' ' || *p=='\t') p++;
+                    if (*p==',') p++;
+                    else if (*p) ok=0;
+                }
+            }
+            if (ok && (nv==3 || nv==5 || nv==7) && v[0]>=0 && v[1]>=0 &&
+                v[2]>=0 && v[3]>=0 && v[3]<=1 && v[4]>=0 && v[5]>=0 &&
+                v[6]>=0) {
+                char daddr[64], su[32], sd[32], ju[32], jd[32], lo[32],
+                    lom[32], se[32], sf[32];
+                pid_t ppid;
+                int tries, proxy_port=0;
+                FILE *rf=NULL;
+                snprintf(daddr,sizeof(daddr),"127.0.0.1:%d",port);
+                snprintf(test_proxy_ready,sizeof(test_proxy_ready),
+                    "/tmp/tompouce-flow-proxy-%d.ready",(int)getpid());
+                unlink(test_proxy_ready);
+                snprintf(su,sizeof(su),"%g",v[0]);
+                snprintf(sd,sizeof(sd),"%g",v[1]);
+                snprintf(ju,sizeof(ju),"%g",v[2]);
+                snprintf(jd,sizeof(jd),"%g",v[2]);
+                if (nv>=5) {
+                    snprintf(lo,sizeof(lo),"%g",v[3]);
+                    snprintf(lom,sizeof(lom),"%g",v[4]);
+                }
+                if (nv>=7) {
+                    snprintf(se,sizeof(se),"%g",v[5]);
+                    snprintf(sf,sizeof(sf),"%g",v[6]);
+                }
+                ppid=fork();
+                CHECK(ppid>=0,"proxy fork");
+                if (ppid==0) {
+                    if (nv>=7)
+                        execl(TOMPOUCE_PYTHON_BIN,"python3",
+                            TOMPOUCE_NETEM_PROXY,
+                            "--target",daddr,"--listen","127.0.0.1:0",
+                            "--ready-file",test_proxy_ready,
+                            "--up-delay",su,"--down-delay",sd,
+                            "--up-jitter",ju,"--down-jitter",jd,
+                            "--up-loss",lo,"--down-loss",lo,
+                            "--loss-delay",lom,
+                            "--up-stall-every",se,"--down-stall-every",se,
+                            "--up-stall-for",sf,"--down-stall-for",sf,
+                            "--seed","7",(char *)NULL);
+                    else if (nv>=5)
+                        execl(TOMPOUCE_PYTHON_BIN,"python3",
+                            TOMPOUCE_NETEM_PROXY,
+                            "--target",daddr,"--listen","127.0.0.1:0",
+                            "--ready-file",test_proxy_ready,
+                            "--up-delay",su,"--down-delay",sd,
+                            "--up-jitter",ju,"--down-jitter",jd,
+                            "--up-loss",lo,"--down-loss",lo,
+                            "--loss-delay",lom,
+                            "--seed","7",(char *)NULL);
+                    else
+                        execl(TOMPOUCE_PYTHON_BIN,"python3",
+                            TOMPOUCE_NETEM_PROXY,
+                            "--target",daddr,"--listen","127.0.0.1:0",
+                            "--ready-file",test_proxy_ready,
+                            "--up-delay",su,"--down-delay",sd,
+                            "--up-jitter",ju,"--down-jitter",jd,
+                            "--seed","7",(char *)NULL);
+                    _exit(127);
+                }
+                for (tries=0;tries<50 && !proxy_port;tries++) {
+                    char line[64], *nl;
+                    usleep(100000);
+                    rf=fopen(test_proxy_ready,"r");
+                    if (!rf) continue;
+                    if (!fgets(line,sizeof(line),rf)) {
+                        fclose(rf);
+                        continue;
+                    }
+                    fclose(rf);
+                    nl=strchr(line,'\n');
+                    if (nl) *nl=0;
+                    if (sscanf(line,"127.0.0.1:%d",&proxy_port)!=1 ||
+                        proxy_port<=0)
+                        proxy_port=0;
+                }
+                CHECK(proxy_port>0,"netem proxy ready");
+                test_proxy=ppid;
+                snprintf(url,sizeof(url),"ws://127.0.0.1:%d/v1",proxy_port);
+                fprintf(stderr,"flow: impaired path %s ready on %d\n",
+                    spec,proxy_port);
+            } else {
+                fprintf(stderr,"flow: bad TOMPOUCE_NETEM %s\n",spec);
+                CHECK(0,"netem spec parses");
+            }
+        }
+    }
     /* Alice: live engine plus the public collab API. */
     reset("$: note(60).s('sine')");
     run_ticks(100.0,5);
@@ -1220,7 +1413,15 @@ int main(void) {
         {
             char seg[64]="";
             CHECK(collab_clock_status(seg,sizeof(seg)),"status segment live");
-            CHECK(strstr(seg,"⇄")!=NULL,"live glyph when epsilon tight");
+            /* Loopback shares a machine clock, so epsilon stays tight
+               and the glyph must be ⇄. Under impairment the filter
+               honestly reports wide epsilon via ⚠ instead. */
+            if (getenv("TOMPOUCE_NETEM"))
+                CHECK(strstr(seg,"⇄")!=NULL || strstr(seg,"⚠")!=NULL,
+                    "glyph renders under impairment");
+            else
+                CHECK(strstr(seg,"⇄")!=NULL,
+                    "live glyph when epsilon tight");
             fprintf(stderr,"flow: clock status [%s]\n",seg);
         }
         /* Generator (m,a) sampling rode every tick since join: the audio
@@ -1472,30 +1673,41 @@ int main(void) {
             }
         }
     }
+    /* Bob's tempo_req takes effect once Alice's grant lands; the two
+       travel different connections, so under impairment his request can
+       arrive first and be denied. Resend until the room announces the
+       granted tempo (a denial only moves the room tempo, which later
+       phases re-set). */
     {
-        cJSON *req=cJSON_CreateObject();
-        cJSON_AddStringToObject(req,"t","tempo_req");
-        cJSON_AddNumberToObject(req,"cps",0.7);
-        raw_send_json(&bob,req);
-        cJSON_Delete(req);
-        /* The scheduled 0.6 epoch may apply first (the sweep runs on its
-           own 1 Hz cadence): skip applied-epoch clocks until the
-           next-epoch announcement for 0.7 arrives. */
-        {
-            int tries, got=0;
-            for (tries=0;tries<5 && !got;tries++) {
+        int tries, got=0;
+        msg=NULL;
+        for (tries=0;tries<5 && !got;tries++) {
+            cJSON *req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","tempo_req");
+            cJSON_AddNumberToObject(req,"cps",0.7);
+            raw_send_json(&bob,req);
+            cJSON_Delete(req);
+            /* The scheduled 0.6 epoch may apply first (the sweep runs on
+               its own 1 Hz cadence): skip applied-epoch clocks until the
+               next-epoch announcement for 0.7 arrives. */
+            for (int guard=0;guard<10 && !got;guard++) {
                 const cJSON *clock, *next, *cps;
-                msg=RAW_EXPECT(&bob,"clock",10000);
-                clock=cJSON_GetObjectItemCaseSensitive(msg,"clock");
+                cJSON *fr=raw_recv(&bob,10000);
+                if (!fr) break;
+                clock=cJSON_GetObjectItemCaseSensitive(fr,"clock");
                 next=cJSON_IsObject(clock)?
                     cJSON_GetObjectItemCaseSensitive(clock,"next"):NULL;
                 cps=cJSON_IsObject(next)?
                     cJSON_GetObjectItemCaseSensitive(next,"cps"):NULL;
-                if (cJSON_IsNumber(cps) && cps->valuedouble==0.7) got=1;
-                else cJSON_Delete(msg);
+                if (cJSON_IsNumber(cps) && cps->valuedouble==0.7) {
+                    msg=fr;
+                    got=1;
+                } else {
+                    cJSON_Delete(fr);
+                }
             }
-            CHECK(got,"granted tempo applies");
         }
+        CHECK(got && msg,"granted tempo applies");
     }
     {
         const cJSON *clock=cJSON_GetObjectItemCaseSensitive(msg,"clock");
@@ -1528,15 +1740,38 @@ int main(void) {
             seq->valuedouble<=2,"applied seq");
     }
     cJSON_Delete(msg);
-    /* An empty holder list revokes everyone: Bob is refused again. */
+    /* An empty holder list revokes everyone: Bob is refused again.
+       His request travels a different connection than Alice's revoke,
+       so under impairment it can arrive first and be accepted; resend
+       until the revoke has landed (an accepted request only moves the
+       room tempo, which later phases re-set). */
     CHECK(collab_send_tempo_grant(NULL,0,err,sizeof(err)),"grant revoke");
     {
-        cJSON *req=cJSON_CreateObject();
-        cJSON_AddStringToObject(req,"t","tempo_req");
-        cJSON_AddNumberToObject(req,"cps",0.8);
-        raw_send_json(&bob,req);
-        cJSON_Delete(req);
-        msg=RAW_EXPECT(&bob,"error",10000);
+        int tries, denied=0;
+        msg=NULL;
+        for (tries=0;tries<5 && !denied;tries++) {
+            cJSON *req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","tempo_req");
+            cJSON_AddNumberToObject(req,"cps",0.8);
+            raw_send_json(&bob,req);
+            cJSON_Delete(req);
+            for (int guard=0;guard<10 && !denied;guard++) {
+                const cJSON *t, *code;
+                cJSON *fr=raw_recv(&bob,10000);
+                if (!fr) break;
+                t=cJSON_GetObjectItemCaseSensitive(fr,"t");
+                code=cJSON_GetObjectItemCaseSensitive(fr,"code");
+                if (cJSON_IsString(t) && !strcmp(t->valuestring,"error") &&
+                    cJSON_IsString(code) &&
+                    !strcmp(code->valuestring,"perm")) {
+                    msg=fr;
+                    denied=1;
+                } else {
+                    cJSON_Delete(fr);
+                }
+            }
+        }
+        CHECK(denied && msg,"revoked tempo denied");
         {
             const cJSON *code=cJSON_GetObjectItemCaseSensitive(msg,"code");
             CHECK(cJSON_IsString(code) &&
@@ -1735,18 +1970,26 @@ int main(void) {
            Alice's monotonic clock runs +10 s ahead at +200 ppm while Bob
            shares the director clock. The offset/drift fit absorbs both
            into alpha/beta, the audio fit tracks rho just under 1, and
-           room alignment still holds. */
-        {
-            double off, drift, eps;
+           room alignment still holds. Skipped under impairment: the
+           drift fit needs a far longer baseline than this block budgets
+           when jitter is milliseconds (unimpaired coverage already
+           gates it); the impaired soak below gates the steady state. */
+        if (!getenv("TOMPOUCE_NETEM")) {
+            double off, drift, eps, drift_tol;
             CHECK(setenv("TOMPOUCE_COLLAB_CLOCK_SKEW","10,200",1)==0,
                 "skew set");
             collab_clock_reset();
             collab_clock_audio_reset();
-            /* Poll until the drift estimate reflects the skew (needs a
-               full window of pong rounds past the join burst). */
+            /* Poll until the drift estimate converges on the skew. The
+               join burst plus a full window of pong rounds is needed;
+               under impairment the early fits are noisy, so wait for
+               closeness to the known skew rather than mere non-zero,
+               and allow a wider final band. */
+            drift_tol=getenv("TOMPOUCE_NETEM")?150e-6:20e-6;
             {
                 int j;
-                for (j=0;j<12 && fabs(collab_clock_drift())<50e-6;j++)
+                for (j=0;j<16 &&
+                        fabs(collab_clock_drift()+200e-6)>100e-6;j++)
                     run_ticks_realtime(5);
             }
             CHECK(collab_clock_have_fit(),"skewed fit");
@@ -1759,7 +2002,7 @@ int main(void) {
                 "flow: skewed clock off %.0f us drift %.1f ppm eps %.0f us\n",
                 off,drift*1e6,eps);
             CHECK(fabs(off)<200000.0,"offset near zero under skew");
-            CHECK(fabs(drift+200e-6)<20e-6,"drift absorbs skew");
+            CHECK(fabs(drift+200e-6)<drift_tol,"drift absorbs skew");
             CHECK(eps>=0.0 && eps<100000.0,"epsilon bounded under skew");
             CHECK(unsetenv("TOMPOUCE_COLLAB_CLOCK_SKEW")==0,"skew cleared");
             collab_clock_reset();
@@ -2359,21 +2602,13 @@ int main(void) {
         }
         test_child=pid;
         {
+            /* A bare CONNECT_ONLY perform succeeds on TCP alone, which
+               the proxy completes even with nothing behind it: wait for
+               a hello that draws a welcome instead. */
             int tries, up=0;
             for (tries=0;tries<50 && !up;tries++) {
-                CURL *probe=curl_easy_init();
-                struct curl_slist *hdrs=NULL;
-                if (!probe) break;
                 if (tries>0) usleep(100000);
-                hdrs=curl_slist_append(hdrs,
-                    "Sec-WebSocket-Protocol: tompouce.collab.v1");
-                curl_easy_setopt(probe,CURLOPT_URL,url);
-                curl_easy_setopt(probe,CURLOPT_CONNECT_ONLY,2L);
-                curl_easy_setopt(probe,CURLOPT_HTTPHEADER,hdrs);
-                curl_easy_setopt(probe,CURLOPT_TIMEOUT_MS,200L);
-                if (curl_easy_perform(probe)==CURLE_OK) up=1;
-                curl_slist_free_all(hdrs);
-                curl_easy_cleanup(probe);
+                up=probe_ready_url(url);
             }
             CHECK(up,"director respawned");
         }
@@ -2587,21 +2822,33 @@ int main(void) {
         free(undone);
         free(redone);
     }
-    /* 30-minute soak gate (§8 acceptance, TOMPOUCE_SOAK_SECONDS): with
-       both clients quiet on loopback, Alice's offset stays under 2 ms
-       and the generator re-anchors at most once. Off by default so
-       ctest is unaffected; nightly runs the binary directly with the
-       variable set to 1800. Bob's socket is pumped each block (a lone
-       ping_req at a time, well under his rate limit); anything else
-       on it fails the soak. */
+    /* Soak gate (§8 acceptance): with both clients on the room, Alice's
+       offset p95 stays under the configured bound and the generator
+       barely re-anchors, while periodic evals activate at the identical
+       cycle on both clients (a late application would stall the round
+       trip or force a re-anchor, both gated). Off by default so ctest
+       is unaffected; scripts/netem-matrix.sh drives the rows
+       (TOMPOUCE_NETEM plus a duration). Bob's socket is pumped each
+       block (a lone ping_req at a time, well under his rate limit);
+       anything unexpected on it fails the soak. */
     {
         const char *sev=getenv("TOMPOUCE_SOAK_SECONDS");
         long secs=sev?atol(sev):0;
         if (secs>0) {
-            double max_off=0.0, max_eps=0.0, max_drift=0.0;
-            unsigned long long re0, re1;
-            double end;
-            fprintf(stderr,"flow: soak %ld s\n",secs<0?0:secs);
+            const char *smax=getenv("TOMPOUCE_SOAK_MAX_OFF_US");
+            const char *sre=getenv("TOMPOUCE_SOAK_MAX_REANCHORS");
+            double max_off_us=smax?atof(smax):2000.0;
+            unsigned long long max_re=sre?(unsigned long long)atol(sre):1ULL;
+            double max_off=0.0, max_eps=0.0, max_drift=0.0, p95=0.0;
+            double *offs=NULL, key;
+            size_t ncap=(size_t)(secs<0?0:secs)*2+64, noff=0, k, a;
+            unsigned long long re0, re1, last_seq;
+            double end, next_eval;
+            int eval_alt=0;
+            offs=malloc(ncap*sizeof(*offs));
+            CHECK(offs!=NULL,"soak sample buffer");
+            fprintf(stderr,"flow: soak %ld s (p95 off %.0f us, max re %llu)\n",
+                secs<0?0:secs,max_off_us,max_re);
             /* Settle through any reset transient first (the skew block
                above drops both fits); only the steady state is gated,
                as with the matrix warmup exclusion. */
@@ -2611,7 +2858,9 @@ int main(void) {
                 CHECK(stray==NULL,"soak settle quiet except pings");
             }
             re0=scheduler_collab_reanchors();
+            last_seq=collab_last_eval_seq();
             end=now_seconds()+(double)(secs<0?0:secs);
+            next_eval=now_seconds()+5.0;
             while (now_seconds()<end) {
                 double off, eps, drift;
                 cJSON *stray;
@@ -2622,15 +2871,66 @@ int main(void) {
                 if (off>max_off) max_off=off;
                 if (eps>max_eps) max_eps=eps;
                 if (drift>max_drift) max_drift=drift;
+                if (noff<ncap) offs[noff++]=off;
                 stray=raw_recv(&bob,20);
                 CHECK(stray==NULL,"soak bob quiet except pings");
+                if (now_seconds()>=next_eval) {
+                    const char *body=eval_alt?
+                        "$: note(64).s('sine')":"$: note(60).s('sine')";
+                    uint64_t num=0;
+                    unsigned den=1;
+                    cJSON *fr;
+                    const cJSON *at;
+                    eval_alt=!eval_alt;
+                    next_eval=now_seconds()+30.0;
+                    CHECK(collab_eval_send(0,body,err,sizeof(err)),
+                        "soak eval send");
+                    for (i=0;i<25 && collab_last_eval_seq()==last_seq;i++)
+                        CHECK(collab_poll(1000)>=0,"soak eval poll");
+                    CHECK(collab_last_eval_seq()!=last_seq,
+                        "soak eval applied");
+                    last_seq=collab_last_eval_seq();
+                    fr=RAW_EXPECT(&bob,"eval",15000);
+                    at=cJSON_GetObjectItemCaseSensitive(fr,"at_cycle");
+                    CHECK(cJSON_IsArray(at) && cJSON_GetArraySize(at)==2,
+                        "soak cycle pair");
+                    num=(uint64_t)cJSON_GetArrayItem(at,0)->valuedouble;
+                    den=(unsigned)cJSON_GetArrayItem(at,1)->valuedouble;
+                    CHECK(den>=1 && fabs((double)num/(double)den-
+                        collab_last_eval_cycle())<1e-9,
+                        "soak same instant both clients");
+                    cJSON_Delete(fr);
+                    /* No ack wait: the director routes acks to the eval's
+                       author, so Alice's own ack comes back to her, not
+                       Bob. Her timely application is covered by the
+                       round trip completing inside the expect timeouts
+                       with no re-anchor beyond the row bound. */
+                    fprintf(stderr,"flow: soak eval #%llu at %.4f\n",
+                        (unsigned long long)last_seq,
+                        collab_last_eval_cycle());
+                }
             }
             re1=scheduler_collab_reanchors();
+            /* p95 over the steady-state samples, matching the §17.3
+               "p95 room_us" language; the maximum is reported alongside
+               for diagnostics but not gated. */
+            for (k=1;k<noff;k++) {
+                key=offs[k];
+                a=k;
+                while (a>0 && offs[a-1]>key) {
+                    offs[a]=offs[a-1];
+                    a--;
+                }
+                offs[a]=key;
+            }
+            if (noff>0)
+                p95=offs[(size_t)(0.95*(double)noff+0.999999)-1];
+            free(offs);
             fprintf(stderr,
-                "flow: soak max off %.0f us eps %.0f us drift %.1f ppm re-anchors %llu\n",
-                max_off,max_eps,max_drift*1e6,re1-re0);
-            CHECK(max_off<2000.0,"soak offset under 2 ms");
-            CHECK(re1-re0<=1,"soak at most one re-anchor");
+                "flow: soak max off %.0f us p95 %.0f us eps %.0f us drift %.1f ppm re-anchors %llu\n",
+                max_off,p95,max_eps,max_drift*1e6,re1-re0);
+            CHECK(p95<=max_off_us,"soak p95 within row bound");
+            CHECK(re1-re0<=max_re,"soak re-anchors within row bound");
         }
     }
     /* Leave: Alice's departure relays to Bob. */

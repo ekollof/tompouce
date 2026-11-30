@@ -204,6 +204,8 @@ int collab_poll(int timeout_ms);
 uint64_t collab_last_eval_seq(void);
 uint32_t collab_self_id(void);
 int collab_member_count(void);
+/* Room at_cycle of the last applied eval (0.0 when none). */
+double collab_last_eval_cycle(void);
 /* Display nick for a member: verified sealed profile, else "member-<id>".
    Returns 1 for a verified nick, 0 for the fallback. */
 int collab_member_nick(uint32_t id, char *buf, size_t cap);
@@ -418,6 +420,7 @@ static inline char *collab_awareness_states(char *err, size_t errlen) {
     (void)err; (void)errlen; return NULL;
 }
 static inline uint64_t collab_last_eval_seq(void) { return 0; }
+static inline double collab_last_eval_cycle(void) { return 0.0; }
 static inline uint32_t collab_self_id(void) { return 0; }
 static inline int collab_member_count(void) { return 0; }
 static inline int collab_member_nick(uint32_t id, char *buf, size_t cap) {

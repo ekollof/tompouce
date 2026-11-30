@@ -1,0 +1,124 @@
+"""TUI :join consent prompt, using an isolated PTY and config directory."""
+import base64
+import fcntl
+import os
+import pty
+import select
+import signal
+import struct
+import subprocess
+import tempfile
+import termios
+import time
+from pathlib import Path
+
+from terminal_screen import screen_text
+
+ROOT = Path(__file__).resolve().parents[1]
+BINARY = os.environ.get("TOMPOUCE_TEST_BINARY", str(ROOT / "build" / "tompouce"))
+ROOM = "mfrggzdfmztwq2lknnwg23tpoa"
+
+
+def b64(data):
+    return base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+def b32(data):
+    return base64.b32encode(data).decode().lower().rstrip("=")
+
+
+def invite_link():
+    opk = bytes(range(0x40, 0x60))
+    invite_id = bytes(range(16))
+    isk = base64.urlsafe_b64decode(
+        "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8prLrhQbzK8LIuGpTTTQvHNh5SbQv-EsiXlLyTIpZt1w"
+        + "=="
+    )
+    key = bytes(range(0x80, 0xA0))
+    return (
+        f"tompouce://join/127.0.0.1:1/{ROOM}"
+        f"#v=1&o={b64(opk)}&n={b32(invite_id)}&i={b64(isk)}&k={b64(key)}&e=0"
+    ), b64(key)
+
+
+def wait_for(master, process, output, needles, state, timeout=8):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([master], [], [], 0.1)
+        if ready:
+            try:
+                chunk = os.read(master, 65536)
+            except OSError:
+                chunk = b""
+            if chunk:
+                output.extend(chunk)
+        if not state["negotiated"] and b"\x1b[c" in output:
+            os.write(master, b"\x1b[1;1R\x1b[?1;2c")
+            state["negotiated"] = True
+        screen = screen_text(bytes(output))
+        if all(needle in screen for needle in needles):
+            return
+        if process.poll() is not None:
+            raise AssertionError(f"tompouce exited early: {screen!r}")
+    raise AssertionError(f"timed out waiting for {needles!r}: {screen_text(bytes(output))!r}")
+
+
+def main():
+    link, secret = invite_link()
+    with tempfile.TemporaryDirectory(prefix="tompouce-link-tui-") as root:
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 120, 0, 0))
+        env = dict(
+            os.environ,
+            TERM="xterm-256color",
+            XDG_CONFIG_HOME=root,
+            XDG_CACHE_HOME=root,
+            XDG_STATE_HOME=root,
+            TOMPOUCE_BANKS=root,
+            TOMPOUCE_AUDIO_BACKEND="unknown",
+        )
+        env.pop("TMUX", None)
+        env.pop("STY", None)
+        process = subprocess.Popen(
+            [BINARY, "--code", ""], stdin=slave, stdout=slave, stderr=slave,
+            env=env, cwd=root,
+        )
+        os.close(slave)
+        output = bytearray()
+        state = {"negotiated": False}
+        try:
+            wait_for(master, process, output, [b"Type code"], state)
+            for command in ("/join ", ":join ", "/collab join "):
+                os.write(master, f"\x1bOQ{command}{link}\r".encode())
+                wait_for(master, process, output, [
+                    b"host=127.0.0.1:1", ROOM.encode(), b"owner=", b"role=invite",
+                    b"y/Enter = yes",
+                ], state)
+                assert secret.encode() not in screen_text(bytes(output))
+                os.write(master, b"n")
+                wait_for(master, process, output, [b"Jam join cancelled"], state)
+            os.write(master, b"\x11")
+            deadline = time.monotonic() + 8
+            while process.poll() is None and time.monotonic() < deadline:
+                ready, _, _ = select.select([master], [], [], 0.1)
+                if ready:
+                    try:
+                        output.extend(os.read(master, 65536))
+                    except OSError:
+                        pass
+            assert process.poll() == 0, f"tompouce did not exit cleanly: {process.poll()}"
+            assert secret.encode() not in screen_text(bytes(output))
+        finally:
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            os.close(master)
+    print("collab link tui ok")
+
+
+if __name__ == "__main__":
+    main()

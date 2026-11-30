@@ -41,7 +41,17 @@ if(WITH_COLLAB)
     tompouce_test(collab_room)
     tompouce_test(collab_crypto)
     tompouce_test(collab_flow)
+    tompouce_test(collab_link)
+    target_compile_definitions(test_collab_link PRIVATE
+        "TOMPOUCE_BIN=\"$<TARGET_FILE:tompouce>\"")
+    add_dependencies(test_collab_link tompouce)
     set_tests_properties(collab_flow PROPERTIES TIMEOUT 600)
+    set_tests_properties(collab_link PROPERTIES TIMEOUT 120)
+    add_test(NAME collab_link_tui COMMAND "${Python3_EXECUTABLE}"
+        tests/test_collab_link_tui.py)
+    set_tests_properties(collab_link_tui PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 60
+        ENVIRONMENT "TOMPOUCE_TEST_BINARY=$<TARGET_FILE:tompouce>")
     target_link_libraries(test_collab_crypto PRIVATE PkgConfig::LIBSODIUM_COLLAB)
     target_link_libraries(test_collab_flow PRIVATE PkgConfig::LIBSODIUM_COLLAB)
     target_link_libraries(test_collab_room PRIVATE PkgConfig::LIBSODIUM_COLLAB)
@@ -451,6 +461,14 @@ if(WITH_COLLAB)
     target_compile_options(test_collab_cap_sanitize PRIVATE -UNDEBUG -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(test_collab_cap_sanitize PRIVATE -fsanitize=address,undefined)
     target_link_libraries(test_collab_cap_sanitize PRIVATE tompouce_core)
+    add_executable(test_collab_link_sanitize EXCLUDE_FROM_ALL tests/test_collab_link.c)
+    set_target_properties(test_collab_link_sanitize PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+    target_compile_options(test_collab_link_sanitize PRIVATE -UNDEBUG -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(test_collab_link_sanitize PRIVATE -fsanitize=address,undefined)
+    target_link_libraries(test_collab_link_sanitize PRIVATE tompouce_core)
+    target_compile_definitions(test_collab_link_sanitize PRIVATE
+        "TOMPOUCE_BIN=\"$<TARGET_FILE:tompouce>\"")
+    add_dependencies(test_collab_link_sanitize tompouce)
     add_executable(test_collab_crypto_sanitize EXCLUDE_FROM_ALL tests/test_collab_crypto.c)
     set_target_properties(test_collab_crypto_sanitize PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
     target_compile_options(test_collab_crypto_sanitize PRIVATE -UNDEBUG -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer)
@@ -462,8 +480,11 @@ target_link_options(test_websamp_security_sanitize PRIVATE -Wl,--export-dynamic)
 set(collab_security_command "")
 set(collab_security_depends "")
 if(WITH_COLLAB)
-    set(collab_security_command COMMAND $<TARGET_FILE:test_collab_transport> COMMAND $<TARGET_FILE:test_collab_cap>)
-    set(collab_security_depends test_collab_transport test_collab_cap)
+    set(collab_security_command COMMAND $<TARGET_FILE:test_collab_transport> COMMAND $<TARGET_FILE:test_collab_cap> COMMAND $<TARGET_FILE:test_collab_link>)
+    list(APPEND collab_security_command COMMAND "${CMAKE_COMMAND}" -E env
+        "TOMPOUCE_TEST_BINARY=$<TARGET_FILE:tompouce>"
+        "${Python3_EXECUTABLE}" tests/test_collab_link_tui.py)
+    set(collab_security_depends test_collab_transport test_collab_cap test_collab_link)
     if(TARGET test_director_tls)
         list(APPEND collab_security_command COMMAND $<TARGET_FILE:test_director_tls>)
         list(APPEND collab_security_depends test_director_tls)
@@ -478,11 +499,18 @@ add_custom_target(test-security
     COMMAND "${Python3_EXECUTABLE}" tests/test_companion.py
     DEPENDS test_mcp_security test_websamp_security test_collab_proto ${collab_security_depends} test_javascript
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" USES_TERMINAL VERBATIM)
+set(collab_link_security_sanitize_command "")
+set(collab_link_security_sanitize_depends "")
+if(TARGET test_collab_link_sanitize)
+    set(collab_link_security_sanitize_command COMMAND $<TARGET_FILE:test_collab_link_sanitize>)
+    set(collab_link_security_sanitize_depends test_collab_link_sanitize)
+endif()
 add_custom_target(test-security-sanitize
     COMMAND $<TARGET_FILE:test_mcp_security_sanitize>
     COMMAND $<TARGET_FILE:test_websamp_security_sanitize>
     COMMAND $<TARGET_FILE:test_javascript_sanitize> --prebake
-    DEPENDS test_mcp_security_sanitize test_websamp_security_sanitize test_javascript_sanitize
+    ${collab_link_security_sanitize_command}
+    DEPENDS test_mcp_security_sanitize test_websamp_security_sanitize test_javascript_sanitize ${collab_link_security_sanitize_depends}
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" USES_TERMINAL VERBATIM)
 set(LV2_SANITIZE_COMMAND)
 set(LV2_SANITIZE_DEPENDENCY)
@@ -506,8 +534,8 @@ set(CARLA_SANITIZE_COMMAND COMMAND "${CMAKE_COMMAND}" -E env
 set(COLLAB_SANITIZE_COMMAND "")
 set(COLLAB_SANITIZE_DEPENDENCY "")
 if(WITH_COLLAB)
-    set(COLLAB_SANITIZE_COMMAND COMMAND $<TARGET_FILE:test_collab_transport_sanitize> COMMAND $<TARGET_FILE:test_collab_cap_sanitize>)
-    set(COLLAB_SANITIZE_DEPENDENCY test_collab_transport_sanitize test_collab_cap_sanitize)
+    set(COLLAB_SANITIZE_COMMAND COMMAND $<TARGET_FILE:test_collab_transport_sanitize> COMMAND $<TARGET_FILE:test_collab_cap_sanitize> COMMAND $<TARGET_FILE:test_collab_link_sanitize>)
+    set(COLLAB_SANITIZE_DEPENDENCY test_collab_transport_sanitize test_collab_cap_sanitize test_collab_link_sanitize)
 endif()
 add_custom_target(test-sanitize
     COMMAND $<TARGET_FILE:test_convolution_prepare_sanitize>

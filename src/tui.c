@@ -3829,8 +3829,11 @@ static void draw_state_at(int r0, int c0, int h, int w) {
     while (row < maxrow) { blank_inner(row, c0+1, w-2); row++; }
 }
 
-static int collab_focus_slot=0;
 #ifdef HAVE_COLLAB
+static int collab_focus_slot=0;
+static CollabLink collab_join_pending;
+static int collab_join_prompt_active=0;
+static char collab_join_detail[512];
 /* Room slot roster for the F9 pane: id, owner, focus, mute/error and the
    first body line. Single slots stay local-only; remote bodies render
    exactly as evaluated. */
@@ -3979,11 +3982,23 @@ static int prompt_view_start(void) {
 static void draw_input(void) {
     char buf[sizeof(input_buf)+8];
     int used;
-    if (input_mode) snprintf(buf,sizeof(buf),"%s%s",input_mode==2?":":"AI> ",input_buf+prompt_view_start());
-    else snprintf(buf,sizeof(buf),vi_mode?"Type code. :commands F2=AI prompt F1=help F6=sounds/prebakes.":"Type code. F2=prompt (/companion) F1=help F4=state F6=sounds/prebakes.");
+#ifdef HAVE_COLLAB
+    if (collab_join_prompt_active)
+        snprintf(buf,sizeof(buf),"%s",collab_join_detail);
+    else
+#endif
+    if (input_mode)
+        snprintf(buf,sizeof(buf),"%s%s",input_mode==2?":":"AI> ",input_buf+prompt_view_start());
+    else
+        snprintf(buf,sizeof(buf),vi_mode?"Type code. :commands F2=AI prompt F1=help F6=sounds/prebakes.":"Type code. F2=prompt (/companion) F1=help F4=state F6=sounds/prebakes.");
     used=draw_text(rows-2,0,buf,cols,0);
     if (used<cols) blank_inner(rows-2,used,cols-used);
-    snprintf(buf,sizeof(buf),input_mode==2?"Enter runs command. Tab/Shift+Tab complete. Esc cancels.":"Enter submits prompt. Esc cancels.");
+#ifdef HAVE_COLLAB
+    if (collab_join_prompt_active)
+        snprintf(buf,sizeof(buf),"Join this room? y/Enter = yes, n/Esc = no");
+    else
+#endif
+        snprintf(buf,sizeof(buf),input_mode==2?"Enter runs command. Tab/Shift+Tab complete. Esc cancels.":"Enter submits prompt. Esc cancels.");
     used=draw_text(rows-1,0,buf,cols,0);
     if (used<cols) blank_inner(rows-1,used,cols-used);
 }
@@ -4253,6 +4268,63 @@ static int collab_hex_key(const char *hex, uint8_t *out) {
     }
     return 1;
 }
+static void collab_join_request(const char *text) {
+    char err[256]="";
+    if (collab_join_prompt_active) {
+        log_console("Jam: a join consent prompt is already open");
+        return;
+    }
+    if (!cl_parse_link(text,&collab_join_pending,err,sizeof(err))) {
+        snprintf(status_msg,sizeof(status_msg),"invalid join link: %s",
+            err[0]?err:"no reason");
+        log_console("Jam: invalid join link: %s",err[0]?err:"no reason");
+        return;
+    }
+    if (!collab_join_host_allowed(collab_join_pending.host)) {
+        log_console("Jam: join host %s is not allowlisted",
+            collab_join_pending.host);
+        cl_link_clear(&collab_join_pending);
+        return;
+    }
+    if (!cl_describe_link(&collab_join_pending,collab_join_detail,
+            sizeof(collab_join_detail))) {
+        log_console("Jam: could not describe join link");
+        cl_link_clear(&collab_join_pending);
+        return;
+    }
+    if (!collab_join_needs_consent(collab_join_pending.host)) {
+        if (collab_join_link(&collab_join_pending,NULL,err,sizeof(err)))
+            snprintf(status_msg,sizeof(status_msg),"joined %s",
+                collab_join_pending.room);
+        else
+            log_console("Jam: join failed: %s",err[0]?err:"no reason");
+        cl_link_clear(&collab_join_pending);
+        return;
+    }
+    collab_join_prompt_active=1;
+    input_mode=3;
+    input_len=0;
+    input_buf[0]=0;
+    snprintf(status_msg,sizeof(status_msg),"Jam join consent: y yes / n no");
+}
+static void collab_join_answer(int yes) {
+    char err[256]="";
+    collab_join_prompt_active=0;
+    input_mode=0;
+    input_len=0;
+    input_buf[0]=0;
+    if (!yes) {
+        snprintf(status_msg,sizeof(status_msg),"Jam join cancelled");
+        cl_link_clear(&collab_join_pending);
+        return;
+    }
+    if (collab_join_link(&collab_join_pending,NULL,err,sizeof(err)))
+        snprintf(status_msg,sizeof(status_msg),"joined %s",
+            collab_join_pending.room);
+    else
+        log_console("Jam: join failed: %s",err[0]?err:"no reason");
+    cl_link_clear(&collab_join_pending);
+}
 static CollabCap collab_cap_named(const char *name) {
     if (!strcmp(name,"osc")) return COLLAB_CAP_OSC;
     if (!strcmp(name,"midi")) return COLLAB_CAP_MIDI_OUT;
@@ -4316,7 +4388,7 @@ static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
     if (!sub) {
-        log_console("usage: /collab status|join|host|leave|reconnect|allow|deny|tempo|solos|grant|invite|join-invite|slot|quantum|lock");
+        log_console("usage: /collab status|join <link>|host|leave|reconnect|allow|deny|tempo|solos|grant|invite|join-invite|slot|quantum|lock");
         return;
     }
     if (!strcmp(sub,"status")) {
@@ -4327,9 +4399,16 @@ static void collab_command(char *save) {
         char *room=strtok_r(NULL," \t",&save);
         char *keyhex=strtok_r(NULL," \t",&save);
         uint8_t key[32];
+        if (room && strstr(room,"://")) {
+            if (keyhex || strtok_r(NULL," \t",&save))
+                log_console("usage: /collab join <link>");
+            else
+                collab_join_request(room);
+            return;
+        }
         if (!room || !keyhex || strtok_r(NULL," \t",&save) ||
             !collab_hex_key(keyhex,key)) {
-            log_console("usage: /collab join <room-id> <64-hex-key>");
+            log_console("usage: /collab join <link> | <room-id> <64-hex-key>");
             return;
         }
         if (collab_join_room(room,key,0,err,sizeof(err)))
@@ -4719,7 +4798,7 @@ static void collab_command(char *save) {
         else log_console("lock failed: %s",err[0]?err:"no reason");
         return;
     }
-    log_console("usage: /collab status|join|host|leave|reconnect|allow|deny|tempo|solos|grant|invite|join-invite|slot|quantum|lock");
+    log_console("usage: /collab status|join <link>|host|leave|reconnect|allow|deny|tempo|solos|grant|invite|join-invite|slot|quantum|lock");
 }
 #endif
 
@@ -4733,7 +4812,7 @@ static void do_command_or_ai(const char *text) {
             CMD_REFERENCE, CMD_BPM, CMD_VOLUME, CMD_TUTOR, CMD_PLAY,
             CMD_STOP, CMD_COMPANION, CMD_HYDRA, CMD_CLEAR, CMD_RESCAN,
             CMD_SAVE, CMD_LOAD, CMD_SONG, CMD_INLINE, CMD_GRAPHICS,
-            CMD_THEME, CMD_SCOPE, CMD_WRAP, CMD_COLLAB, CMD_NICK
+            CMD_THEME, CMD_SCOPE, CMD_WRAP, CMD_COLLAB, CMD_NICK, CMD_JOIN
         };
         static const struct { const char *name; int command; } command_names[] = {
             {"reference",CMD_REFERENCE}, {"bpm",CMD_BPM},
@@ -4744,7 +4823,7 @@ static void do_command_or_ai(const char *text) {
             {"load",CMD_LOAD}, {"song",CMD_SONG}, {"inline",CMD_INLINE},
             {"graphics",CMD_GRAPHICS}, {"theme",CMD_THEME},
             {"scope",CMD_SCOPE}, {"wrap",CMD_WRAP}, {"collab",CMD_COLLAB},
-            {"nick",CMD_NICK}
+            {"nick",CMD_NICK}, {"join",CMD_JOIN}
         };
         int command = -1;
         if (cmd)
@@ -4914,6 +4993,20 @@ static void do_command_or_ai(const char *text) {
             snprintf(status_msg, 256, editor_wrap ? "wrap on" : "wrap off (scroll)");
             break;
         }
+        case CMD_JOIN: {
+#ifdef HAVE_COLLAB
+            {
+                const char *rest=text+5;
+                while (*rest==' ' || *rest=='\t') rest++;
+                if (*rest) collab_join_request(rest);
+                else log_console("usage: /join <link>");
+            }
+#else
+            (void)text;
+            log_console("collab support not built (WITH_COLLAB off)");
+#endif
+            break;
+        }
         case CMD_COLLAB: {
 #ifdef HAVE_COLLAB
             collab_command(save);
@@ -5063,7 +5156,7 @@ void tui_frame(void) {
         terminal_move(editor_cur_r, editor_cur_c);
         cursor_r = editor_cur_r;
         cursor_c = editor_cur_c;
-    } else if (input_mode) {
+    } else if (input_mode && input_mode!=3) {
         int start=prompt_view_start();
         cursor_r=rows-2; cursor_c=(input_mode==2?1:4)+editor_visual_col(input_buf+start,input_len-start);
         if (cursor_c>=cols) cursor_c=cols-1;
@@ -5563,6 +5656,19 @@ void tui_run(void) {
             }
             continue;
         }
+#ifdef HAVE_COLLAB
+        if (collab_join_prompt_active) {
+            if (ch=='y' || ch=='Y' || ch==(int)NCKEY_ENTER ||
+                ch=='\n' || ch=='\r')
+                collab_join_answer(1);
+            else if (ch=='n' || ch=='N' || ch==27 || ch==3)
+                collab_join_answer(0);
+            else
+                snprintf(status_msg,sizeof(status_msg),
+                    "Jam join consent: y yes / n no");
+            continue;
+        }
+#endif
         if (input_mode) {
             switch (ch) {
             case (int)NCKEY_ENTER:
@@ -5602,7 +5708,11 @@ void tui_run(void) {
                 break;
             default:
                 if (ch >= 32 && ch <= 255 && ch!=127 &&
-                    input_len < (input_mode==2?(int)sizeof(input_buf)-1:AI_PROMPT_MAX)) {
+                    input_len < (input_mode==2 ||
+                        !strncmp(input_buf,"/join ",6) ||
+                        !strncmp(input_buf,":join ",6) ||
+                        !strncmp(input_buf,"/collab join ",13)?
+                        (int)sizeof(input_buf)-1:AI_PROMPT_MAX)) {
                     input_buf[input_len++] = (char)ch;
                     input_buf[input_len] = 0;
                 }

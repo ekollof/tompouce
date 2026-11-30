@@ -1,0 +1,404 @@
+#include "collab_link.h"
+#include "collab_crypto.h"
+#include "collab_proto.h"
+#include <arpa/inet.h>
+#include <sodium.h>
+#include <stdio.h>
+#include <string.h>
+
+static void cl_fail(char *err, size_t errlen, const char *what) {
+    if (err && errlen) {
+        snprintf(err,errlen,"collab link: %s",what);
+        err[errlen-1]=0;
+    }
+}
+void cl_link_clear(CollabLink *link) {
+    if (!link) return;
+    sodium_memzero(link,sizeof(*link));
+}
+static int cl_port(const char *text, size_t len, unsigned *port) {
+    unsigned value=0;
+    size_t i;
+    if (!len) return 0;
+    for (i=0;i<len;i++) {
+        if (text[i]<'0' || text[i]>'9') return 0;
+        value=value*10+(unsigned)(text[i]-'0');
+        if (value>65535) return 0;
+    }
+    if (!value) return 0;
+    *port=value;
+    return 1;
+}
+static int cl_dns_label(const char *text, size_t len) {
+    size_t i;
+    if (!len || len>63) return 0;
+    if (!((text[0]>='a' && text[0]<='z') ||
+          (text[0]>='A' && text[0]<='Z') ||
+          (text[0]>='0' && text[0]<='9'))) return 0;
+    if (!((text[len-1]>='a' && text[len-1]<='z') ||
+          (text[len-1]>='A' && text[len-1]<='Z') ||
+          (text[len-1]>='0' && text[len-1]<='9'))) return 0;
+    for (i=1;i+1<len;i++) {
+        char c=text[i];
+        if (!((c>='a' && c<='z') || (c>='A' && c<='Z') ||
+              (c>='0' && c<='9') || c=='-')) return 0;
+    }
+    return 1;
+}
+static int cl_host(const char *text, size_t len) {
+    struct in6_addr v6;
+    struct in_addr v4;
+    size_t start=0, i;
+    int numeric=1;
+    if (!len || len>CL_HOST_MAX) return 0;
+    if (memchr(text,':',len)) {
+        char copy[CL_HOST_MAX+1];
+        memcpy(copy,text,len);
+        copy[len]=0;
+        return inet_pton(AF_INET6,copy,&v6)==1;
+    }
+    for (i=0;i<len;i++)
+        if ((text[i]<'0' || text[i]>'9') && text[i]!='.') numeric=0;
+    if (numeric) {
+        char copy[CL_HOST_MAX+1];
+        memcpy(copy,text,len);
+        copy[len]=0;
+        return inet_pton(AF_INET,copy,&v4)==1;
+    }
+    for (i=0;i<=len;i++) {
+        if (i==len || text[i]=='.') {
+            if (!cl_dns_label(text+start,i-start)) return 0;
+            start=i+1;
+        }
+    }
+    return 1;
+}
+static int cl_authority(const char *text, size_t len, char *host,
+    size_t host_cap, unsigned *port) {
+    const char *close=NULL;
+    size_t host_len, i;
+    unsigned parsed=443;
+    if (!len || memchr(text,'@',len) || memchr(text,'/',len) ||
+        memchr(text,'?',len) || memchr(text,'#',len)) return 0;
+    if (text[0]=='[') {
+        close=memchr(text,']',len);
+        if (!close || close==text+1) return 0;
+        host_len=(size_t)(close-text-1);
+        if (close+1<text+len) {
+            if (close[1]!=':' ||
+                !cl_port(close+2,(size_t)(text+len-close-2),&parsed)) return 0;
+        } else if (close+1!=text+len) {
+            return 0;
+        }
+        text++;
+    } else {
+        const char *colon=memchr(text,':',len);
+        if (colon) {
+            if (memchr(colon+1,':',(size_t)(text+len-colon-1))) return 0;
+            host_len=(size_t)(colon-text);
+            if (!cl_port(colon+1,(size_t)(text+len-colon-1),&parsed)) return 0;
+        } else {
+            host_len=len;
+        }
+    }
+    if (!cl_host(text,host_len) || host_len>=host_cap) return 0;
+    memcpy(host,text,host_len);
+    for (i=0;i<host_len;i++)
+        if (host[i]>='A' && host[i]<='Z')
+            host[i]=(char)(host[i]-'A'+'a');
+    host[host_len]=0;
+    *port=parsed;
+    return 1;
+}
+static int cl_epoch(const char *text, size_t len, uint16_t *epoch) {
+    unsigned value=0;
+    size_t i;
+    if (!len || (len>1 && text[0]=='0')) return 0;
+    for (i=0;i<len;i++) {
+        if (text[i]<'0' || text[i]>'9') return 0;
+        value=value*10+(unsigned)(text[i]-'0');
+        if (value>65535) return 0;
+    }
+    *epoch=(uint16_t)value;
+    return 1;
+}
+static int cl_secret(const char *text, uint8_t out[64], uint8_t seed[32]) {
+    uint8_t decoded[64], pk[32], sk[64];
+    size_t decoded_len=0;
+    int ok=0;
+    if (!cp_b64_decode(text,decoded,sizeof(decoded),&decoded_len) ||
+        (decoded_len!=32 && decoded_len!=64)) return 0;
+    if (decoded_len==64) {
+        if (crypto_sign_seed_keypair(pk,sk,decoded)!=0 ||
+            sodium_memcmp(sk,decoded,sizeof(sk))!=0) goto done;
+        memcpy(out,decoded,sizeof(sk));
+        memcpy(seed,decoded,CCR_SEED_BYTES);
+    } else {
+        if (crypto_sign_seed_keypair(pk,sk,decoded)!=0) goto done;
+        memcpy(out,sk,sizeof(sk));
+        memcpy(seed,decoded,CCR_SEED_BYTES);
+    }
+    ok=1;
+done:
+    sodium_memzero(decoded,sizeof(decoded));
+    sodium_memzero(pk,sizeof(pk));
+    sodium_memzero(sk,sizeof(sk));
+    return ok;
+}
+int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
+    char *err, size_t errlen) {
+    const char *fragment, *path, *part, *end;
+    size_t scheme_len, path_len, room_offset=3;
+    char host[CL_HOST_MAX+1], room[27], value[128];
+    unsigned port=443, seen=0, allowed;
+    uint16_t epoch=0;
+    uint8_t opk[32], room_key[32], invite_id[16], isk[64], owner_seed[32];
+    CollabLinkKind kind=COLLAB_LINK_INVITE;
+    int ok=0;
+    if (!out) {
+        cl_fail(err,errlen,"no output");
+        return 0;
+    }
+    memset(out,0,sizeof(*out));
+    if (!text || !len || len>CL_LINK_MAX || memchr(text,0,len)) {
+        cl_fail(err,errlen,"bad length or embedded NUL");
+        return 0;
+    }
+    fragment=memchr(text,'#',len);
+    if (!fragment || fragment==text+len-1 ||
+        memchr(text,'?',(size_t)(fragment-text))) {
+        cl_fail(err,errlen,"missing fragment or query rejected");
+        return 0;
+    }
+    if (len>=8 && strncmp(text,"https://",8)==0) {
+        scheme_len=8;
+    } else if (len>=16 && strncmp(text,"tompouce://join/",16)==0) {
+        scheme_len=16;
+    } else {
+        cl_fail(err,errlen,"unsupported scheme");
+        return 0;
+    }
+    path=memchr(text+scheme_len,'/',(size_t)(fragment-text-scheme_len));
+    if (!path || !cl_authority(text+scheme_len,(size_t)(path-text-scheme_len),
+            host,sizeof(host),&port)) {
+        cl_fail(err,errlen,"bad authority");
+        return 0;
+    }
+    path_len=(size_t)(fragment-path);
+    if ((path_len==29 && !memcmp(path,"/j/",3)) ||
+        (scheme_len==16 && path_len==27 && path[0]=='/')) {
+        kind=COLLAB_LINK_INVITE;
+        room_offset=path_len==27?1:3;
+        allowed=(1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5);
+    } else if (path_len==29 && !memcmp(path,"/o/",3)) {
+        kind=COLLAB_LINK_OWNER;
+        allowed=(1u<<0)|(1u<<4)|(1u<<5)|(1u<<6);
+    } else {
+        cl_fail(err,errlen,"bad room path");
+        return 0;
+    }
+    memcpy(room,path+room_offset,26);
+    room[26]=0;
+    if (!ccr_room_ok(room)) {
+        cl_fail(err,errlen,"bad room id");
+        return 0;
+    }
+    part=fragment+1;
+    while (part<text+len) {
+        const char *eq;
+        size_t key_len, value_len, decoded_len=0;
+        unsigned bit=0;
+        end=memchr(part,'&',(size_t)(text+len-part));
+        if (!end) end=text+len;
+        eq=memchr(part,'=',(size_t)(end-part));
+        if (!eq || eq==part || eq+1==end) {
+            cl_fail(err,errlen,"bad fragment parameter");
+            goto done;
+        }
+        key_len=(size_t)(eq-part);
+        value_len=(size_t)(end-eq-1);
+        if (value_len>=sizeof(value)) {
+            cl_fail(err,errlen,"fragment value too long");
+            goto done;
+        }
+        memcpy(value,eq+1,value_len);
+        value[value_len]=0;
+        if (key_len==1 && part[0]=='v') bit=1u<<0;
+        else if (key_len==1 && part[0]=='o') bit=1u<<1;
+        else if (key_len==1 && part[0]=='n') bit=1u<<2;
+        else if (key_len==1 && part[0]=='i') bit=1u<<3;
+        else if (key_len==1 && part[0]=='k') bit=1u<<4;
+        else if (key_len==1 && part[0]=='e') bit=1u<<5;
+        else if (key_len==1 && part[0]=='s') bit=1u<<6;
+        else {
+            cl_fail(err,errlen,"unknown fragment parameter");
+            goto done;
+        }
+        if (!(allowed&bit) || (seen&bit)) {
+            cl_fail(err,errlen,"duplicate or unexpected parameter");
+            goto done;
+        }
+        seen|=bit;
+        if (bit==(1u<<0)) {
+            if (strcmp(value,"1")) {
+                cl_fail(err,errlen,"unsupported version");
+                goto done;
+            }
+        } else if (bit==(1u<<1)) {
+            if (!cp_b64_decode(value,opk,sizeof(opk),&decoded_len) ||
+                decoded_len!=sizeof(opk)) {
+                cl_fail(err,errlen,"bad owner key");
+                goto done;
+            }
+        } else if (bit==(1u<<2)) {
+            if (strlen(value)!=26 ||
+                !cp_b32_decode(value,invite_id,sizeof(invite_id),&decoded_len) ||
+                decoded_len!=sizeof(invite_id)) {
+                cl_fail(err,errlen,"bad invite id");
+                goto done;
+            }
+        } else if (bit==(1u<<3)) {
+            if (!cl_secret(value,isk,owner_seed)) {
+                cl_fail(err,errlen,"bad invite secret");
+                goto done;
+            }
+        } else if (bit==(1u<<4)) {
+            if (!cp_b64_decode(value,room_key,sizeof(room_key),&decoded_len) ||
+                decoded_len!=sizeof(room_key)) {
+                cl_fail(err,errlen,"bad room key");
+                goto done;
+            }
+        } else if (bit==(1u<<5)) {
+            if (!cl_epoch(value,value_len,&epoch)) {
+                cl_fail(err,errlen,"bad epoch");
+                goto done;
+            }
+        } else if (bit==(1u<<6)) {
+            if (!cl_secret(value,isk,owner_seed)) {
+                cl_fail(err,errlen,"bad owner seed");
+                goto done;
+            }
+            if (crypto_sign_ed25519_sk_to_pk(opk,isk)!=0) {
+                cl_fail(err,errlen,"bad owner key");
+                goto done;
+            }
+        }
+        part=end<text+len?end+1:text+len;
+    }
+    if (kind==COLLAB_LINK_INVITE) {
+        unsigned required=(1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5);
+        if ((seen&required)!=required) {
+            cl_fail(err,errlen,"missing invite parameter");
+            goto done;
+        }
+    } else {
+        unsigned required=(1u<<0)|(1u<<4)|(1u<<5)|(1u<<6);
+        if ((seen&required)!=required) {
+            cl_fail(err,errlen,"missing owner parameter");
+            goto done;
+        }
+    }
+    out->kind=kind;
+    snprintf(out->host,sizeof(out->host),"%s",host);
+    out->port=port;
+    snprintf(out->room,sizeof(out->room),"%s",room);
+    memcpy(out->opk,opk,sizeof(opk));
+    memcpy(out->invite_id,invite_id,sizeof(invite_id));
+    memcpy(out->isk,isk,sizeof(isk));
+    memcpy(out->room_key,room_key,sizeof(room_key));
+    out->epoch=epoch;
+    if (kind==COLLAB_LINK_OWNER)
+        memcpy(out->owner_seed,owner_seed,sizeof(owner_seed));
+    ok=1;
+done:
+    sodium_memzero(value,sizeof(value));
+    sodium_memzero(opk,sizeof(opk));
+    sodium_memzero(room_key,sizeof(room_key));
+    sodium_memzero(invite_id,sizeof(invite_id));
+    sodium_memzero(isk,sizeof(isk));
+    sodium_memzero(owner_seed,sizeof(owner_seed));
+    if (!ok) cl_link_clear(out);
+    return ok;
+}
+int cl_parse_link(const char *text, CollabLink *out, char *err, size_t errlen) {
+    return cl_parse_link_n(text,text?strnlen(text,CL_LINK_MAX+1):0,out,err,
+        errlen);
+}
+static int cl_build_authority(const CollabLink *link, char *out, size_t cap) {
+    char host[CL_HOST_MAX+1];
+    size_t i, len=strnlen(link->host,sizeof(link->host));
+    int n;
+    if (len==sizeof(link->host)) return 0;
+    memcpy(host,link->host,len+1);
+    for (i=0;i<len;i++)
+        if (host[i]>='A' && host[i]<='Z')
+            host[i]=(char)(host[i]-'A'+'a');
+    if (link->port==443) {
+        if (strchr(host,':')) n=snprintf(out,cap,"[%s]",host);
+        else n=snprintf(out,cap,"%s",host);
+    } else if (strchr(host,':')) {
+        n=snprintf(out,cap,"[%s]:%u",host,link->port);
+    } else {
+        n=snprintf(out,cap,"%s:%u",host,link->port);
+    }
+    return n>0 && (size_t)n<cap;
+}
+size_t cl_build_link(const CollabLink *link, int custom_scheme, char *out,
+    size_t cap) {
+    char authority[CL_HOST_MAX+16], o[45], n[27], i[87], k[45], s[45];
+    size_t olen, nlen, ilen, klen, slen, wrote=0;
+    int len;
+    if (!link || !out || !cap ||
+        strnlen(link->host,sizeof(link->host))==sizeof(link->host) ||
+        strnlen(link->room,sizeof(link->room))==sizeof(link->room) ||
+        !cl_host(link->host,strnlen(link->host,sizeof(link->host))) ||
+        !link->port || link->port>65535 || !ccr_room_ok(link->room) ||
+        !cl_build_authority(link,authority,sizeof(authority))) return 0;
+    olen=cp_b64_encode(link->opk,sizeof(link->opk),o,sizeof(o));
+    klen=cp_b64_encode(link->room_key,sizeof(link->room_key),k,sizeof(k));
+    if (!olen || !klen) goto done;
+    if (link->kind==COLLAB_LINK_INVITE) {
+        nlen=cp_b32_encode(link->invite_id,sizeof(link->invite_id),n,sizeof(n));
+        ilen=cp_b64_encode(link->isk,sizeof(link->isk),i,sizeof(i));
+        if (nlen!=26 || !ilen) goto done;
+        len=snprintf(out,cap,custom_scheme?
+            "%s%s/%s#v=1&o=%s&n=%s&i=%s&k=%s&e=%u":
+            "%s%s/j/%s#v=1&o=%s&n=%s&i=%s&k=%s&e=%u",
+            custom_scheme?"tompouce://join/":"https://",authority,
+            link->room,o,n,i,k,(unsigned)link->epoch);
+    } else if (link->kind==COLLAB_LINK_OWNER) {
+        slen=cp_b64_encode(link->owner_seed,sizeof(link->owner_seed),s,
+            sizeof(s));
+        if (!slen) goto done;
+        len=snprintf(out,cap,"%s%s/o/%s#v=1&s=%s&k=%s&e=%u",
+            custom_scheme?"tompouce://join/":"https://",authority,
+            link->room,s,k,(unsigned)link->epoch);
+    } else {
+        goto done;
+    }
+    if (len<0 || (size_t)len>=cap) goto done;
+    wrote=(size_t)len;
+    out[wrote]=0;
+done:
+    sodium_memzero(o,sizeof(o));
+    sodium_memzero(n,sizeof(n));
+    sodium_memzero(i,sizeof(i));
+    sodium_memzero(k,sizeof(k));
+    sodium_memzero(s,sizeof(s));
+    return wrote;
+}
+int cl_describe_link(const CollabLink *link, char *out, size_t cap) {
+    char authority[CL_HOST_MAX+16], fingerprint[17];
+    const char *role;
+    int len;
+    if (!link || !out || !cap ||
+        strnlen(link->room,sizeof(link->room))==sizeof(link->room) ||
+        !link->port || link->port>65535 || !ccr_room_ok(link->room) ||
+        !cl_build_authority(link,authority,sizeof(authority))) return 0;
+    ccr_fingerprint(link->opk,fingerprint);
+    role=link->kind==COLLAB_LINK_OWNER?"owner":
+        "invite role (verified after admission)";
+    len=snprintf(out,cap,"host=%s room=%s owner=%s role=%s",authority,
+        link->room,fingerprint,role);
+    return len>0 && (size_t)len<cap;
+}

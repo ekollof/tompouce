@@ -1228,7 +1228,7 @@ green, docs updated. Milestones map to brief §19 phases.
       profile_update verify roundtrip). Typing convergence is now covered
       by the M3 shared-document flow below; `test-security` targets pass.
 
-### M3 — Rooms and identity (doing: link joins next)
+### M3 — Rooms and identity (doing: owner-link restore next)
 
 - [x] Owner key storage (`rooms/<room>.json`, 0600, load-or-create) and
       per-room member keys (M0/M1).
@@ -1370,9 +1370,19 @@ green, docs updated. Milestones map to brief §19 phases.
       wildcard/private bind refusal; added to `test-security`. Focused
       collab/TLS suite: 11/11; `test-security` and
       `test-security-sanitize` pass.
-- [ ] Link joins (`:join`, `--join` + consent prompt; the `tompouce://` handler
-      itself is M6/Phase 5 per §6.4). Slider events (cap `sliders`;
-      quantization needs the M4 clock).
+- [x] Invite link joins: strict bounded `https://`/`tompouce://` parsing,
+      canonical base64url/base32 validation, duplicate/unknown-parameter and
+      embedded-NUL rejection, `join_handler` host allowlist/confirmation
+      policy, and consent showing host/room/owner fingerprint without secrets.
+      `--join`, `:join`, `/join` and `/collab join <link>` share the same join
+      helper. `test_collab_link` covers codec/policy/CLI consent;
+      `test_collab_link_tui` drives all three TUI aliases in a real PTY.
+      Focused collab/TLS/link suite: 13/13; `test-security` and
+      `test-security-sanitize` pass; `WITH_COLLAB=OFF` builds cleanly.
+- [ ] Owner-link restore (`/o/<room>` links parse and validate, and show
+      `role=owner`, but importing the owner seed into a joined session is not
+      wired yet). The `tompouce://` OS handler itself is M6/Phase 5 per §6.4.
+- [ ] Slider events (cap `sliders`; quantization needs the M4 clock).
 - [ ] Acceptance: brief §19 Phase 2 list (listener cannot write, ghost member
       detected, single-use invites, kick → rekey, 10-minute fuzz clean).
 

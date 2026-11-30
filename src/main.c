@@ -10,7 +10,33 @@
 #ifdef HAVE_COLLAB
 #include "collab.h"
 #endif
+#include <ctype.h>
+#include <stdio.h>
 #include <string.h>
+#include <strings.h>
+
+#ifdef HAVE_COLLAB
+static int confirm_join_link(const CollabLink *link) {
+    char detail[512], answer[64];
+    if (!cl_describe_link(link,detail,sizeof(detail))) return 0;
+    printf("tompouce: Jam link: %s\n",detail);
+    if (!collab_join_needs_consent(link->host)) {
+        puts("tompouce: host is allowlisted; joining without a prompt");
+        return 1;
+    }
+    fputs("tompouce: join this room? [y/N] ",stdout);
+    fflush(stdout);
+    if (!fgets(answer,sizeof(answer),stdin)) return 0;
+    {
+        char *start=answer, *end;
+        while (isspace((unsigned char)*start)) start++;
+        end=start+strlen(start);
+        while (end>start && isspace((unsigned char)end[-1])) end--;
+        *end=0;
+        return !strcasecmp(start,"y") || !strcasecmp(start,"yes");
+    }
+}
+#endif
 
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1],"--csound-worker")) return csound_worker_main();
@@ -55,17 +81,22 @@ int main(int argc, char **argv) {
             collab_url = argv[++i];
         if (strcmp(argv[i], "--collab-nick") == 0 && i + 1 < argc)
             collab_nick = argv[++i];
-        if (strcmp(argv[i], "--join") == 0 && i + 1 < argc)
+        if (strcmp(argv[i], "--join") == 0) {
+            if (i + 1 >= argc || join_link) {
+                fprintf(stderr,"tompouce: --join needs exactly one link\n");
+                return 1;
+            }
             join_link = argv[++i];
+        }
 #endif
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
             printf("usage: tompouce [--mcp [--ui]] [--mcp-port N | --mcp-socket PATH] [--bpm N] [--block N] [--code ...]\n");
             printf("  --mcp --ui from a terminal serves MCP on 127.0.0.1:%d (or --mcp-port).\n", MCP_DEFAULT_PORT);
             puts("  --mcp-socket serves authenticated MCP on a named 0600 Unix socket (isolated per instance).");
 #ifdef HAVE_COLLAB
-            puts("  --collab URL connects the collab session (rooms arrive in Phase 1).");
+            puts("  --collab URL connects the collab session.");
             puts("  --collab-nick NAME overrides the stored nickname for one run.");
-            puts("  --join LINK parses an invite link (joining lands with Phase 2 invites).");
+            puts("  --join LINK validates an invite link, asks for consent, then joins.");
 #endif
             puts("  --install-prebake switchangel downloads the pinned optional starter without overwriting existing files.");
             return 0;
@@ -73,16 +104,33 @@ int main(int argc, char **argv) {
     }
 #ifdef HAVE_COLLAB
     if (join_link) {
-        /* Phase 0: validate the link shape only. Parsing, the consent
-           prompt and joining land with Phase 2 invites (collab_link.c). */
-        const char *hash=strchr(join_link,'#');
-        int https=strncmp(join_link,"https://",8)==0;
-        int scheme=strncmp(join_link,"tompouce://join/",16)==0;
-        if ((!https && !scheme) || !hash || hash[1]==0) {
-            fprintf(stderr,"tompouce: --join needs an https:// or tompouce://join/ link with a fragment\n");
+        CollabLink link;
+        char err[256]="";
+        if (collab_url) {
+            fprintf(stderr,"tompouce: --join and --collab are mutually exclusive\n");
             return 1;
         }
-        printf("tompouce: link parsed (room joining lands with Phase 2 invites)\n");
+        if (!cl_parse_link(join_link,&link,err,sizeof(err))) {
+            fprintf(stderr,"tompouce: %s\n",err[0]?err:"invalid join link");
+            return 1;
+        }
+        if (!collab_join_host_allowed(link.host)) {
+            fprintf(stderr,"tompouce: join host %s is not allowlisted\n",link.host);
+            cl_link_clear(&link);
+            return 1;
+        }
+        if (!confirm_join_link(&link)) {
+            puts("tompouce: join cancelled");
+            cl_link_clear(&link);
+            return 0;
+        }
+        if (!collab_join_link(&link,collab_nick,err,sizeof(err))) {
+            fprintf(stderr,"tompouce: %s\n",err[0]?err:"join failed");
+            cl_link_clear(&link);
+            return 1;
+        }
+        printf("tompouce: joined %s\n",link.room);
+        cl_link_clear(&link);
     }
     if (collab_url || collab_nick) {
         CollabConfig cfg;

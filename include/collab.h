@@ -2,6 +2,7 @@
 #define COLLAB_H
 #include <stddef.h>
 #include <stdint.h>
+#include "collab_link.h"
 /* Collab session (docs/multiplayer.md sections 6, 10, 12, 13, 18).
    Phase 0: lifecycle skeleton, transport handshake (hello/welcome) and the
    local nickname. No scheduler, compile or UI integration yet: with no room
@@ -170,8 +171,17 @@ int collab_invite_create(int role, unsigned max_uses, unsigned long ttl_s,
    room trust root (from the link); NULL falls back to trust-on-first-use
    with the fingerprint logged for out-of-band comparison. */
 int collab_join_invite(const char *room_id, const uint8_t room_key[32],
-    const char *invite_id, const uint8_t isk[32],
+    const char *invite_id, const uint8_t isk[64],
     const uint8_t *pinned_opk, char *err, size_t errlen);
+/* Parsed invite-link join: derives wss://host[:port]/v1, connects, redeems
+   the invite and pins opk. Owner links are parsed but not joined yet. */
+int collab_join_link(const CollabLink *link, const char *nick_override,
+    char *err, size_t errlen);
+/* join_handler policy from collab.json. An empty allowlist permits any host;
+   confirmation may be bypassed only when confirm=false and the exact host is
+   allowlisted. */
+int collab_join_host_allowed(const char *host);
+int collab_join_needs_consent(const char *host);
 /* 1 when the member's certificate chain verifies (or the member is the
    pinned owner / proof-admitted with no pinned root to check against). */
 int collab_member_verified(uint32_t id);

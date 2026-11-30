@@ -20,7 +20,8 @@ fragment, which browsers never send to any server. See
 
 ## Status: early days
 
-The collaboration stack is under active development. Working today:
+The collaboration stack is under active development and is not close to
+finished. Working today:
 
 - the standalone director (`tompouce-director`, built with
   `cmake --preset default` plus `-DWITH_DIRECTOR=ON`);
@@ -29,13 +30,17 @@ The collaboration stack is under active development. Working today:
 - staged program activation with a no-rewind late path (locally
   equivalent to Alt+Enter);
 - per-slot capability gates for OSC and MIDI output;
+- rooms, owner-signed invites, roles/ACLs, reconnect and opaque persistence;
+- shared-document typing updates and reconnect diffs on the wire;
+- native director TLS with certificate verification;
+- invite-link joins (`--join`, `:join`, `/join`) with a consent prompt;
 - the sandboxed `/hydra` visualizer (the page that evals room code runs in
   a tokenless iframe);
 - the Bakery front door and guides.
 
-Still being built: rooms and invites, shared live editing, the room roster
-(F7) and slot list (F9), remote code evaluation with the restricted
-profile, the web invitation pages, and the Flok bridge. The full design
+Still being built: editor UI integration for shared documents, owner-link
+restore, awareness/snapshot compaction, clock synchronization, the web
+invitation pages, and the Flok bridge. The full design
 brief is [`docs/multiplayer.md`](https://github.com/ekollof/tompouce/blob/master/docs/multiplayer.md);
 `TODO.md` in the repo tracks what is actively being worked on.
 
@@ -56,8 +61,10 @@ In another terminal, connect a client and check the handshake:
 ./build/tompouce --collab ws://127.0.0.1:7420/v1 --collab-nick your-name
 ```
 
-`--join` parses an invite link without connecting yet. Joining rooms,
-shared editing, and the `/collab` commands arrive with the pieces above.
+`--join LINK` validates an invite link, shows the host, room and owner
+fingerprint, asks for consent, then connects and joins. `:join LINK` and
+`/join LINK` do the same in the TUI. The OS-level `tompouce://` handler is
+not registered yet.
 
 ## Giving feedback
 

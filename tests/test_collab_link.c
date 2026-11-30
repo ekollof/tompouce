@@ -1,0 +1,286 @@
+/* Jam-mode invite/owner link codec, join-handler policy and --join consent. */
+#include "collab.h"
+#include "collab_proto.h"
+#include <errno.h>
+#include <sodium.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#ifndef TOMPOUCE_BIN
+#define TOMPOUCE_BIN "./build/tompouce"
+#endif
+static void check(int ok, const char *what, int line) {
+    if (!ok) {
+        fprintf(stderr,"collab link FAILED at line %d: %s\n",line,what);
+        exit(1);
+    }
+}
+#define CHECK(ok, what) check(!!(ok), what, __LINE__)
+static void fixture_link(CollabLink *link) {
+    uint8_t seed[32], pk[32];
+    size_t i;
+    memset(link,0,sizeof(*link));
+    link->kind=COLLAB_LINK_INVITE;
+    snprintf(link->host,sizeof(link->host),"Example.COM");
+    link->port=7443;
+    snprintf(link->room,sizeof(link->room),"mfrggzdfmztwq2lknnwg23tpoa");
+    for (i=0;i<sizeof(link->opk);i++) link->opk[i]=(uint8_t)(0x40+i);
+    for (i=0;i<sizeof(link->invite_id);i++) link->invite_id[i]=(uint8_t)i;
+    for (i=0;i<sizeof(link->room_key);i++) link->room_key[i]=(uint8_t)(0x80+i);
+    for (i=0;i<sizeof(seed);i++) seed[i]=(uint8_t)(0x20+i);
+    CHECK(crypto_sign_seed_keypair(pk,link->isk,seed)==0,"invite keypair");
+    link->epoch=7;
+    sodium_memzero(seed,sizeof(seed));
+    sodium_memzero(pk,sizeof(pk));
+}
+static void expect_bad(const char *text) {
+    CollabLink link;
+    char err[256]="";
+    CHECK(!cl_parse_link(text,&link,err,sizeof(err)),"bad link refused");
+    CHECK(err[0]!=0,"parse error text");
+}
+static void write_config(const char *dir, const char *json) {
+    char path[1024];
+    FILE *file;
+    snprintf(path,sizeof(path),"%s/tompouce",dir);
+    CHECK(mkdir(path,0700)==0 || errno==EEXIST,"config dir");
+    snprintf(path,sizeof(path),"%s/tompouce/collab.json",dir);
+    file=fopen(path,"w");
+    CHECK(file!=NULL,"open config");
+    CHECK(fputs(json,file)>=0,"write config");
+    CHECK(fclose(file)==0,"close config");
+}
+static int run_cli(const char *link, const char *input, char *out,
+    size_t outcap) {
+    int inpipe[2], outpipe[2];
+    pid_t pid;
+    CHECK(pipe(inpipe)==0 && pipe(outpipe)==0,"cli pipes");
+    pid=fork();
+    int status=0;
+    size_t used=0;
+    CHECK(pid>=0,"cli fork");
+    if (pid==0) {
+        close(inpipe[1]);
+        close(outpipe[0]);
+        dup2(inpipe[0],STDIN_FILENO);
+        dup2(outpipe[1],STDOUT_FILENO);
+        dup2(outpipe[1],STDERR_FILENO);
+        close(inpipe[0]);
+        close(outpipe[1]);
+        execl(TOMPOUCE_BIN,"tompouce","--join",link,(char *)NULL);
+        _exit(127);
+    }
+    close(inpipe[0]);
+    close(outpipe[1]);
+    {
+        size_t sent=0, len=strlen(input);
+        while (sent<len) {
+            ssize_t got=write(inpipe[1],input+sent,len-sent);
+            if (got>0) sent+=(size_t)got;
+            else if (got<0 && errno==EINTR) continue;
+            else break;
+        }
+        CHECK(sent==len,"cli stdin");
+    }
+    close(inpipe[1]);
+    for (;;) {
+        char chunk[1024];
+        ssize_t got=read(outpipe[0],chunk,sizeof(chunk));
+        if (got<0) continue;
+        if (!got) break;
+        if (used+(size_t)got<outcap) {
+            memcpy(out+used,chunk,(size_t)got);
+            used+=(size_t)got;
+        }
+    }
+    close(outpipe[0]);
+    out[used]=0;
+    CHECK(waitpid(pid,&status,0)==pid,"cli wait");
+    return WIFEXITED(status)?WEXITSTATUS(status):-1;
+}
+int main(void) {
+    CollabLink link, parsed, owner;
+    char text[CL_LINK_MAX+1], custom[CL_LINK_MAX+1], err[256]="";
+    char detail[512], output[8192], key_b64[45];
+    char template[]="/tmp/tompouce-link-XXXXXX";
+    char *dir=mkdtemp(template), path[1024];
+    const char *room="mfrggzdfmztwq2lknnwg23tpoa";
+    CHECK(sodium_init()>=0,"sodium");
+    CHECK(dir!=NULL,"mkdtemp");
+    CHECK(setenv("XDG_CONFIG_HOME",dir,1)==0,"config env");
+    CHECK(setenv("XDG_CACHE_HOME",dir,1)==0,"cache env");
+
+    fixture_link(&link);
+    CHECK(cl_build_link(&link,0,text,sizeof(text))>0,"build https invite");
+    CHECK(strncmp(text,"https://example.com:7443/j/",
+        strlen("https://example.com:7443/j/"))==0,
+        "canonical https authority/path");
+    CHECK(cl_parse_link(text,&parsed,err,sizeof(err)),"parse https invite");
+    CHECK(parsed.kind==COLLAB_LINK_INVITE && parsed.port==7443 &&
+        !strcmp(parsed.host,"example.com") && !strcmp(parsed.room,room) &&
+        parsed.epoch==7 && !memcmp(parsed.opk,link.opk,32) &&
+        !memcmp(parsed.invite_id,link.invite_id,16) &&
+        !memcmp(parsed.room_key,link.room_key,32) &&
+        !memcmp(parsed.isk,link.isk,64),"invite fields roundtrip");
+    CHECK(cl_build_link(&link,1,custom,sizeof(custom))>0,
+        "build custom invite");
+    CHECK(!strncmp(custom,"tompouce://join/example.com:7443/",
+        strlen("tompouce://join/example.com:7443/")),"custom scheme path");
+    CHECK(cl_parse_link(custom,&parsed,err,sizeof(err)),"parse custom invite");
+    cl_link_clear(&parsed);
+
+    /* A 32-byte invite seed is accepted and expanded to the same secret key. */
+    {
+        char *at=strstr(text,"&i="), *end;
+        char seed_b64[45];
+        uint8_t seed[32];
+        memcpy(seed,link.isk,32);
+        cp_b64_encode(seed,sizeof(seed),seed_b64,sizeof(seed_b64));
+        sodium_memzero(seed,sizeof(seed));
+        CHECK(at!=NULL,"find invite secret");
+        end=strchr(at+2,'&');
+        CHECK(end!=NULL,"find next parameter");
+        memmove(at+3+strlen(seed_b64),end,strlen(end)+1);
+        memcpy(at+3,seed_b64,strlen(seed_b64));
+        CHECK(cl_parse_link(text,&parsed,err,sizeof(err)),"parse seed invite");
+        CHECK(!memcmp(parsed.isk,link.isk,64),"seed expands to secret key");
+        cl_link_clear(&parsed);
+    }
+
+    /* Owner links carry a seed and derive opk locally. */
+    owner=link;
+    owner.kind=COLLAB_LINK_OWNER;
+    memcpy(owner.owner_seed,link.isk,32);
+    CHECK(crypto_sign_ed25519_sk_to_pk(owner.opk,link.isk)==0,"owner pk");
+    CHECK(cl_build_link(&owner,0,text,sizeof(text))>0,"build owner link");
+    CHECK(cl_parse_link(text,&parsed,err,sizeof(err)),"parse owner link");
+    CHECK(parsed.kind==COLLAB_LINK_OWNER &&
+        !memcmp(parsed.opk,owner.opk,32) &&
+        !memcmp(parsed.owner_seed,owner.owner_seed,32),"owner fields roundtrip");
+    cl_link_clear(&parsed);
+    cl_link_clear(&owner);
+
+    /* IPv6 authorities are bracketed and normalized. */
+    snprintf(link.host,sizeof(link.host),"::1");
+    link.port=443;
+    CHECK(cl_build_link(&link,0,text,sizeof(text))>0,"build ipv6 link");
+    CHECK(!strncmp(text,"https://[::1]/j/",
+        strlen("https://[::1]/j/")),"ipv6 authority");
+    CHECK(cl_parse_link(text,&parsed,err,sizeof(err)),"parse ipv6 link");
+    CHECK(!strcmp(parsed.host,"::1") && parsed.port==443,"ipv6 fields");
+    cl_link_clear(&parsed);
+
+    fixture_link(&link);
+    CHECK(cl_build_link(&link,0,text,sizeof(text))>0,"valid fixture");
+    CHECK(cl_describe_link(&link,detail,sizeof(detail)),"describe link");
+    CHECK(strstr(detail,"host=example.com:7443")!=NULL &&
+        strstr(detail,room)!=NULL && strstr(detail,"owner=")!=NULL &&
+        strstr(detail,"role=invite")!=NULL,"consent detail fields");
+    cp_b64_encode(link.room_key,sizeof(link.room_key),key_b64,sizeof(key_b64));
+    CHECK(strstr(detail,key_b64)==NULL,"consent detail hides room key");
+
+    expect_bad("http://example.com/j/room#v=1");
+    expect_bad("https://example.com/j/room");
+    expect_bad("https://example.com/j/room#");
+    expect_bad("https://user@example.com/j/room#v=1");
+    expect_bad("https://example.com:0/j/room#v=1");
+    expect_bad("https://example.com:65536/j/room#v=1");
+    expect_bad("https://example.com:x/j/room#v=1");
+    expect_bad("https://bad_host/j/room#v=1");
+    expect_bad("https://999.1.1.1/j/mfrggzdfmztwq2lknnwg23tpoa#v=1");
+    expect_bad("https://example.com/x/mfrggzdfmztwq2lknnwg23tpoa#v=1");
+    expect_bad("https://example.com/j/not-a-room#v=1");
+    expect_bad("https://example.com/j/mfrggzdfmztwq2lknnwg23tpoa?x=1#v=1");
+    snprintf(custom,sizeof(custom),"%s&v=1",text);
+    expect_bad(custom);
+    snprintf(custom,sizeof(custom),"%s&x=1",text);
+    expect_bad(custom);
+    snprintf(custom,sizeof(custom),"%s&e=01",text);
+    expect_bad(custom);
+    snprintf(custom,sizeof(custom),"%s&e=65536",text);
+    expect_bad(custom);
+    snprintf(custom,sizeof(custom),"%s&e=-1",text);
+    expect_bad(custom);
+    {
+        char *at=strstr(text,"&k="), *end=strchr(at,'&');
+        CHECK(at && end,"find room key");
+        memmove(end+2,end+1,strlen(end+1)+1);
+        end[0]='=';
+        end[1]='&';
+        expect_bad(text); /* padded base64url is not canonical */
+    }
+    {
+        CollabLink bad=link;
+        bad.isk[63]^=1;
+        CHECK(cl_build_link(&bad,0,custom,sizeof(custom))>0,"build bad sk");
+        expect_bad(custom);
+        cl_link_clear(&bad);
+    }
+    {
+        size_t i, len=strlen(text);
+        for (i=0;i<len;i++) custom[i]=text[i];
+        custom[10]=0;
+        CHECK(!cl_parse_link_n(custom,len,&parsed,err,sizeof(err)),
+            "embedded NUL refused");
+    }
+    {
+        char long_text[CL_LINK_MAX+2];
+        size_t i;
+        for (i=0;i<sizeof(long_text)-1;i++) long_text[i]='x';
+        long_text[sizeof(long_text)-1]=0;
+        expect_bad(long_text);
+    }
+
+    /* join_handler defaults to prompt, enforces allowlists, and cannot
+       disable confirmation globally with an empty allowlist. */
+    CHECK(collab_join_host_allowed("example.com"),"empty allowlist permits");
+    CHECK(collab_join_needs_consent("example.com"),"default prompts");
+    write_config(dir,"{\"join_handler\":{\"confirm\":false,"
+        "\"allowed_hosts\":[\"Example.com\"]}}");
+    collab_consent_reload();
+    CHECK(collab_join_host_allowed("EXAMPLE.COM"),"allowlist casefold");
+    CHECK(!collab_join_needs_consent("example.com"),"allowed host bypass");
+    CHECK(!collab_join_host_allowed("other.example"),"other host refused");
+    CHECK(collab_join_needs_consent("other.example"),"refused host prompts");
+    write_config(dir,"{\"join_handler\":{\"confirm\":false,"
+        "\"allowed_hosts\":[]}}");
+    collab_consent_reload();
+    CHECK(collab_join_needs_consent("example.com"),"empty list forces prompt");
+    write_config(dir,"{\"join_handler\":{\"confirm\":true,"
+        "\"allowed_hosts\":[\"example.com\"]}}");
+    collab_consent_reload();
+    CHECK(collab_join_needs_consent("example.com"),"confirm true wins");
+    write_config(dir,"{\"join_handler\":{\"confirm\":true,"
+        "\"allowed_hosts\":[]}}");
+    collab_consent_reload();
+
+    /* Real CLI prompt: decline does no network work; yes proceeds to the
+       loopback connection attempt. No secret is printed in either case. */
+    fixture_link(&link);
+    snprintf(link.host,sizeof(link.host),"127.0.0.1");
+    link.port=1;
+    CHECK(cl_build_link(&link,0,text,sizeof(text))>0,"cli fixture");
+    CHECK(run_cli(text,"n",output,sizeof(output))==0,"cli decline exit");
+    CHECK(strstr(output,"host=127.0.0.1:1")!=NULL &&
+        strstr(output,room)!=NULL && strstr(output,"owner=")!=NULL &&
+        strstr(output,"join this room?")!=NULL &&
+        strstr(output,"join cancelled")!=NULL,"cli decline prompt");
+    CHECK(strstr(output,key_b64)==NULL,"decline hides key");
+    CHECK(run_cli(text,"y",output,sizeof(output))==1,"cli accept tries join");
+    CHECK(strstr(output,"join this room?")!=NULL &&
+        strstr(output,"join cancelled")==NULL,"cli accept prompt");
+    CHECK(strstr(output,key_b64)==NULL,"accept hides key");
+
+    cl_link_clear(&link);
+    snprintf(path,sizeof(path),"%s/tompouce/collab.json",dir);
+    unlink(path);
+    snprintf(path,sizeof(path),"%s/tompouce",dir);
+    rmdir(path);
+    rmdir(dir);
+    puts("collab link ok");
+    return 0;
+}

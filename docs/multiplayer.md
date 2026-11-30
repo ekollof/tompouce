@@ -9,11 +9,11 @@
 
 Status: **work in progress; Jam mode is not close to working.** The standalone
 director, room/eval flow, identity and role gates, persistence, rate limits and
-the shared-document host/wire path and native director TLS exist. Editor
-capture/remote-delta UI integration, link joins, the clock filter, awareness,
-the web front end and later milestones remain; `TODO.md` is the implementation
-tracker. This remains a design brief: nothing here exists unless it is cited as
-an existing file or function.
+the shared-document host/wire path, native director TLS and invite-link joins
+exist. Editor capture/remote-delta UI integration, owner-link restore, the clock
+filter, awareness, the web front end and later milestones remain; `TODO.md` is
+the implementation tracker. This remains a design brief: nothing here exists
+unless it is cited as an existing file or function.
 Target repo: `github.com/ekollof/tompouce`. This brief was written against
 `master` at `090c3f3` ("Compressor structural latency…").
 Author: Pierre (Grok Bot) for Andrath, 2026-11-26. **Revision 2, 2026-11-26**
@@ -732,9 +732,13 @@ them in `docs/collab.md` and on `/about`):
    the AUR package and the AppImage `.desktop` file
    (`scripts/build-appimage.sh`). **A custom URL handler is a remote-controlled
    entry point**, so `--join` never connects silently: it parses and validates
-   the URL (length, charset, `host` against an optional allowlist) and shows
-   a confirmation prompt with the host, room id, owner fingerprint and role
-   before doing anything (§12.1). It never passes the URL to a shell.
+   the URL (length, charset, canonical base64/base32, duplicate/unknown
+   parameters, `host` against an optional allowlist) and shows a confirmation
+   prompt with the host, room id and owner fingerprint before doing anything
+   (§12.1). V1 invite links do not carry the role; the prompt says it is
+   verified after admission. Owner links parse and show `role=owner`, but
+   restoring the owner key into a session is still outstanding. The URL never
+   reaches a shell.
 2. **Copy a command.** The page copies the `https://` link itself, and the
    user pastes it into `:join <link>` or `/collab join <link>`. This works in
    any terminal, on any OS, and is the fallback when no handler is
@@ -1801,7 +1805,7 @@ row is under `/collab` unless the row says otherwise.
 | Command | Action |
 |---|---|
 | `/nick [name]` | Top-level command (F2), not `/collab`. Sets **your nickname** — one per user, stored in `collab.json` and used in every room, not a room name and not a per-room setting. It is your sealed display name in the roster, slot list, remote cursors and solo attribution. No argument prints the current nick and where it is stored; otherwise the rest of the line is the name, so spaces are allowed. A change is written to `collab.json` immediately; in a room it also sends `profile_update` (§7), and other rooms see it at the next join. Accepted names are 1–32 UTF-8 bytes and at most 24 display columns after trimming; control and bidi-control characters are rejected (§13.5). An invalid name is rejected with a message and the stored nick is unchanged. A generated nick is used until one is set (§18.3). |
-| `/collab join <link>` | Join a room from an invite link (§14.3): `https://host/j/<room>#…` or `tompouce://join/host/<room>#…`. The fragment never goes to the server. **Always shows a consent prompt first**: host, room id, owner fingerprint, role. `:join <link>` and `/join <link>` are short aliases (NEW command words). Plaintext debug rooms need `/collab join --plaintext` (§14.10). |
+| `/collab join <link>` | Join a room from an invite link (§14.3): `https://host/j/<room>#…` or `tompouce://join/host/<room>#…`. The fragment never goes to the server. **Shows a consent prompt first unless `join_handler` explicitly trusts the host**: host, room id, owner fingerprint, and the invite role as "verified after admission". `:join <link>` and `/join <link>` are short aliases. Plaintext debug rooms need `/collab join --plaintext` (§14.10). |
 | `/collab join <server> <code>` | Join with a join code (§14.4). The passphrase is asked for in a hidden prompt. |
 | `/collab host [name]` | Create a room on the default director (proof-of-work, then `POST /v1/rooms`). You become owner. The owner secrets are stored under `~/.config/tompouce/collab/rooms/` (0600). The owner link is shown once, with a warning. |
 | `/collab leave [keep]` | Leave (§10.5). |
@@ -2348,7 +2352,7 @@ sequenceDiagram
   I->>D: GET /j/room (static page) and GET /v1/invites/n (public status)
   Note over I: fragment stays in the browser
   I->>C: tompouce:// link, or copied ":join <link>", or QR
-  C->>C: parse + consent prompt (host, room, owner fingerprint, role)
+  C->>C: parse + consent prompt (host, room, owner fingerprint; invite role verified after admission)
   C->>D: wss: hello / auth {pk, sig, invite:{id, ipk, msig}}
   D->>D: verify osig + msig, expiry, epoch, uses; consume one use
   D-->>C: auth_ok, joined {members with certs, slots, sealed replay}
@@ -2808,6 +2812,18 @@ listen. Run through `ctest-safe.sh`; the test is also part of `test-security`.
   rises under load.
 - `tompouce://` handler: a fake launcher passes a URL, the client always
   prompts, and malformed URLs are rejected without connecting.
+
+### 17.2c Link joins (`tests/test_collab_link.c`, `tests/test_collab_link_tui.py`)
+
+Round-trip canonical `https://` and `tompouce://` invite/owner links; reject
+oversize, embedded NUL, userinfo, query strings, bad hosts/ports/paths,
+duplicate or unknown parameters, non-canonical base64url/base32 and invalid
+key material. Exercise `join_handler` defaults, allowlists and the rule that
+confirmation cannot be disabled with an empty allowlist. The CLI test declines
+without network work and accepts into a loopback connection attempt.
+`test_collab_link_tui.py` drives `/join`, `:join` and `/collab join <link>`
+through a real PTY, verifies consent details and checks that the room key is
+not displayed in the prompt.
 
 ### 17.3 Latency and jitter (netem)
 

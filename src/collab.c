@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -669,6 +670,11 @@ typedef struct {
 } CollabAllowRoom;
 static CollabAllowRoom collab_allow_osc[COLLAB_ALLOW_ROOMS_MAX];
 static CollabAllowRoom collab_allow_midi[COLLAB_ALLOW_ROOMS_MAX];
+#define COLLAB_JOIN_HOSTS_MAX 16
+#define COLLAB_JOIN_HOST_MAX 255
+static int collab_join_confirm=1;
+static char collab_join_hosts[COLLAB_JOIN_HOSTS_MAX][COLLAB_JOIN_HOST_MAX+1];
+static int collab_join_host_count;
 static int collab_consent_loaded=0;
 static const char *collab_cap_key(CollabCap cap) {
     switch (cap) {
@@ -770,6 +776,30 @@ static int collab_consent_save_json(cJSON *root) {
 static void collab_consent_clear(void) {
     memset(collab_allow_osc,0,sizeof(collab_allow_osc));
     memset(collab_allow_midi,0,sizeof(collab_allow_midi));
+    collab_join_confirm=1;
+    collab_join_host_count=0;
+    memset(collab_join_hosts,0,sizeof(collab_join_hosts));
+}
+static void collab_join_handler_load(const cJSON *root) {
+    const cJSON *handler=cJSON_GetObjectItemCaseSensitive(root,"join_handler");
+    const cJSON *confirm=cJSON_IsObject(handler)?
+        cJSON_GetObjectItemCaseSensitive(handler,"confirm"):NULL;
+    const cJSON *hosts=cJSON_IsObject(handler)?
+        cJSON_GetObjectItemCaseSensitive(handler,"allowed_hosts"):NULL;
+    const cJSON *host=NULL;
+    if (cJSON_IsBool(confirm)) collab_join_confirm=cJSON_IsTrue(confirm);
+    if (cJSON_IsArray(hosts)) {
+        cJSON_ArrayForEach(host,hosts) {
+            size_t len;
+            if (!cJSON_IsString(host) || !host->valuestring) continue;
+            len=strlen(host->valuestring);
+            if (!len || len>COLLAB_JOIN_HOST_MAX ||
+                collab_join_host_count>=COLLAB_JOIN_HOSTS_MAX) continue;
+            snprintf(collab_join_hosts[collab_join_host_count++],
+                sizeof(collab_join_hosts[0]),"%s",host->valuestring);
+        }
+    }
+    if (!collab_join_confirm && !collab_join_host_count) collab_join_confirm=1;
 }
 /* Rebuild the in-memory tables from collab.json. Malformed entries are
    skipped; bounds from the static tables apply. */
@@ -787,6 +817,7 @@ static void collab_consent_load(void) {
     root=cJSON_Parse(text);
     free(text);
     if (!root) return;
+    collab_join_handler_load(root);
     allow=cJSON_GetObjectItemCaseSensitive(root,"allow");
     if (!cJSON_IsObject(allow)) {
         cJSON_Delete(root);
@@ -826,6 +857,19 @@ static void collab_consent_load(void) {
 }
 void collab_consent_reload(void) {
     collab_consent_load();
+}
+int collab_join_host_allowed(const char *host) {
+    int i;
+    if (!collab_consent_loaded) collab_consent_load();
+    if (!host || !*host) return 0;
+    if (!collab_join_host_count) return 1;
+    for (i=0;i<collab_join_host_count;i++)
+        if (!strcasecmp(collab_join_hosts[i],host)) return 1;
+    return 0;
+}
+int collab_join_needs_consent(const char *host) {
+    if (!collab_consent_loaded) collab_consent_load();
+    return collab_join_confirm || !collab_join_host_allowed(host);
 }
 int collab_allow(CollabCap cap, const char *room, const char *target) {
     CollabAllowRoom *table=collab_allow_table(cap);
@@ -3314,7 +3358,7 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
         NULL,err,errlen);
 }
 int collab_join_invite(const char *room_id, const uint8_t room_key[32],
-    const char *invite_id, const uint8_t isk[32],
+    const char *invite_id, const uint8_t isk[64],
     const uint8_t *pinned_opk, char *err, size_t errlen) {
     uint8_t decoded[16];
     size_t outlen=0;
@@ -3329,6 +3373,52 @@ int collab_join_invite(const char *room_id, const uint8_t room_key[32],
     }
     return collab_join_inner(room_id,room_key,0,1,decoded,isk,pinned_opk,0,
         NULL,err,errlen);
+}
+int collab_join_link(const CollabLink *link, const char *nick_override,
+    char *err, size_t errlen) {
+    CollabConfig cfg;
+    char invite_id[27], url[512];
+    if (!link || link->kind!=COLLAB_LINK_INVITE) {
+        collab_fail(err,errlen,"collab: not an invite link");
+        return 0;
+    }
+    if (nick_override &&
+        strnlen(nick_override,sizeof(cfg.nick_override))==
+            sizeof(cfg.nick_override)) {
+        collab_fail(err,errlen,"collab: nickname override too long");
+        return 0;
+    }
+    if (strnlen(link->host,sizeof(link->host))==sizeof(link->host) ||
+        strnlen(link->room,sizeof(link->room))==sizeof(link->room) ||
+        !link->port || link->port>65535 || !ccr_room_ok(link->room)) {
+        collab_fail(err,errlen,"collab: bad parsed link");
+        return 0;
+    }
+    if (strchr(link->host,':'))
+        snprintf(url,sizeof(url),"wss://[%s]:%u/v1",link->host,link->port);
+    else
+        snprintf(url,sizeof(url),"wss://%s:%u/v1",link->host,link->port);
+    if (cp_b32_encode(link->invite_id,sizeof(link->invite_id),invite_id,
+            sizeof(invite_id))!=26) {
+        collab_fail(err,errlen,"collab: bad invite id");
+        return 0;
+    }
+    memset(&cfg,0,sizeof(cfg));
+    snprintf(cfg.url,sizeof(cfg.url),"%s",url);
+    if (nick_override)
+        snprintf(cfg.nick_override,sizeof(cfg.nick_override),"%s",nick_override);
+    if (!collab_connect(&cfg,err,errlen)) return 0;
+    if (!collab_join_invite(link->room,link->room_key,invite_id,link->isk,
+            link->opk,err,errlen)) {
+        collab_disconnect();
+        return 0;
+    }
+    if (collab_key_epoch()!=link->epoch) {
+        collab_fail(err,errlen,"collab: invite key epoch is stale");
+        collab_leave_room();
+        return 0;
+    }
+    return 1;
 }
 /* Reconnect after a transport drop (§10.4): resume the remembered session
    with the rotated token, falling back to the original admission when the

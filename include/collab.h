@@ -237,6 +237,14 @@ int collab_samples_blobmap_count(uint32_t member);
    -1 when unknown or when cap is too small. */
 int collab_samples_blobmap(uint32_t member, CsBlobEntry *out,
     size_t cap);
+/* Fetch one shared user-sound blob (§11.2): GET /v1/blob/<id>?room=…
+   with the resume token as bearer, then verify size and SHA-256.
+   Returns 1 with malloc'd bytes for the caller to free; 0 on any
+   failure (bad input, no session, transport, auth, caps, hash or size
+   mismatch). Never called from the audio callback. */
+int collab_samples_fetch_blob(const char *blob_id,
+    const uint8_t sha256[32], uint64_t size,
+    uint8_t **data_out, size_t *len_out);
 /* Pre-activation prefetch trace (§11.3 acceptance): cumulative entries
    checked, downloads that succeeded, hash/size mismatches seen. */
 void collab_samples_prefetch_stats(int *checked, int *fetched,
@@ -489,6 +497,14 @@ static inline int collab_samples_blobmap_count(uint32_t member) {
 static inline int collab_samples_blobmap(uint32_t member,
     CsBlobEntry *out, size_t cap) {
     (void)member; (void)out; (void)cap; return -1;
+}
+static inline int collab_samples_fetch_blob(const char *blob_id,
+    const uint8_t sha256[32], uint64_t size,
+    uint8_t **data_out, size_t *len_out) {
+    (void)blob_id; (void)sha256; (void)size;
+    if (data_out) *data_out=NULL;
+    if (len_out) *len_out=0;
+    return 0;
 }
 static inline void collab_samples_prefetch_stats(int *checked, int *fetched,
     int *mismatch) {

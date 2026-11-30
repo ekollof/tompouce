@@ -12,6 +12,7 @@
 #include "audio.h"
 #include "audio_output.h"
 #include <cjson/cJSON.h>
+#include <curl/curl.h>
 #include <ctype.h>
 #include <errno.h>
 #include <math.h>
@@ -3739,6 +3740,153 @@ int collab_samples_blobmap(uint32_t member, CsBlobEntry *out,
             return (int)collab_blob_maps[i].n;
         }
     return -1;
+}
+/* Blob ids are director-minted URL-safe tokens; reject anything else
+   before it reaches a URL (mirrors director_blob_id_ok). */
+static int collab_blob_id_ok(const char *id) {
+    size_t i, n;
+    if (!id || !(n=strlen(id)) || n>=CS_BLOB_ID_MAX) return 0;
+    for (i=0;i<n;i++) {
+        unsigned char c=(unsigned char)id[i];
+        if (!(c>='0' && c<='9') && !(c>='a' && c<='z') &&
+            !(c>='A' && c<='Z') && c!='_' && c!='-')
+            return 0;
+    }
+    return 1;
+}
+typedef struct {
+    uint8_t *data;
+    size_t len;
+} CollabBlobBody;
+static size_t collab_blob_write(void *contents, size_t size,
+    size_t nmemb, void *userp) {
+    size_t n;
+    CollabBlobBody *b=userp;
+    uint8_t *grown;
+    if (!contents || !userp) return 0;
+    if (nmemb!=0 && size>(size_t)-1/nmemb) return 0;
+    n=size*nmemb;
+    if (n>CS_BLOB_FILE_MAX || b->len>CS_BLOB_FILE_MAX-n) return 0;
+    grown=realloc(b->data,b->len+n+1);
+    if (!grown) return 0;
+    b->data=grown;
+    memcpy(b->data+b->len,contents,n);
+    b->len+=n;
+    b->data[b->len]=0;
+    return n;
+}
+int collab_samples_fetch_blob(const char *blob_id,
+    const uint8_t sha256[32], uint64_t size,
+    uint8_t **data_out, size_t *len_out) {
+    char http_url[1024], auth[192], *resume_b64=NULL;
+    const char *rest;
+    size_t hostlen;
+    uint8_t digest[32];
+    CURL *h=NULL;
+    struct curl_slist *hdrs=NULL;
+    CollabBlobBody body={0};
+    CURLcode code;
+    long status=0;
+    int insecure=0;
+    char perr[256]="";
+    if (data_out) *data_out=NULL;
+    if (len_out) *len_out=0;
+    if (!collab_blob_id_ok(blob_id) || !sha256 || !size ||
+        size>CS_BLOB_FILE_MAX || !data_out || !len_out)
+        return 0;
+    if (!collab_joined_flag || !collab_have_resume || !collab_url[0] ||
+        !collab_roomid[0])
+        return 0;
+    /* Same transport policy as the WS connect: ws(s):// only, with the
+       loopback/plaintext rule enforced in one place. */
+    if (!ctr_ws_policy_ok(collab_url,&insecure,perr,sizeof(perr)))
+        return 0;
+    if (!strncmp(collab_url,"ws://",5)) rest=collab_url+5;
+    else if (!strncmp(collab_url,"wss://",6)) rest=collab_url+6;
+    else return 0;
+    hostlen=strcspn(rest,"/?#");
+    if (!hostlen || hostlen>512) return 0;
+    {
+        int w;
+        if (!strncmp(collab_url,"wss://",6))
+            w=snprintf(http_url,sizeof(http_url),"https://%.*s"
+                "/v1/blob/%s?room=%s",(int)hostlen,rest,blob_id,
+                collab_roomid);
+        else
+            w=snprintf(http_url,sizeof(http_url),"http://%.*s"
+                "/v1/blob/%s?room=%s",(int)hostlen,rest,blob_id,
+                collab_roomid);
+        if (w<0 || (size_t)w>=sizeof(http_url)) return 0;
+    }
+    resume_b64=collab_b64enc(collab_resume,sizeof(collab_resume));
+    if (!resume_b64) return 0;
+    {
+        int w=snprintf(auth,sizeof(auth),"Authorization: Bearer %s",
+            resume_b64);
+        sodium_memzero(resume_b64,strlen(resume_b64));
+        free(resume_b64);
+        if (w<0 || (size_t)w>=sizeof(auth)) return 0;
+    }
+    h=curl_easy_init();
+    if (!h) return 0;
+    hdrs=curl_slist_append(NULL,auth);
+    if (!hdrs) {
+        curl_easy_cleanup(h);
+        return 0;
+    }
+    sodium_memzero(auth,sizeof(auth));
+    curl_easy_setopt(h,CURLOPT_URL,http_url);
+    curl_easy_setopt(h,CURLOPT_HTTPHEADER,hdrs);
+    curl_easy_setopt(h,CURLOPT_TIMEOUT,20L);
+    curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,8L);
+    curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L);
+    curl_easy_setopt(h,CURLOPT_FOLLOWLOCATION,0L);
+    /* Direct connection like the media fetcher: ambient proxies must
+       not see the bearer token or redirect the request. */
+    curl_easy_setopt(h,CURLOPT_PROXY,"");
+    if (!strncmp(http_url,"https://",8)) {
+        curl_easy_setopt(h,CURLOPT_SSL_VERIFYPEER,1L);
+        curl_easy_setopt(h,CURLOPT_SSL_VERIFYHOST,2L);
+        if (collab_tls_ca[0])
+            curl_easy_setopt(h,CURLOPT_CAINFO,collab_tls_ca);
+        if (collab_tls_client_cert[0] && collab_tls_client_key[0]) {
+            curl_easy_setopt(h,CURLOPT_SSLCERT,collab_tls_client_cert);
+            curl_easy_setopt(h,CURLOPT_SSLKEY,collab_tls_client_key);
+        }
+    }
+    curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,collab_blob_write);
+    curl_easy_setopt(h,CURLOPT_WRITEDATA,&body);
+    code=curl_easy_perform(h);
+    if (code==CURLE_OK)
+        curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&status);
+    curl_slist_free_all(hdrs);
+    curl_easy_cleanup(h);
+    sodium_memzero(http_url,sizeof(http_url));
+    if (code!=CURLE_OK || status!=200) {
+        sodium_memzero(body.data,body.len);
+        free(body.data);
+        return 0;
+    }
+    /* Verify before surfacing: exact size and SHA-256, else drop. */
+    {
+        crypto_hash_sha256_state st;
+        if (body.len!=size) {
+            sodium_memzero(body.data,body.len);
+            free(body.data);
+            return 0;
+        }
+        crypto_hash_sha256_init(&st);
+        crypto_hash_sha256_update(&st,body.data,body.len);
+        crypto_hash_sha256_final(&st,digest);
+        if (memcmp(digest,sha256,32)) {
+            sodium_memzero(body.data,body.len);
+            free(body.data);
+            return 0;
+        }
+    }
+    *data_out=body.data;
+    *len_out=body.len;
+    return 1;
 }
 /* Per-entry sample mismatches (§11.3, TODO M5 acceptance): helpers over
    the store declared with the other session state above. A fresh

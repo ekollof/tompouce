@@ -57,6 +57,10 @@ int cs_manifest_check(const CsManifestEntry *entry, const char *path);
    determinism. */
 #define CS_BLOB_MAX_ENTRIES 256
 #define CS_BLOB_ID_MAX 64
+/* Largest single blob the director stores (mirrors
+   DIRECTOR_BLOB_FILE_MAX in director/blob_store.h; the server enforces
+   it, the client fails fast without a round trip). */
+#define CS_BLOB_FILE_MAX (2u*1024u*1024u)
 typedef struct {
     uint8_t sha256[32];
     char blob[CS_BLOB_ID_MAX];

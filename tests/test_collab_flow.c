@@ -479,7 +479,8 @@ static uint8_t *raw_expect_binary(RawClient *c, size_t *len, int timeout_ms) {
 static void bob_join(RawClient *bob, const char *url,
     const uint8_t admission[32], const uint8_t bob_pk[32],
     const uint8_t bob_sk[64], const uint8_t bob_sub[32],
-    uint8_t bob_challenge[32], uint8_t alice_pk[32], int *have_alice_pk) {
+    uint8_t bob_challenge[32], uint8_t alice_pk[32], int *have_alice_pk,
+    char *resume_b64, size_t resume_cap) {
     cJSON *msg;
     int i;
     (void)bob_sub;
@@ -556,6 +557,18 @@ static void bob_join(RawClient *bob, const char *url,
         cJSON_Delete(auth);
     }
     msg=RAW_EXPECT(bob,"auth_ok",10000);
+    {
+        /* Capture the resume token so the test can drive the blob
+           endpoint as Bob over plain HTTP. */
+        const cJSON *resume=cJSON_GetObjectItemCaseSensitive(msg,
+            "resume");
+        if (resume_b64 && resume_cap) {
+            resume_b64[0]=0;
+            if (cJSON_IsString(resume) && resume->valuestring)
+                snprintf(resume_b64,resume_cap,"%s",
+                    resume->valuestring);
+        }
+    }
     cJSON_Delete(msg);
     {
         /* Bob's profile is opaque to the director; send a dummy blob so
@@ -672,6 +685,55 @@ done:
     if (probe) curl_easy_cleanup(probe);
     return ok;
 }
+/* Raw HTTP PUT against the director blob endpoint as Bob (bearer is
+   his resume token). Returns the HTTP status, or -1 on transport
+   failure. Mirrors the URL derivation the client will use. */
+static long bob_blob_put(const char *ws_url, const char *resume_b64,
+    const char *blob_id, const uint8_t *data, size_t len) {
+    char url[256], auth[192];
+    const char *rest;
+    size_t hostlen;
+    CURL *h;
+    struct curl_slist *hdrs=NULL;
+    long code=-1;
+    if (!strncmp(ws_url,"ws://",5)) rest=ws_url+5;
+    else if (!strncmp(ws_url,"wss://",6)) rest=ws_url+6;
+    else return -1;
+    hostlen=strcspn(rest,"/?#");
+    if (!hostlen || hostlen>512) return -1;
+    {
+        int w;
+        if (!strncmp(ws_url,"wss://",6))
+            w=snprintf(url,sizeof(url),"https://%.*s/v1/blob/%s?room=%s",
+                (int)hostlen,rest,blob_id,TEST_ROOM);
+        else
+            w=snprintf(url,sizeof(url),"http://%.*s/v1/blob/%s?room=%s",
+                (int)hostlen,rest,blob_id,TEST_ROOM);
+        if (w<0 || (size_t)w>=sizeof(url)) return -1;
+    }
+    h=curl_easy_init();
+    if (!h) return -1;
+    snprintf(auth,sizeof(auth),"Authorization: Bearer %s",resume_b64);
+    hdrs=curl_slist_append(NULL,auth);
+    if (!hdrs) {
+        curl_easy_cleanup(h);
+        return -1;
+    }
+    curl_easy_setopt(h,CURLOPT_URL,url);
+    curl_easy_setopt(h,CURLOPT_HTTPHEADER,hdrs);
+    curl_easy_setopt(h,CURLOPT_TIMEOUT,10L);
+    curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,5L);
+    curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L);
+    curl_easy_setopt(h,CURLOPT_CUSTOMREQUEST,"PUT");
+    curl_easy_setopt(h,CURLOPT_POSTFIELDS,data);
+    curl_easy_setopt(h,CURLOPT_POSTFIELDSIZE,(long)len);
+    curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,discard_write);
+    if (curl_easy_perform(h)==CURLE_OK)
+        curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&code);
+    curl_slist_free_all(hdrs);
+    curl_easy_cleanup(h);
+    return code;
+}
 int main(void) {
     char url[64], keypath[]="/tmp/tompouce-flow-key-XXXXXX";
     const char *binary;
@@ -683,6 +745,7 @@ int main(void) {
     uint8_t bob_pk[32], bob_sk[64], bob_sub[32], bob_frame[32];
     uint8_t bob_challenge[32], alice_pk[32];
     int have_alice_pk=0;
+    char bob_resume_b64[128]="";
     uint32_t bob_bin_seq=0, alice_first_bin_seq=0;
     uint64_t bob_seq=0, eval_seq=0;
     double eval_cycle=0;
@@ -727,7 +790,8 @@ int main(void) {
             static char addr[64];
             snprintf(addr,sizeof(addr),"127.0.0.1:%d",candidate);
             execl(binary,"tompouce-director","--listen",addr,
-                "--admission-key-file",keypath,(char *)NULL);
+                "--admission-key-file",keypath,"--blob-store",
+                (char *)NULL);
             _exit(127);
         }
         port=candidate;
@@ -897,7 +961,7 @@ int main(void) {
     ccr_subkey(room_key,2,bob_sub);
     ccr_subkey(room_key,1,bob_frame);
     bob_join(&bob,url,admission,bob_pk,bob_sk,bob_sub,bob_challenge,
-        alice_pk,&have_alice_pk);
+        alice_pk,&have_alice_pk,bob_resume_b64,sizeof(bob_resume_b64));
     /* Alice learns Bob with a fallback nick: the dummy profile cannot
        verify, so it never renders. */
     {
@@ -1344,6 +1408,53 @@ int main(void) {
             CHECK(collab_samples_blobmap_count(2)==1,
                 "bad blob version dropped");
             fprintf(stderr,"flow: blob map ok (2 -> 1 entries)\n");
+        }
+        /* Blob fetch (§11.2 user sounds): Bob PUTs ciphertext over plain
+           HTTP with his resume bearer; Alice fetches by id through the
+           new client API, which verifies size and SHA-256 before
+           surfacing a single byte. Unknown ids, tampered bytes and
+           absurd sizes fail closed with nothing out. */
+        {
+            static const uint8_t wave[]="wave-bytes-0123456789";
+            static const uint8_t other[]="ZZZZZZZZZZZZZZZZZZZZ";
+            uint8_t digest[32], wrong[32];
+            uint8_t *got=NULL;
+            size_t gotlen=0;
+            CHECK(bob_resume_b64[0]!=0,"bob resume captured");
+            crypto_hash_sha256(digest,wave,sizeof(wave));
+            crypto_hash_sha256(wrong,other,sizeof(other));
+            CHECK(bob_blob_put(url,bob_resume_b64,"f1",wave,
+                sizeof(wave))==200,"bob blob put");
+            CHECK(collab_samples_fetch_blob("f1",digest,sizeof(wave),
+                &got,&gotlen)==1,"alice fetch ok");
+            CHECK(gotlen==sizeof(wave) && !memcmp(got,wave,
+                sizeof(wave)),"fetch bytes exact");
+            free(got);
+            got=NULL;
+            CHECK(collab_samples_fetch_blob("nope",digest,sizeof(wave),
+                &got,&gotlen)==0,"unknown id fails");
+            CHECK(got==NULL && gotlen==0,"nothing out on miss");
+            CHECK(bob_blob_put(url,bob_resume_b64,"f2",other,
+                sizeof(other))==200,"bob tampered put");
+            CHECK(collab_samples_fetch_blob("f2",digest,sizeof(wave),
+                &got,&gotlen)==0,"tampered bytes fail");
+            CHECK(got==NULL && gotlen==0,"nothing out on mismatch");
+            CHECK(collab_samples_fetch_blob("f1",digest,
+                CS_BLOB_FILE_MAX+1u,&got,&gotlen)==0,
+                "oversize claim fails fast");
+            CHECK(collab_samples_fetch_blob("a/b",digest,sizeof(wave),
+                &got,&gotlen)==0,"bad id fails");
+            CHECK(collab_samples_fetch_blob(NULL,digest,sizeof(wave),
+                &got,&gotlen)==0,"null id fails");
+            CHECK(collab_samples_fetch_blob("f1",NULL,sizeof(wave),
+                &got,&gotlen)==0,"null hash fails");
+            CHECK(collab_samples_fetch_blob("f2",wrong,sizeof(other),
+                &got,&gotlen)==1,"fetch second blob ok");
+            CHECK(gotlen==sizeof(other) && !memcmp(got,other,
+                sizeof(other)),"second bytes exact");
+            free(got);
+            got=NULL;
+            fprintf(stderr,"flow: blob fetch ok (verify-then-surface)\n");
         }
     }
     /* Bob's sealed eval reaches Alice, stages at the shared instant, and
@@ -3313,7 +3424,8 @@ int main(void) {
         CHECK(pid>=0,"respawn fork");
         if (pid==0) {
             execl(binary,"tompouce-director","--listen",daddr,
-                "--admission-key-file",keypath,(char *)NULL);
+                "--admission-key-file",keypath,"--blob-store",
+                (char *)NULL);
             _exit(127);
         }
         test_child=pid;
@@ -3341,7 +3453,7 @@ int main(void) {
                 collab_room_slot_body(1)==NULL,"no bodies survive restart");
         }
         bob_join(&bob,url,admission,bob_pk,bob_sk,bob_sub,bob_challenge,
-            alice_pk,&have_alice_pk);
+            alice_pk,&have_alice_pk,NULL,0);
         CHECK(collab_self_id()==1,"still member 1");
         {
             int tries, back=0;

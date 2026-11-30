@@ -1533,9 +1533,13 @@ green, docs updated. Milestones map to brief §19 phases.
       `collab_samples_blobmap()`, member_joined re-announce, sealed
       `{"v":1,"blobs":[...]}` type-5 branch) landed with `test_collab_flow`
       2→1-entry update, unknown-version drop and `cs_blobmap_find()`
-      fetch-key coverage; next is client fetch integration (download by
-      blob id, verify against manifest, cache) with the missing-sound
-      fallback UI).
+      fetch-key coverage; client fetch (`collab_samples_fetch_blob()`:
+      ws→http derivation under the transport policy, resume bearer, 2 MiB
+      bound, size+SHA-256 verify-before-surface) landed with
+      `test_collab_flow` byte-exact, unknown-id, tampered-bytes and
+      oversize-claim coverage; next is hook wiring (fetch on miss when
+      the author's map names a blob), user-store import, and the
+      missing-sound fallback UI).
 - [ ] Companion asset allowlist (`/assets/<room>/`, unveil-style boundary).
 - [ ] Acceptance: pre-activation prefetch proven by trace, mismatch and
       differing-locks warnings, no names/URLs/digests in director logs/store.

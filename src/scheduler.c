@@ -3,6 +3,7 @@
 #include "js_audio.h"
 #include "track.h"
 #include "audio.h"
+#include "collab.h"
 #include "stretch.h"
 #include "common.h"
 #include "midi.h"
@@ -849,6 +850,13 @@ static void activate_staged_locked(JsProgram **program, unsigned *generation,
 static int schedule_live_javascript(double now) {
     if (track_count!=1 || !tracks[0].javascript) return 0;
     if (!audio_is_playing()) return 1;
+    /* M4 audio mapping (§8.4): one (m, a) pair per generator iteration
+       while joined, both in microseconds so the fit skew rho is near 1.
+       The fit lives in collab; window correction plugs in once anchors
+       come from a_sch (pending room-cycle alignment). */
+    if (collab_joined())
+        collab_clock_audio_sample((uint64_t)(now_seconds()*1000000.0),
+            now*1000000.0);
     Track *track=&tracks[0];
     if (track->js_seconds<=0) {
         track->js_seconds=audio_sec_per_cycle();

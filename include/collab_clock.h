@@ -57,11 +57,16 @@ int cc_add_sample(CollabClock *cc, uint64_t t0, uint64_t t1, uint64_t t2,
 double cc_server_time(const CollabClock *cc, uint64_t m);
 /* Inverse m(S), rounded to the nearest microsecond, clamped at zero. */
 uint64_t cc_client_time(const CollabClock *cc, double s);
+/* Audio mapping (§8.4): a(m) = gamma + rho*(m - m_ref_a), all
+   microsecond-domain (m monotonic µs, a audio µs). Fit over the last
+   30 s with MAD-robust 3-sigma rejection; falls back to rho = 1 on
+   wild skew. */
 /* Silent clock: rho is exactly 1 and gamma the known origin. */
 void cc_audio_pin_silent(CollabClock *cc, uint64_t m, double a);
-/* One generator sample pair (m, a). Returns 1 when stored, 0 on bad input. */
+/* One generator sample pair (m, a), both microseconds. Returns 1 when
+   stored, 0 on bad input. */
 int cc_audio_add_sample(CollabClock *cc, uint64_t m, double a);
-/* Audio time for monotonic m; NaN until the first audio fit. */
+/* Audio microseconds for monotonic m; NaN until the first audio fit. */
 double cc_audio_time(const CollabClock *cc, uint64_t m);
 /* Correction for misalignment e = a_planned - a_sch in milliseconds (§8.6).
    Returns CC_CORRECT_NONE/SLEW/REANCHOR; *slew_ms gets the window shift

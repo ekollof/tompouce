@@ -1099,6 +1099,23 @@ int main(void) {
             fprintf(stderr,"flow: clock offset %.0f us eps %.0f us drift %.2f ppm\n",
                 off,eps,collab_clock_drift()*1e6);
         }
+        /* Generator (m,a) sampling rode every tick since join: the audio
+           fit exists and the S(c)->m(S)->a(m) mapping is finite,
+           monotonic, and honors caller latency. */
+        CHECK(collab_have_audio_fit(),"audio fit from sampling");
+        {
+            double a1=0.0, a2=0.0, a1late=0.0;
+            CHECK(collab_audio_time_for_cycle(1000000.0,0.0,&a1),
+                "a_sch maps");
+            CHECK(collab_audio_time_for_cycle(1000010.0,0.0,&a2),
+                "a_sch maps");
+            CHECK(isfinite(a1) && isfinite(a2) && a2>a1,
+                "a_sch monotonic in cycle");
+            CHECK(collab_audio_time_for_cycle(1000000.0,20000.0,&a1late),
+                "a_sch maps with latency");
+            CHECK(fabs((a1-a1late)-0.02)<1e-6,"latency compensation exact");
+            fprintf(stderr,"flow: a_sch(1e6) %.3f audio-sec\n",a1);
+        }
     }
     /* Solos override: owner switches soloing off, both branches play;
        back on, only the solo branch plays. */

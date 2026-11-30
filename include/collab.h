@@ -141,6 +141,21 @@ int collab_clock_have_fit(void);
 double collab_clock_offset_us(void);
 double collab_clock_epsilon_us(void);
 double collab_clock_drift(void);
+/* M4 audio mapping (§8.4-8.6): generator feeds one (m, a) pair per
+   iteration while joined, m in microseconds and a in microseconds (audio
+   seconds times 1e6), so the fit skew rho stays near 1. a(m) predicts
+   audio microseconds for monotonic m (NaN until fitted, rho reads 1
+   until fitted). a_sch(c) maps a room cycle through S(c)->m(S)->a(m)
+   and returns audio seconds minus caller output latency; nonzero only
+   when joined with both fits and an epoch. The window correction
+   decision (none/slew/re-anchor) applies once anchors come from a_sch
+   (pending room-cycle alignment). */
+void collab_clock_audio_sample(uint64_t m, double a_us);
+int collab_have_audio_fit(void);
+double collab_audio_rho(void);
+double collab_audio_time_for(uint64_t m);
+int collab_audio_time_for_cycle(double c, double l_total_us, double *a_sch);
+int collab_correct_window(double e_ms, int epoch_changed, double *slew_ms);
 /* 1 while a joined or resumable room session owns shared documents. */
 int collab_session_remembered(void);
 /* Editor-facing write check: current ACL while joined, last remembered ACL
@@ -324,6 +339,26 @@ static inline int collab_clock_have_fit(void) { return 0; }
 static inline double collab_clock_offset_us(void) { return 0.0; }
 static inline double collab_clock_epsilon_us(void) { return -1.0; }
 static inline double collab_clock_drift(void) { return 0.0; }
+static inline void collab_clock_audio_sample(uint64_t m, double a) {
+    (void)m; (void)a;
+}
+static inline int collab_have_audio_fit(void) { return 0; }
+static inline double collab_audio_rho(void) { return 1.0; }
+static inline double collab_audio_time_for(uint64_t m) {
+    (void)m; return 0.0/0.0;
+}
+static inline int collab_audio_time_for_cycle(double c, double l_total_us,
+    double *a_sch) {
+    (void)c; (void)l_total_us;
+    if (a_sch) *a_sch=0.0;
+    return 0;
+}
+static inline int collab_correct_window(double e_ms, int epoch_changed,
+    double *slew_ms) {
+    (void)e_ms; (void)epoch_changed;
+    if (slew_ms) *slew_ms=0.0;
+    return 0;
+}
 static inline char *collab_awareness_states(char *err, size_t errlen) {
     (void)err; (void)errlen; return NULL;
 }

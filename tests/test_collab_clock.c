@@ -138,6 +138,168 @@ int main(void) {
         assert(!cc.have_fit);
         printf("clock invalid      ok\n");
     }
+    /* §17.3 netem matrix (filter level): clients A and B estimate one
+       shared server clock (same offset and drift, as on loopback where
+       all clients read one CLOCK_MONOTONIC) but draw independent legs.
+       Each round both clients sample and the recorded value is
+       |S_A(m) - S_B(m)| at a common m, the filter-level analogue of the
+       p95 room_us difference. Single-client offset/drift coverage lives
+       in check_stream above; the TOMPOUCE_COLLAB_CLOCK_SKEW hook will
+       exercise divergent clocks end to end. The 16-round join burst is
+       excluded from the p95. Rounds run at 1 s (the 4/s ping budget
+       allows it); 120 rounds stand in for the 120 s cases. */
+    {
+        static const struct {
+            const char *name;
+            double fwd_a, back_a, fwd_b, back_b;
+            double jitter, target;
+        } cases[]={
+            {"matrix-lan", 500.0,500.0, 500.0,500.0, 200.0,2000.0},
+            {"matrix-broadband", 20000.0,20000.0, 20000.0,20000.0,
+                5000.0,5000.0},
+            {"matrix-long", 75000.0,75000.0, 75000.0,75000.0,
+                15000.0,10000.0},
+        };
+        unsigned ci;
+        for (ci=0;ci<sizeof(cases)/sizeof(cases[0]);ci++) {
+            CollabClock ca, cb;
+            NetModel na={10000000.0,0.0,cases[ci].fwd_a,
+                cases[ci].back_a,cases[ci].jitter,0.0,0.0};
+            NetModel nb={10000000.0,0.0,cases[ci].fwd_b,
+                cases[ci].back_b,cases[ci].jitter,0.0,0.0};
+            uint64_t m0=9000000000u+ci*1000000000u, m;
+            double diffs[120], sorted[120], p95, maxerr=0.0;
+            unsigned k, n=0;
+            cc_init(&ca);
+            cc_init(&cb);
+            rng_state=0x12345678u+(uint64_t)ci*0x9e3779b9u;
+            for (k=0;k<120;k++) {
+                double sa, sb, d;
+                m=m0+(uint64_t)k*1000000u;
+                feed_round(&ca,m,m0,&na);
+                feed_round(&cb,m,m0,&nb);
+                if (k<16) continue;
+                sa=cc_server_time(&ca,m);
+                sb=cc_server_time(&cb,m);
+                d=fabs(sa-sb);
+                diffs[n++]=d;
+                {
+                    double ea=fabs(sa-true_server(m,m0,&na));
+                    double eb=fabs(sb-true_server(m,m0,&nb));
+                    if (ea>maxerr) maxerr=ea;
+                    if (eb>maxerr) maxerr=eb;
+                }
+            }
+            assert(ca.have_fit && cb.have_fit);
+            assert(n==104);
+            for (k=0;k<n;k++) sorted[k]=diffs[k];
+            for (k=1;k<n;k++) {
+                double key=sorted[k];
+                unsigned j=k;
+                while (j>0 && sorted[j-1]>key) {
+                    sorted[j]=sorted[j-1];
+                    j--;
+                }
+                sorted[j]=key;
+            }
+            p95=sorted[(unsigned)(0.95*n+0.999999)-1];
+            assert(p95<=cases[ci].target && "p95 room difference");
+            assert(maxerr<=cases[ci].target && "absolute error");
+            printf("clock %-12s ok (p95 %.1f us, maxerr %.1f us)\n",
+                cases[ci].name,p95,maxerr);
+        }
+    }
+    /* Asymmetric legs bias the estimate by (fwd-back)/2, which no one-way
+       method can remove: A rides 30/60 ms, B the opposite, so the pair
+       disagrees by ~30 ms. The doc pins this instead of a diff target:
+       each client's error sits near asym/2 and its own epsilon covers
+       it. */
+    {
+        CollabClock ca, cb;
+        NetModel na={10000000.0,0.0,30000.0,60000.0,5000.0,0.0,0.0};
+        NetModel nb={10000000.0,0.0,60000.0,30000.0,5000.0,0.0,0.0};
+        uint64_t m0=9500000000u, m;
+        double diffs[104], sorted[104], p95, ea, eb;
+        unsigned k, n=0;
+        cc_init(&ca);
+        cc_init(&cb);
+        rng_state=0xabcdef01u;
+        for (k=0;k<120;k++) {
+            m=m0+(uint64_t)k*1000000u;
+            feed_round(&ca,m,m0,&na);
+            feed_round(&cb,m,m0,&nb);
+            if (k<16) continue;
+            diffs[n++]=fabs(cc_server_time(&ca,m)-cc_server_time(&cb,m));
+        }
+        assert(n==104);
+        for (k=0;k<n;k++) sorted[k]=diffs[k];
+        for (k=1;k<n;k++) {
+            double key=sorted[k];
+            unsigned j=k;
+            while (j>0 && sorted[j-1]>key) {
+                sorted[j]=sorted[j-1];
+                j--;
+            }
+            sorted[j]=key;
+        }
+        p95=sorted[(unsigned)(0.95*n+0.999999)-1];
+        m=m0+120u*1000000u;
+        ea=fabs(cc_server_time(&ca,m)-true_server(m,m0,&na));
+        eb=fabs(cc_server_time(&cb,m)-true_server(m,m0,&nb));
+        assert(p95<=40000.0 && "asymmetric pair disagreement bounded");
+        assert(ea>=5000.0 && ea<=25000.0 && "bias documented, A");
+        assert(eb>=5000.0 && eb<=25000.0 && "bias documented, B");
+        assert(ea<=ca.epsilon && eb<=cb.epsilon && "epsilon covers bias");
+        printf("clock matrix-asym  ok (p95 %.1f us, errs %.1f/%.1f us)\n",
+            p95,ea,eb);
+    }
+    /* Burst stalls (500 ms both legs every 20 s): the min-delay gate
+       rejects the inflated samples, so the estimate never moves far
+       enough to re-anchor (no round exceeds 50 ms) and the very next
+       round is back inside the broadband bound: recovery under 5 s
+       with zero re-anchors per stall. */
+    {
+        CollabClock ca, cb;
+        NetModel na={10000000.0,0.0,20000.0,20000.0,5000.0,0.0,0.0};
+        NetModel nb={10000000.0,0.0,20000.0,20000.0,5000.0,0.0,0.0};
+        uint64_t m0=9600000000u, m;
+        unsigned k, bad=0;
+        double worst_next=0.0;
+        cc_init(&ca);
+        cc_init(&cb);
+        rng_state=0x55aa55aa;
+        for (k=0;k<120;k++) {
+            double ea, eb;
+            m=m0+(uint64_t)k*1000000u;
+            feed_round(&ca,m,m0,&na);
+            feed_round(&cb,m,m0,&nb);
+            if (k>=16 && k%20==19) {
+                /* Stall: both legs +500 ms on the same round. */
+                double s;
+                s=true_server(m,m0,&na)+520000.0;
+                assert(cc_add_sample(&ca,m,(uint64_t)(s+0.5),
+                    (uint64_t)(s+40.5),
+                    (uint64_t)((double)m+520000.0+40.0+520000.0+0.5)));
+                s=true_server(m,m0,&nb)+520000.0;
+                assert(cc_add_sample(&cb,m,(uint64_t)(s+0.5),
+                    (uint64_t)(s+40.5),
+                    (uint64_t)((double)m+520000.0+40.0+520000.0+0.5)));
+            }
+            if (k<16) continue;
+            ea=fabs(cc_server_time(&ca,m)-true_server(m,m0,&na));
+            eb=fabs(cc_server_time(&cb,m)-true_server(m,m0,&nb));
+            if (ea>50000.0 || eb>50000.0) bad++;
+            if (k%20==0) {
+                /* Round after a stall: back inside the broadband bound. */
+                if (ea>worst_next) worst_next=ea;
+                if (eb>worst_next) worst_next=eb;
+            }
+        }
+        assert(bad==0 && "no re-anchor per stall");
+        assert(worst_next<=5000.0 && "recovery under 5 s");
+        printf("clock matrix-burst ok (bad %u, worst-next %.1f us)\n",
+            bad,worst_next);
+    }
     /* Round trip: S(m) and m(S) invert within a microsecond. */
     {
         CollabClock cc;

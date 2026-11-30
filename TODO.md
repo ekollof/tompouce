@@ -1463,9 +1463,13 @@ green, docs updated. Milestones map to brief §19 phases.
       Covered by `test_collab_loopback` (ring min/slide/cap/garbage/max
       units plus a live ping-reply-clock round-trip) and
       `test_collab_flow` (client stores the broadcast maximum).
-- [ ] Acceptance: `test_collab_clock`, netem matrix (§17.3), 30-minute soak
-      (drift < 2 ms, ≤ 1 re-anchor), manual two-machine alignment procedure
-      documented like `midi-latency-qa.py`.
+- [ ] Acceptance: `test_collab_clock` (netem matrix landed at filter
+      level: LAN/broadband/long p95 pair-difference plus absolute error
+      within the §17.3 targets, asymmetric bias documented near asym/2
+      with epsilon cover, burst stalls gated with zero re-anchors and
+      sub-5 s recovery), userspace `netem_proxy.py`, 30-minute soak
+      (drift < 2 ms, ≤ 1 re-anchor), manual two-machine alignment
+      procedure documented like `midi-latency-qa.py`.
 
 ### M5 — Samples and sharing (later, brief Phase 4)
 

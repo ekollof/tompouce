@@ -30,6 +30,10 @@ if(TEST_SODIUM_FOUND)
         add_dependencies(test_collab_loopback tompouce-director)
         target_compile_definitions(test_collab_loopback PRIVATE "TOMPOUCE_DIRECTOR_BIN=\"$<TARGET_FILE:tompouce-director>\"")
     endif()
+    # Impaired-path matrix: scripted clients route through netem_proxy.py.
+    target_compile_definitions(test_collab_loopback PRIVATE
+        "TOMPOUCE_PYTHON_BIN=\"${Python3_EXECUTABLE}\""
+        "TOMPOUCE_NETEM_PROXY=\"${CMAKE_CURRENT_SOURCE_DIR}/tests/netem_proxy.py\"")
     add_test(NAME collab_loopback COMMAND test_collab_loopback)
     set_tests_properties(collab_loopback PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120)
 else()

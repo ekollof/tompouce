@@ -35,6 +35,7 @@ typedef struct {
 } TestClient;
 #include <sys/stat.h>
 static pid_t test_child=-1;
+static pid_t test_proxy=-1;
 static char test_keypath[64]="";
 static char test_statedir[64]="";
 static void test_statedir_cleanup(void) {
@@ -60,6 +61,11 @@ static void test_statedir_cleanup(void) {
     test_statedir[0]=0;
 }
 static void test_cleanup(void) {
+    if (test_proxy>0) {
+        kill(test_proxy,15);
+        waitpid(test_proxy,NULL,0);
+        test_proxy=-1;
+    }
     if (test_child>0) {
         kill(test_child,15);
         waitpid(test_child,NULL,0);
@@ -271,6 +277,7 @@ static cJSON *expect_type(CURL *handle, const char *type) {
 }
 static void client_new(TestClient *client, const char *url) {
     memset(client,0,sizeof(*client));
+    memset(client,0,sizeof(*client));
     client->handle=ws_open(url);
     CHECK(client->handle!=NULL,"connect");
     crypto_sign_keypair(client->pk,client->sk);
@@ -291,23 +298,73 @@ static void send_json(CURL *handle, cJSON *obj) {
     cJSON_Delete(obj);
 }
 
+/* True liveness through the path under test: CONNECT_ONLY perform only
+   completes the TCP handshake (the WS Upgrade runs lazily inside the
+   first curl_ws_* call), so a bare perform succeeds through the proxy
+   even with nothing listening behind it. A ping round trip proves the
+   director answers: unauthed probes get a perm error, never a pong, and
+   any text frame back means the whole path is live. Returns 1 on a
+   reply within ~2 s. */
+static int probe_ready(const char *url) {
+    CURL *handle=ws_open(url);
+    cJSON *ping, *obj;
+    const cJSON *t;
+    uint64_t t0, deadline;
+    char *text;
+    int ok=0, sent=0;
+    if (!handle) return 0;
+    t0=test_now_ms();
+    ping=cJSON_CreateObject();
+    if (!ping) {
+        curl_easy_cleanup(handle);
+        return 0;
+    }
+    cJSON_AddStringToObject(ping,"t","ping");
+    cJSON_AddNumberToObject(ping,"t0",(double)t0);
+    text=cJSON_PrintUnformatted(ping);
+    cJSON_Delete(ping);
+    if (text) {
+        sent=ws_send(handle,text,strlen(text),0);
+        free(text);
+    }
+    if (!sent) {
+        curl_easy_cleanup(handle);
+        return 0;
+    }
+    deadline=test_now_ms()+2000u;
+    for (;;) {
+        int is_binary=0;
+        uint8_t *payload=NULL;
+        size_t length=0;
+        int64_t left=(int64_t)(deadline-test_now_ms());
+        if (left<=0) break;
+        if (!ws_recv(handle,&is_binary,&payload,&length,
+                left>60000?60000:(int)left))
+            continue;
+        if (is_binary || !payload) {
+            free(payload);
+            continue;
+        }
+        obj=cJSON_ParseWithLength((const char *)payload,length);
+        free(payload);
+        if (!obj) continue;
+        t=cJSON_GetObjectItemCaseSensitive(obj,"t");
+        cJSON_Delete(obj);
+        if (cJSON_IsString(t)) {
+            ok=1;
+            break;
+        }
+    }
+    curl_easy_cleanup(handle);
+    return ok;
+}
+
 /* Wait until a director answers on url (for respawns after a kill). */
 static void wait_ready(const char *url) {
     int tries, up=0;
     for (tries=0;tries<50 && !up;tries++) {
-        CURL *probe=curl_easy_init();
-        struct curl_slist *hdrs=NULL;
-        if (!probe) break;
         if (tries>0) usleep(100000);
-        hdrs=curl_slist_append(hdrs,
-            "Sec-WebSocket-Protocol: tompouce.collab.v1");
-        curl_easy_setopt(probe,CURLOPT_URL,url);
-        curl_easy_setopt(probe,CURLOPT_CONNECT_ONLY,2L);
-        curl_easy_setopt(probe,CURLOPT_HTTPHEADER,hdrs);
-        curl_easy_setopt(probe,CURLOPT_TIMEOUT_MS,200L);
-        if (curl_easy_perform(probe)==CURLE_OK) up=1;
-        curl_slist_free_all(hdrs);
-        curl_easy_cleanup(probe);
+        up=probe_ready(url);
     }
     CHECK(up,"director ready");
 }
@@ -600,6 +657,7 @@ int main(void) {
     uint64_t welcome_now=0, welcome_ms=0;
     uint64_t clock0_seq=0, clock0_t=0, clock0_num=0, clock0_den=1;
     double clock0_cps=0;
+    int proxy_up=0, proxy_port=0;
     if (sodium_init()<0) {
         puts("collab loopback skipped: libsodium unavailable");
         return 0;
@@ -880,8 +938,62 @@ int main(void) {
             memcpy(test_keypath,keypath,n+1);
         }
     }
+    /* Impaired path (§17.3 broadband row): route both scripted clients
+       through netem_proxy.py so the director-measured delay reflects a
+       real 40 ms round trip. Any spawn failure falls back to the direct
+       path; the impaired assertions below are conditional on proxy_up. */
+    {
+        char daddr[64], ready[128], line[64];
+        pid_t ppid;
+        int tries;
+        FILE *rf=NULL;
+        snprintf(daddr,sizeof(daddr),"127.0.0.1:%d",port);
+        snprintf(ready,sizeof(ready),"%s/proxy.ready",test_statedir);
+        ppid=fork();
+        CHECK(ppid>=0,"proxy fork");
+        if (ppid==0) {
+            execl(TOMPOUCE_PYTHON_BIN,"python3",TOMPOUCE_NETEM_PROXY,
+                "--target",daddr,"--listen","127.0.0.1:0",
+                "--ready-file",ready,
+                "--up-delay","20","--down-delay","20",
+                "--up-jitter","5","--down-jitter","5",
+                "--seed","7","--verbose",(char *)NULL);
+            _exit(127);
+        }
+        for (tries=0;tries<50;tries++) {
+            char *nl;
+            usleep(100000);
+            rf=fopen(ready,"r");
+            if (!rf) continue;
+            if (!fgets(line,sizeof(line),rf)) {
+                fclose(rf);
+                rf=NULL;
+                continue;
+            }
+            fclose(rf);
+            rf=NULL;
+            nl=strchr(line,'\n');
+            if (nl) *nl=0;
+            if (sscanf(line,"127.0.0.1:%d",&proxy_port)==1 &&
+                proxy_port>0) {
+                test_proxy=ppid;
+                proxy_up=1;
+            }
+            break;
+        }
+        if (!proxy_up) {
+            kill(ppid,9);
+            waitpid(ppid,NULL,0);
+            fprintf(stderr,"loopback proxy unavailable, running direct\n");
+        }
+    }
     /* Alice creates the room as owner. */
-    snprintf(url,sizeof(url),"ws://127.0.0.1:%d/v1",port);
+    snprintf(url,sizeof(url),"ws://127.0.0.1:%d/v1",
+        proxy_up?proxy_port:port);
+    /* The spawn probe only completes TCP (CONNECT_ONLY never waits for
+       the Upgrade reply), so through the proxy it succeeds while the
+       director is still starting. Confirm a real round trip first. */
+    wait_ready(url);
     client_new(&alice,url);
     {
         cJSON *hello=cJSON_CreateObject();
@@ -1079,6 +1191,46 @@ int main(void) {
         cJSON_Delete(a);
         cJSON_Delete(b);
     }
+    /* Impaired round trip (§17.3 broadband row): a client ping through
+       the proxy carries the added delay, proving the impairment sits in
+       the measured path rather than beside it. Direct loopback answers
+       in about a millisecond; the proxy adds 40 ms. */
+    if (proxy_up) {
+        cJSON *ping=cJSON_CreateObject();
+        uint64_t t0=test_now_ms(), then, rtt;
+        int tries, got=0;
+        cJSON_AddStringToObject(ping,"t","ping");
+        cJSON_AddNumberToObject(ping,"t0",(double)t0);
+        send_json(alice.handle,ping);
+        then=test_now_ms();
+        for (tries=0;tries<40 && !got;tries++) {
+            cJSON *fr=recv_json(alice.handle,NULL);
+            const cJSON *t, *e, *d0;
+            if (!fr) continue;
+            t=cJSON_GetObjectItemCaseSensitive(fr,"t");
+            if (cJSON_IsString(t) &&
+                !strcmp(t->valuestring,"ping_req")) {
+                d0=cJSON_GetObjectItemCaseSensitive(fr,"d0");
+                if (cJSON_IsNumber(d0)) {
+                    cJSON *rep=cJSON_CreateObject();
+                    cJSON_AddStringToObject(rep,"t","pong_req");
+                    cJSON_AddNumberToObject(rep,"d0",d0->valuedouble);
+                    send_json(alice.handle,rep);
+                }
+                cJSON_Delete(fr);
+                continue;
+            }
+            e=cJSON_GetObjectItemCaseSensitive(fr,"t0");
+            if (cJSON_IsString(t) && !strcmp(t->valuestring,"pong") &&
+                cJSON_IsNumber(e) && (uint64_t)e->valuedouble==t0) {
+                rtt=test_now_ms()-then;
+                CHECK(rtt>=15 && rtt<=200,"impaired ping rtt");
+                got=1;
+            }
+            cJSON_Delete(fr);
+        }
+        CHECK(got,"impaired pong");
+    }
     /* Director-sent delay sampling (§8.2 Phase 3): the director pings
        each joined member on its own clock; the echo feeds the
        min-filtered one-way delay and the next clock broadcast carries
@@ -1101,7 +1253,15 @@ int main(void) {
         clock=expect_type(alice.handle,"clock");
         md=cJSON_GetObjectItemCaseSensitive(
             cJSON_GetObjectItemCaseSensitive(clock,"clock"),"max_delay_ms");
-        CHECK(cJSON_IsNumber(md) && md->valuedouble>=0,"max_delay_ms");
+        if (proxy_up) {
+            /* Broadband row through the proxy: ~40 ms round trips halve
+               to ~20 ms one-way (ceiling). The min filter only ever
+               lowers this, so the band is wide on both sides. */
+            CHECK(cJSON_IsNumber(md) && md->valuedouble>=5.0 &&
+                md->valuedouble<=60.0,"impaired max_delay_ms");
+        } else {
+            CHECK(cJSON_IsNumber(md) && md->valuedouble>=0,"max_delay_ms");
+        }
         cJSON_Delete(clock);
         clock=expect_type(bob.handle,"clock");
         cJSON_Delete(clock);

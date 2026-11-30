@@ -131,18 +131,24 @@ async def handle(client_reader, client_writer, target, up, down, seed,
         pump(client_reader, server_writer, up, random.Random(seed)),
         pump(server_reader, client_writer, down, random.Random(seed + 1)),
     ]
-    try:
-        done, pending = await asyncio.wait(
-            [asyncio.ensure_future(c) for c in todo],
-            return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-        for task in done:
-            if not task.cancelled():
-                task.exception()
-    finally:
-        server_writer.close()
-        client_writer.close()
+    done, pending = await asyncio.wait(
+        [asyncio.ensure_future(c) for c in todo],
+        return_when=asyncio.FIRST_COMPLETED)
+    for task in pending:
+        task.cancel()
+    # Retrieve every task so teardown never logs "exception was never
+    # retrieved": resets on dropped connections are routine here.
+    for task in list(done) + list(pending):
+        try:
+            await task
+        except (asyncio.CancelledError, ConnectionResetError,
+                BrokenPipeError):
+            pass
+        except Exception as exc:
+            if verbose:
+                print("proxy: pump error: %s" % exc, flush=True)
+    server_writer.close()
+    client_writer.close()
     if verbose:
         print("proxy: closed %s" % (peer,), flush=True)
 

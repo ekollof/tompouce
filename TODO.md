@@ -1421,7 +1421,8 @@ green, docs updated. Milestones map to brief §19 phases.
       re-anchor incl. tempo epochs) wired with `test_collab_flow`
       alignment and tempo re-anchor round-trips; status UI wired;
       tempo `next`-announcement pre-staging landed; director-sent
-      `ping_req` landed; soak still pending).
+      `ping_req` landed; loopback runs impaired through `netem_proxy.py`;
+      soak still pending).
 - [x] Tempo epoch application (§8.5-8.6): applied clock epochs update the
       joined epoch (c, t_us, cps, seq); the generator re-anchors at the
       next integer cycle on change and calls `audio_set_bpm(cps*240)` at
@@ -1468,9 +1469,13 @@ green, docs updated. Milestones map to brief §19 phases.
       within the §17.3 targets, asymmetric bias documented near asym/2
       with epsilon cover, burst stalls gated with zero re-anchors and
       sub-5 s recovery), userspace `netem_proxy.py` landed with its
-      echo-server self-test, 30-minute soak still pending, manual
-      two-machine alignment procedure documented like
-      `midi-latency-qa.py` still pending.
+      echo-server self-test, loopback drives both scripted clients
+      through it on the broadband row (client-measured ping RTT proves
+      the impairment is in-path, director-measured `max_delay_ms`
+      reflects the 40 ms round trip, eval lead follows), 30-minute soak
+      still pending, manual two-machine alignment procedure documented
+      like `midi-latency-qa.py` still pending, full 120 s end-to-end
+      matrix and divergent-clock coverage still pending.
 
 ### M5 — Samples and sharing (later, brief Phase 4)
 

@@ -153,6 +153,51 @@ int main(void) {
         assert(llabs((long long)back-(long long)m)<=1);
         printf("clock roundtrip    ok\n");
     }
+    /* Audio mapping: silent pin is exact; a skewed crystal fits within
+       5 ppm and predicts within 100 us; 10% +5 ms spikes are rejected. */
+    {
+        CollabClock cc;
+        uint64_t m0=4000000000u, m;
+        unsigned k;
+        cc_init(&cc);
+        assert(isnan(cc_audio_time(&cc,m0)));
+        cc_audio_pin_silent(&cc,m0,2000.5);
+        assert(cc.have_audio_fit && cc.rho==1.0);
+        assert(cc_audio_time(&cc,m0+500)==2500.5);
+        assert(!cc_audio_add_sample(&cc,m0+1,NAN));
+        printf("clock audio-silent ok\n");
+        cc_init(&cc);
+        rng_state=0x2468ace0u;
+        for (k=0;k<60;k++) {
+            double jitter=((double)(rng_next()%1000u)/1000.0-0.5)*100.0;
+            double a=5000.0+1.0001*((double)(k*500000u))+jitter;
+            if (k%10==9) a+=5000.0;
+            assert(cc_audio_add_sample(&cc,m0+(uint64_t)k*500000u,a));
+        }
+        assert(cc.have_audio_fit);
+        assert(fabs(cc.rho-1.0001)<=5e-6 && "audio skew within 5 ppm");
+        m=m0+60u*500000u;
+        assert(fabs(cc_audio_time(&cc,m)-(5000.0+1.0001*
+            (double)(m-m0)))<=100.0 && "audio predicts within 100 us");
+        printf("clock audio-fit    ok (rho %.2f ppm)\n",
+            (cc.rho-1.0)*1e6);
+    }
+    /* Correction policy (§8.6): dead band, slew cap, re-anchor. */
+    {
+        double slew=99.0;
+        assert(cc_correction(0.5,0,&slew)==CC_CORRECT_NONE && slew==0.0);
+        assert(cc_correction(1.0,0,&slew)==CC_CORRECT_NONE && slew==0.0);
+        assert(cc_correction(10.0,0,&slew)==CC_CORRECT_SLEW &&
+            slew==-0.5);
+        assert(cc_correction(-30.0,0,&slew)==CC_CORRECT_SLEW &&
+            slew==0.5);
+        assert(cc_correction(60.0,0,&slew)==CC_CORRECT_REANCHOR &&
+            slew==0.0);
+        assert(cc_correction(-60.0,0,&slew)==CC_CORRECT_REANCHOR);
+        assert(cc_correction(0.0,1,&slew)==CC_CORRECT_REANCHOR);
+        assert(cc_correction(NAN,0,NULL)==CC_CORRECT_NONE);
+        printf("clock correction   ok\n");
+    }
     puts("collab clock ok");
     return 0;
 }

@@ -8,6 +8,10 @@ void cc_init(CollabClock *cc) {
         cc->theta[i]=0.0;
         cc->delta[i]=0.0;
     }
+    for (i=0;i<CC_AUDIO_SAMPLES;i++) {
+        cc->am[i]=0;
+        cc->aa[i]=0.0;
+    }
     cc->start=0;
     cc->count=0;
     cc->m_ref=0;
@@ -18,6 +22,12 @@ void cc_init(CollabClock *cc) {
     cc->n_fit=0;
     cc->have_fit=0;
     cc->reset_recommended=0;
+    cc->a_start=0;
+    cc->a_count=0;
+    cc->m_ref_a=0;
+    cc->gamma=0.0;
+    cc->rho=1.0;
+    cc->have_audio_fit=0;
 }
 static void cc_fit(CollabClock *cc) {
     uint64_t newest, oldest;
@@ -175,4 +185,184 @@ uint64_t cc_client_time(const CollabClock *cc, double s) {
     m=(s-cc->alpha+cc->beta*(double)cc->m_ref)/(1.0+cc->beta);
     if (m<0.0) return 0;
     return (uint64_t)(m+0.5);
+}
+void cc_audio_pin_silent(CollabClock *cc, uint64_t m, double a) {
+    unsigned i;
+    if (!cc || !isfinite(a)) return;
+    for (i=0;i<CC_AUDIO_SAMPLES;i++) {
+        cc->am[i]=0;
+        cc->aa[i]=0.0;
+    }
+    cc->a_start=0;
+    cc->a_count=0;
+    cc->m_ref_a=m;
+    cc->gamma=a;
+    cc->rho=1.0;
+    cc->have_audio_fit=1;
+}
+/* Least-squares line over the 30 s window with one 3-sigma rejection
+   pass. Falls back to rho = 1 anchored at the newest sample. */
+static void cc_audio_fit(CollabClock *cc) {
+    uint64_t newest, oldest=0;
+    unsigned i, n=0;
+    long double W=0.0L, X=0.0L, Y=0.0L, XX=0.0L, XY=0.0L, denom;
+    long double rho=1.0L, gamma=0.0L;
+    if (!cc || !cc->a_count) return;
+    newest=cc->am[(cc->a_start+cc->a_count-1)%CC_AUDIO_SAMPLES];
+    for (i=0;i<cc->a_count;i++) {
+        uint64_t m=cc->am[(cc->a_start+i)%CC_AUDIO_SAMPLES];
+        if (newest>=m && newest-m<=CC_AUDIO_WINDOW_US) {
+            if (!n) oldest=m;
+            n++;
+        }
+    }
+    if (!n) {
+        cc->have_audio_fit=0;
+        return;
+    }
+    cc->m_ref_a=oldest;
+    if (n<2) {
+        cc->gamma=cc->aa[(cc->a_start+cc->a_count-1)%CC_AUDIO_SAMPLES];
+        cc->m_ref_a=newest;
+        cc->rho=1.0;
+        cc->have_audio_fit=1;
+        return;
+    }
+    for (i=0;i<cc->a_count;i++) {
+        unsigned at=(cc->a_start+i)%CC_AUDIO_SAMPLES;
+        uint64_t m=cc->am[at];
+        long double x, y;
+        if (newest<m || newest-m>CC_AUDIO_WINDOW_US) continue;
+        x=(long double)m-(long double)oldest;
+        y=(long double)cc->aa[at];
+        W+=1.0L;
+        X+=x;
+        Y+=y;
+        XX+=x*x;
+        XY+=x*y;
+    }
+    denom=W*XX-X*X;
+    if (fabsl(denom)<1e-9L) {
+        cc->gamma=(double)(Y/W);
+        cc->rho=1.0;
+        cc->have_audio_fit=1;
+        return;
+    }
+    rho=(W*XY-X*Y)/denom;
+    gamma=(Y-rho*X)/W;
+    /* Robust 3-sigma rejection passes (up to 3): the scale comes from the
+       median absolute deviation, which outliers cannot inflate, so even a
+       tilted first fit sheds them. Refit the survivors each pass. */
+    {
+        int pass;
+        for (pass=0;pass<3;pass++) {
+            long double res[CC_AUDIO_SAMPLES], tmp[CC_AUDIO_SAMPLES];
+            long double med=0.0L, mad=0.0L, scale, thresh;
+            unsigned kept=0, dropped=0, k, a, b;
+            long double W2=0.0L, X2=0.0L, Y2=0.0L, XX2=0.0L, XY2=0.0L,
+                d2, key;
+            for (i=0;i<cc->a_count;i++) {
+                unsigned at=(cc->a_start+i)%CC_AUDIO_SAMPLES;
+                uint64_t m=cc->am[at];
+                if (newest<m || newest-m>CC_AUDIO_WINDOW_US) continue;
+                res[kept++]=(long double)cc->aa[at]-(gamma+rho*
+                    ((long double)m-(long double)oldest));
+            }
+            if (kept<=2) break;
+            for (k=0;k<kept;k++) tmp[k]=res[k];
+            for (a=1;a<kept;a++) {
+                key=tmp[a];
+                b=a;
+                while (b>0 && tmp[b-1]>key) {
+                    tmp[b]=tmp[b-1];
+                    b--;
+                }
+                tmp[b]=key;
+            }
+            med=tmp[kept/2];
+            for (k=0;k<kept;k++)
+                tmp[k]=fabsl(res[k]-med);
+            for (a=1;a<kept;a++) {
+                key=tmp[a];
+                b=a;
+                while (b>0 && tmp[b-1]>key) {
+                    tmp[b]=tmp[b-1];
+                    b--;
+                }
+                tmp[b]=key;
+            }
+            mad=tmp[kept/2];
+            scale=1.4826L*mad;
+            if (scale<=0.0L) break;
+            thresh=3.0L*scale;
+            for (i=0;i<cc->a_count;i++) {
+                unsigned at=(cc->a_start+i)%CC_AUDIO_SAMPLES;
+                uint64_t m=cc->am[at];
+                long double x, y, r;
+                if (newest<m || newest-m>CC_AUDIO_WINDOW_US)
+                    continue;
+                r=(long double)cc->aa[at]-(gamma+rho*
+                    ((long double)m-(long double)oldest));
+                if (fabsl(r-med)>thresh) {
+                    dropped++;
+                    continue;
+                }
+                x=(long double)m-(long double)oldest;
+                y=(long double)cc->aa[at];
+                W2+=1.0L;
+                X2+=x;
+                Y2+=y;
+                XX2+=x*x;
+                XY2+=x*y;
+            }
+            if (!dropped) break;
+            d2=W2*XX2-X2*X2;
+            if (W2<2.0L || fabsl(d2)<1e-9L) break;
+            rho=(W2*XY2-X2*Y2)/d2;
+            gamma=(Y2-rho*X2)/W2;
+        }
+    }
+    if (!isfinite((double)rho) || fabsl(rho-1.0L)>CC_AUDIO_MAX_SKEW) {
+        cc->m_ref_a=newest;
+        cc->gamma=cc->aa[(cc->a_start+cc->a_count-1)%CC_AUDIO_SAMPLES];
+        cc->rho=1.0;
+        cc->have_audio_fit=1;
+        return;
+    }
+    cc->gamma=(double)gamma;
+    cc->rho=(double)rho;
+    cc->have_audio_fit=1;
+}
+int cc_audio_add_sample(CollabClock *cc, uint64_t m, double a) {
+    unsigned at;
+    if (!cc || !isfinite(a)) return 0;
+    if (cc->a_count<CC_AUDIO_SAMPLES) {
+        at=(cc->a_start+cc->a_count)%CC_AUDIO_SAMPLES;
+        cc->a_count++;
+    } else {
+        at=cc->a_start;
+        cc->a_start=(cc->a_start+1)%CC_AUDIO_SAMPLES;
+    }
+    cc->am[at]=m;
+    cc->aa[at]=a;
+    cc_audio_fit(cc);
+    return 1;
+}
+double cc_audio_time(const CollabClock *cc, uint64_t m) {
+    if (!cc || !cc->have_audio_fit) return NAN;
+    return cc->gamma+cc->rho*((double)m-(double)cc->m_ref_a);
+}
+int cc_correction(double e_ms, int epoch_changed, double *slew_ms) {
+    double mag;
+    if (slew_ms) *slew_ms=0.0;
+    if (!isfinite(e_ms)) return CC_CORRECT_NONE;
+    if (epoch_changed) return CC_CORRECT_REANCHOR;
+    mag=fabs(e_ms);
+    if (mag<=1.0) return CC_CORRECT_NONE;
+    if (mag>50.0) return CC_CORRECT_REANCHOR;
+    if (slew_ms) {
+        double step=mag<CC_SLEW_STEP_MAX?mag:CC_SLEW_STEP_MAX;
+        *slew_ms=e_ms>0.0?-step:step;
+    }
+    return CC_CORRECT_SLEW;
 }

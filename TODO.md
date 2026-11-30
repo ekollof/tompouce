@@ -1414,8 +1414,10 @@ green, docs updated. Milestones map to brief §19 phases.
       (doing: pure offset/drift estimator + `test_collab_clock` landed,
       client `ping`/`pong` sampling and auto-schedule (16-ping join burst,
       2 s cadence, 500 ms step cadence) wired with `test_collab_flow`
-      auto + explicit round-trips; audio mapping, correction policy,
-      tempo epochs, status UI, `ping_req` and soak still pending).
+      auto + explicit round-trips; audio↔monotonic fit (MAD-robust LS,
+      silent-pin) and `cc_correction` slew/re-anchor policy unit-tested;
+      scheduler/generator wiring, tempo epochs, status UI, `ping_req`
+      and soak still pending).
 - [ ] Status-line `±ε` and the F4 block.
 - [ ] Director-sent `ping_req`/`pong` round (replaces untrusted client-`t0`
       sampling), min-filter smoothing, 1 s lead cap retained.

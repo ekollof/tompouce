@@ -101,6 +101,22 @@ int collab_reconnect(char *err, size_t errlen);
    assigns eval_seq/at_cycle and broadcasts; the sender applies its own
    broadcast like everyone else. */
 int collab_eval_send(int slot, const char *body, char *err, size_t errlen);
+/* Shared-document typing sync (§9): stages a local edit in the slot's
+   Y.Doc (byte offsets into UTF-8 text) and, when connected, broadcasts it
+   as a sealed kind=1 frame. Returns nonzero when the local edit is
+   accepted, including while offline or when the send fails; the next
+   resync carries unsent state as kind=4. Requires current write access,
+   or access remembered from the last joined session while offline.
+   No-ops (empty edits) succeed without sending. */
+int collab_submit_edit(int slot, size_t a_byte, size_t b_byte,
+    const char *text_utf8, char *err, size_t errlen);
+/* Remote-edit outbox for the UI: pops accumulated pending deltas JSON for
+   slot ([{"retain":n},{"insert":"s"},{"delete":n},...], byte offsets,
+   malloc'd) or returns 0 leaving *json_out NULL when there is nothing new. */
+int collab_doc_deltas(int slot, char **json_out);
+/* Whole current doc text for slot (malloc'd UTF-8, "" when unknown).
+   NULL on bad slot or allocation failure. */
+char *collab_doc_text(int slot);
 /* Processes one inbound frame (timeout_ms<0 waits up to the deadline).
    Returns 1 when a frame was processed, 0 on timeout, -1 on fatal error
    (kicked, banned, auth failure: already disconnected). */

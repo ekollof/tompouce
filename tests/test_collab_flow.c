@@ -22,6 +22,7 @@
 #include "../src/scheduler.c"
 #include "collab.h"
 #include "collab_crypto.h"
+#include "collab_doc.h"
 #include "collab_proto.h"
 #include "track.h"
 #define TEST_ROOM "mfrggzdfmztwq2lknnwg23tpoa"
@@ -146,11 +147,19 @@ static int raw_wait(RawClient *c, int timeout_ms) {
     ready=poll(&fd,1,timeout_ms);
     return ready>0 && (fd.revents&POLLIN);
 }
-/* One complete text frame (binary frames skipped); NULL on timeout. */
-static cJSON *raw_recv(RawClient *c, int timeout_ms) {
+/* One complete WebSocket frame. libcurl may split a frame without setting
+   CONT, so bytesleft==0 is the only reliable end marker. */
+static int raw_recv_frame(RawClient *c, uint8_t **out, size_t *outlen,
+    int *is_binary, int timeout_ms) {
     uint64_t deadline=raw_now_ms()+(uint64_t)timeout_ms;
-    uint8_t *buffer=NULL;
-    size_t length=0, capacity=0;
+    uint8_t *buffer;
+    size_t length=0, capacity=16384;
+    int binary=0;
+    *out=NULL;
+    *outlen=0;
+    *is_binary=0;
+    buffer=malloc(capacity);
+    if (!buffer) return 0;
     for (;;) {
         char chunk[16384];
         size_t got=0;
@@ -158,7 +167,7 @@ static cJSON *raw_recv(RawClient *c, int timeout_ms) {
         CURLcode code;
         if (raw_now_ms()>=deadline) {
             free(buffer);
-            return NULL;
+            return 0;
         }
         code=curl_ws_recv(c->handle,chunk,sizeof(chunk),&got,&meta);
         if (code==CURLE_AGAIN) {
@@ -168,36 +177,59 @@ static cJSON *raw_recv(RawClient *c, int timeout_ms) {
         }
         if (code!=CURLE_OK) {
             free(buffer);
-            return NULL;
+            return 0;
         }
         if (meta && (meta->flags&CURLWS_CLOSE)) {
             free(buffer);
-            return NULL;
+            return 0;
         }
-        if (meta && (meta->flags&CURLWS_BINARY)) continue;
-        if (got==0) continue;
-        if (length+got+1<length || length+got+1>4*1024*1024) {
-            free(buffer);
-            return NULL;
-        }
-        if (length+got+1>capacity) {
-            size_t grown=(length+got+1)*2;
-            uint8_t *grown_buffer=realloc(buffer,grown);
-            if (!grown_buffer) {
+        if (meta && (meta->flags&CURLWS_BINARY)) binary=1;
+        if (got) {
+            size_t need, grown;
+            uint8_t *grown_buffer;
+            if (got>4*1024*1024-length-1) {
                 free(buffer);
-                return NULL;
+                return 0;
             }
-            buffer=grown_buffer;
-            capacity=grown;
+            need=length+got+1;
+            if (need>capacity) {
+                grown=capacity;
+                while (grown<need) grown*=2;
+                grown_buffer=realloc(buffer,grown);
+                if (!grown_buffer) {
+                    free(buffer);
+                    return 0;
+                }
+                buffer=grown_buffer;
+                capacity=grown;
+            }
+            memcpy(buffer+length,chunk,got);
+            length+=got;
         }
-        memcpy(buffer+length,chunk,got);
-        length+=got;
-        if (meta && (meta->flags&CURLWS_CONT)) continue;
-        {
-            cJSON *obj=cJSON_ParseWithLength((const char *)buffer,length);
-            free(buffer);
-            return obj;
+        if (meta && meta->bytesleft==0) {
+            buffer[length]=0;
+            *out=buffer;
+            *outlen=length;
+            *is_binary=binary;
+            return 1;
         }
+    }
+}
+/* One complete text frame (binary frames skipped); NULL on timeout. */
+static cJSON *raw_recv(RawClient *c, int timeout_ms) {
+    for (;;) {
+        uint8_t *frame=NULL;
+        size_t length=0;
+        int binary=0;
+        cJSON *obj;
+        if (!raw_recv_frame(c,&frame,&length,&binary,timeout_ms)) return NULL;
+        if (binary) {
+            free(frame);
+            continue;
+        }
+        obj=cJSON_ParseWithLength((const char *)frame,length);
+        free(frame);
+        return obj;
     }
 }
 static void raw_send_json(RawClient *c, cJSON *obj) {
@@ -256,6 +288,65 @@ static cJSON *raw_expect(RawClient *c, const char *want, int timeout_ms,
 
 static void b64e(const uint8_t *in, size_t len, char *out, size_t cap) {
     assert(cp_b64_encode(in,len,out,cap)>0 || len==0);
+}
+static uint8_t *raw_make_binary(uint8_t kind, int slot, uint32_t member,
+    uint32_t seq, uint16_t epoch, const uint8_t *payload, size_t len,
+    size_t *frame_len) {
+    uint8_t *frame;
+    if (len>SIZE_MAX-CP_BIN_HEADER) return NULL;
+    frame=malloc(CP_BIN_HEADER+len);
+    if (!frame) return NULL;
+    frame[0]=CP_BIN_VER;
+    frame[1]=kind;
+    frame[2]=(uint8_t)(((uint16_t)slot)>>8);
+    frame[3]=(uint8_t)slot;
+    frame[4]=(uint8_t)(member>>24);
+    frame[5]=(uint8_t)(member>>16);
+    frame[6]=(uint8_t)(member>>8);
+    frame[7]=(uint8_t)member;
+    frame[8]=(uint8_t)(seq>>24);
+    frame[9]=(uint8_t)(seq>>16);
+    frame[10]=(uint8_t)(seq>>8);
+    frame[11]=(uint8_t)seq;
+    frame[12]=(uint8_t)(epoch>>8);
+    frame[13]=(uint8_t)epoch;
+    frame[14]=frame[15]=0;
+    frame[16]=(uint8_t)(len>>24);
+    frame[17]=(uint8_t)(len>>16);
+    frame[18]=(uint8_t)(len>>8);
+    frame[19]=(uint8_t)len;
+    if (len) memcpy(frame+CP_BIN_HEADER,payload,len);
+    *frame_len=CP_BIN_HEADER+len;
+    return frame;
+}
+/* At controlled points only async clock text may precede the binary we
+   want. Any other text is an ordering bug and fails the test. */
+static uint8_t *raw_expect_binary(RawClient *c, size_t *len, int timeout_ms) {
+    for (;;) {
+        uint8_t *frame=NULL;
+        size_t frame_len=0;
+        int binary=0;
+        if (!raw_recv_frame(c,&frame,&frame_len,&binary,timeout_ms)) return NULL;
+        if (binary) {
+            *len=frame_len;
+            return frame;
+        }
+        {
+            cJSON *obj=cJSON_ParseWithLength((const char *)frame,frame_len);
+            const cJSON *type=obj?cJSON_GetObjectItemCaseSensitive(obj,"t"):NULL;
+            int clock=cJSON_IsString(type) &&
+                !strcmp(type->valuestring,"clock");
+            if (!clock) {
+                char *dump=cJSON_PrintUnformatted(obj);
+                fprintf(stderr,"expected binary, got text: %s\n",
+                    dump?dump:"malformed");
+                free(dump);
+            }
+            cJSON_Delete(obj);
+            free(frame);
+            if (!clock) return NULL;
+        }
+    }
 }
 
 /* Bob's scripted join: probe-connect, hello/challenge, proof auth,
@@ -402,9 +493,10 @@ int main(void) {
     char err[256]="";
     CollabConfig cfg;
     uint8_t admission[32];
-    uint8_t bob_pk[32], bob_sk[64], bob_sub[32], bob_challenge[32];
-    uint8_t alice_pk[32];
+    uint8_t bob_pk[32], bob_sk[64], bob_sub[32], bob_frame[32];
+    uint8_t bob_challenge[32], alice_pk[32];
     int have_alice_pk=0;
+    uint32_t bob_bin_seq=0, alice_first_bin_seq=0;
     uint64_t bob_seq=0, eval_seq=0;
     double eval_cycle=0;
     RawClient bob;
@@ -505,6 +597,7 @@ int main(void) {
     /* Bob: scripted handshake with a real proof and sealed profile. */
     assert(ccr_room_keypair(bob_master,TEST_ROOM,bob_pk,bob_sk));
     ccr_subkey(room_key,2,bob_sub);
+    ccr_subkey(room_key,1,bob_frame);
     bob_join(&bob,url,admission,bob_pk,bob_sk,bob_sub,bob_challenge,
         alice_pk,&have_alice_pk);
     /* Alice learns Bob with a fallback nick: the dummy profile cannot
@@ -696,6 +789,158 @@ int main(void) {
         sodium_memzero(plain,plainlen);
         free(plain);
         cJSON_Delete(msg);
+    }
+    /* Shared-document typing sync: Alice's local edit is sealed and Bob
+       verifies it; Bob's kind=1 and kind=3 frames apply on Alice with UI
+       deltas. Slot 14 is Bob's independent Yjs shadow replica for room
+       slot 0 (the public client is a singleton, so the scripted peer uses
+       the same confined doc host with a different replica id). */
+    {
+        const int shadow=14;
+        const char *prefix="A\303\247\360\237\230\200";
+        char *text=NULL, *shadow_text=NULL, *deltas=NULL;
+        uint8_t *update=NULL, *snapshot=NULL, *enc=NULL, *frame=NULL;
+        uint8_t *plain=NULL, nonce[24];
+        size_t update_len=0, snapshot_len=0, enclen=0, frame_len=0;
+        size_t plainlen=0, payload_len=0, pos;
+        const uint8_t *payload=NULL;
+        CpBinHeader hdr;
+        int tries, converged=0;
+        CHECK(cd_slot_create(shadow,err,sizeof(err)),"shadow doc create");
+        CHECK(collab_submit_edit(0,0,0,prefix,err,sizeof(err)),err);
+        text=collab_doc_text(0);
+        CHECK(text && !strcmp(text,prefix),"alice local doc edit");
+        free(text);
+        text=NULL;
+        frame=raw_expect_binary(&bob,&frame_len,10000);
+        CHECK(frame!=NULL,"bob receives alice kind=1");
+        CHECK(cp_parse_binary(frame,frame_len,&hdr,&payload,&payload_len)==
+            CP_E_NONE,"alice binary header");
+        CHECK(hdr.kind==1 && hdr.slot==0 && hdr.member==1 &&
+            hdr.flags==0,"alice kind=1 routing");
+        alice_first_bin_seq=hdr.seq;
+        CHECK(alice_first_bin_seq>0,"alice binary seq starts at one");
+        CHECK(ccr_open_frame(bob_frame,TEST_ROOM,hdr.epoch,hdr.slot,
+            hdr.kind,hdr.seq,alice_pk,payload,payload_len,&plain,&plainlen)==1,
+            "bob verifies alice kind=1 seal");
+        CHECK(cd_apply_remote(shadow,plain,plainlen,&deltas,err,
+            sizeof(err)),"bob shadow applies alice edit");
+        free(deltas);
+        deltas=NULL;
+        free(plain);
+        plain=NULL;
+        free(frame);
+        frame=NULL;
+        CHECK(collab_submit_edit(0,strlen(prefix),strlen(prefix),"",err,
+            sizeof(err)),"empty local edit accepted");
+        {
+            uint8_t *quiet=NULL;
+            size_t quiet_len=0;
+            int quiet_binary=0;
+            CHECK(!raw_recv_frame(&bob,&quiet,&quiet_len,&quiet_binary,200),
+                "empty local edit sends no frame");
+            free(quiet);
+        }
+        shadow_text=cd_text(shadow,err,sizeof(err));
+        CHECK(shadow_text && !strcmp(shadow_text,prefix),
+            "bob shadow matches alice");
+        free(shadow_text);
+        shadow_text=NULL;
+
+        /* Bob appends B and sends a kind=1 update. */
+        shadow_text=cd_text(shadow,err,sizeof(err));
+        CHECK(shadow_text!=NULL,"bob shadow text");
+        pos=strlen(shadow_text);
+        free(shadow_text);
+        shadow_text=NULL;
+        CHECK(cd_apply_local(shadow,pos,pos,"B",&update,&update_len,err,
+            sizeof(err)),"bob local edit");
+        for (pos=0;pos<sizeof(nonce);pos++) nonce[pos]=(uint8_t)(0xb0+pos);
+        CHECK(ccr_seal_frame_nonce(bob_frame,TEST_ROOM,0,0,1,
+            ++bob_bin_seq,bob_pk,bob_sk,nonce,update,update_len,&enc,
+            &enclen),"bob kind=1 seal");
+        frame=raw_make_binary(1,0,0,bob_bin_seq,0,enc,enclen,&frame_len);
+        CHECK(frame!=NULL,"bob kind=1 frame");
+        CHECK(raw_send(&bob,frame,frame_len,1),"bob kind=1 send");
+        free(update);
+        update=NULL;
+        free(enc);
+        enc=NULL;
+        free(frame);
+        frame=NULL;
+        for (tries=0;tries<50 && !converged;tries++) {
+            text=collab_doc_text(0);
+            if (text && !strcmp(text,"A\303\247\360\237\230\200B")) {
+                converged=1;
+                break;
+            }
+            free(text);
+            text=NULL;
+            CHECK(collab_poll(1000)>=0,"alice kind=1 poll");
+        }
+        CHECK(converged,"alice applies bob kind=1");
+        free(text);
+        text=NULL;
+        CHECK(collab_doc_deltas(0,&deltas),"bob edit has UI delta");
+        CHECK(!strcmp(deltas,"[{\"retain\":7},{\"insert\":\"B\"}]"),
+            "byte-offset UI delta");
+        free(deltas);
+        deltas=NULL;
+        {
+            char *empty=NULL;
+            CHECK(!collab_doc_deltas(0,&empty) && !empty,
+                "UI delta outbox drains");
+        }
+
+        /* Bob appends S and sends a full kind=3 snapshot. The director
+           keeps the overlapping log; reconnect must merge both. */
+        shadow_text=cd_text(shadow,err,sizeof(err));
+        CHECK(shadow_text!=NULL,"bob snapshot base");
+        pos=strlen(shadow_text);
+        free(shadow_text);
+        shadow_text=NULL;
+        CHECK(cd_apply_local(shadow,pos,pos,"S",&update,&update_len,err,
+            sizeof(err)),"bob snapshot edit");
+        free(update);
+        update=NULL;
+        CHECK(cd_snapshot(shadow,&snapshot,&snapshot_len,err,sizeof(err)),
+            "bob snapshot encode");
+        for (pos=0;pos<sizeof(nonce);pos++) nonce[pos]=(uint8_t)(0xc0+pos);
+        CHECK(ccr_seal_frame_nonce(bob_frame,TEST_ROOM,0,0,3,
+            ++bob_bin_seq,bob_pk,bob_sk,nonce,snapshot,snapshot_len,&enc,
+            &enclen),"bob kind=3 seal");
+        frame=raw_make_binary(3,0,0,bob_bin_seq,0,enc,enclen,&frame_len);
+        CHECK(frame!=NULL,"bob kind=3 frame");
+        CHECK(raw_send(&bob,frame,frame_len,1),"bob kind=3 send");
+        free(update);
+        update=NULL;
+        free(snapshot);
+        snapshot=NULL;
+        free(enc);
+        enc=NULL;
+        free(frame);
+        frame=NULL;
+        converged=0;
+        for (tries=0;tries<50 && !converged;tries++) {
+            text=collab_doc_text(0);
+            if (text && !strcmp(text,"A\303\247\360\237\230\200BS")) {
+                converged=1;
+                break;
+            }
+            free(text);
+            text=NULL;
+            CHECK(collab_poll(1000)>=0,"alice kind=3 poll");
+        }
+        CHECK(converged,"alice applies bob snapshot");
+        free(text);
+        text=NULL;
+        CHECK(collab_doc_deltas(0,&deltas),"snapshot has UI delta");
+        CHECK(!strcmp(deltas,"[{\"retain\":8},{\"insert\":\"S\"}]"),
+            "snapshot byte-offset UI delta");
+        free(deltas);
+        deltas=NULL;
+        free(plain);
+        plain=NULL;
     }
     /* Solos override: owner switches soloing off, both branches play;
        back on, only the solo branch plays. */
@@ -1418,17 +1663,61 @@ int main(void) {
             CHECK(gone,"slot 2 deleted");
         }
     }
-    /* Reconnect (§10.4): an abrupt drop keeps the member server-side;
-       collab_reconnect resumes with the rotated token, keeps the member
-       id, replays the room state and keeps working. */
+    /* Reconnect (§10.4): an abrupt drop keeps the member server-side.
+       Bob edits while Alice is offline and Alice queues a local edit;
+       resume merges the snapshot/log replay, then Alice sends the missing
+       kind=4 diff and Bob's shadow replica converges. */
     {
         uint32_t self_before=collab_self_id();
         uint64_t before;
+        char *text=NULL, *shadow_text=NULL, *deltas=NULL;
+        uint8_t *update=NULL, *enc=NULL, *frame=NULL, *plain=NULL;
+        uint8_t nonce[24];
+        size_t update_len=0, enclen=0, frame_len=0, plainlen=0;
+        size_t payload_len=0, pos, i;
+        const uint8_t *payload=NULL;
+        CpBinHeader hdr;
         CHECK(self_before==1,"alice is member 1");
         CHECK(collab_room_slot_body(1)!=NULL,"slot 1 body present");
         collab_disconnect();
         msg=RAW_EXPECT(&bob,"member_left",10000);
         cJSON_Delete(msg);
+
+        /* Bob's offline-to-Alice kind=1 edit is stored by the director. */
+        shadow_text=cd_text(14,err,sizeof(err));
+        CHECK(shadow_text!=NULL,"offline bob shadow");
+        pos=strlen(shadow_text);
+        free(shadow_text);
+        shadow_text=NULL;
+        CHECK(cd_apply_local(14,pos,pos,"R",&update,&update_len,err,
+            sizeof(err)),"bob offline edit");
+        for (i=0;i<sizeof(nonce);i++) nonce[i]=(uint8_t)(0xd0+i);
+        CHECK(ccr_seal_frame_nonce(bob_frame,TEST_ROOM,0,0,1,
+            ++bob_bin_seq,bob_pk,bob_sk,nonce,update,update_len,&enc,
+            &enclen),"bob offline kind=1 seal");
+        frame=raw_make_binary(1,0,0,bob_bin_seq,0,enc,enclen,&frame_len);
+        CHECK(frame!=NULL,"bob offline frame");
+        CHECK(raw_send(&bob,frame,frame_len,1),"bob offline kind=1 send");
+        free(update);
+        update=NULL;
+        free(enc);
+        enc=NULL;
+        free(frame);
+        frame=NULL;
+
+        /* Alice's public edit API accepts and queues while disconnected. */
+        text=collab_doc_text(0);
+        CHECK(text!=NULL,"alice offline doc");
+        pos=strlen(text);
+        free(text);
+        text=NULL;
+        CHECK(collab_submit_edit(0,pos,pos,"L",err,sizeof(err)),err);
+        text=collab_doc_text(0);
+        CHECK(text && !strcmp(text,"A\303\247\360\237\230\200BSL"),
+            "alice offline edit queued locally");
+        free(text);
+        text=NULL;
+
         CHECK(collab_reconnect(err,sizeof(err)),err);
         CHECK(collab_joined() && collab_synced(),"rejoined after drop");
         CHECK(collab_self_id()==self_before,"same member after resume");
@@ -1443,6 +1732,36 @@ int main(void) {
         CHECK(collab_room_slot_body(1)!=NULL,"slot 1 body survives drop");
         msg=RAW_EXPECT(&bob,"member_joined",10000);
         cJSON_Delete(msg);
+        frame=raw_expect_binary(&bob,&frame_len,10000);
+        CHECK(frame!=NULL,"bob receives alice kind=4");
+        CHECK(cp_parse_binary(frame,frame_len,&hdr,&payload,&payload_len)==
+            CP_E_NONE,"kind=4 header");
+        CHECK(hdr.kind==4 && hdr.slot==0 && hdr.member==1 &&
+            hdr.flags==0 && hdr.seq>alice_first_bin_seq,
+            "kind=4 routing and resume-preserved seq");
+        CHECK(ccr_open_frame(bob_frame,TEST_ROOM,hdr.epoch,hdr.slot,
+            hdr.kind,hdr.seq,alice_pk,payload,payload_len,&plain,&plainlen)==1,
+            "bob verifies alice kind=4");
+        CHECK(cd_apply_remote(14,plain,plainlen,&deltas,err,sizeof(err)),
+            "bob applies reconnect diff");
+        free(deltas);
+        deltas=NULL;
+        free(plain);
+        plain=NULL;
+        free(frame);
+        frame=NULL;
+        text=collab_doc_text(0);
+        shadow_text=cd_text(14,err,sizeof(err));
+        CHECK(text && shadow_text && !strcmp(text,shadow_text),
+            "offline edits converge through kind=4");
+        free(text);
+        text=NULL;
+        free(shadow_text);
+        shadow_text=NULL;
+        CHECK(collab_doc_deltas(0,&deltas),"replay remote edit has UI delta");
+        free(deltas);
+        deltas=NULL;
+
         /* The room still works after resume. */
         CHECK(collab_eval_send(0,"$: note(63).s('sine')",err,sizeof(err)),
             err);
@@ -1456,6 +1775,10 @@ int main(void) {
         }
         msg=RAW_EXPECT(&bob,"eval",10000);
         cJSON_Delete(msg);
+        free(update);
+        free(enc);
+        free(frame);
+        free(plain);
         /* Acks relay to the eval author (Alice herself here); Bob gets
            the broadcast only. */
     }
@@ -1582,6 +1905,44 @@ int main(void) {
             CHECK(collab_member_count()==2,"two members after rejoin");
         }
         CHECK(!collab_member_verified(2),"bob is a ghost under strong pin");
+        /* The director still relays Bob's correctly signed slot-0 frame,
+           but Alice's certificate/ACL re-check must drop the ghost's CRDT
+           update before it reaches Yjs or the UI outbox. */
+        {
+            char *text=NULL, *after=NULL, *empty=NULL, *pending=NULL;
+            uint8_t *update=NULL, *enc=NULL, *frame=NULL, nonce[24];
+            size_t update_len=0, enclen=0, frame_len=0, i;
+            int tries;
+            CHECK(collab_doc_deltas(0,&pending),"rejoin replay UI delta");
+            free(pending);
+            pending=NULL;
+            CHECK(cd_slot_create(15,err,sizeof(err)),"ghost update doc");
+            CHECK(cd_apply_local(15,0,0,"ghost",&update,&update_len,err,
+                sizeof(err)),"ghost update encode");
+            CHECK(cd_slot_drop(15),"ghost update doc drop");
+            for (i=0;i<sizeof(nonce);i++) nonce[i]=(uint8_t)(0xe0+i);
+            CHECK(ccr_seal_frame_nonce(bob_frame,TEST_ROOM,0,0,1,
+                ++bob_bin_seq,bob_pk,bob_sk,nonce,update,update_len,&enc,
+                &enclen),"ghost kind=1 seal");
+            frame=raw_make_binary(1,0,0,bob_bin_seq,0,enc,enclen,&frame_len);
+            CHECK(frame!=NULL,"ghost kind=1 frame");
+            CHECK(raw_send(&bob,frame,frame_len,1),"ghost kind=1 send");
+            text=collab_doc_text(0);
+            CHECK(text!=NULL,"pre-ghost doc");
+            for (tries=0;tries<5;tries++)
+                CHECK(collab_poll(1000)>=0,"ghost document poll");
+            after=collab_doc_text(0);
+            CHECK(after && !strcmp(after,text),"ghost document update dropped");
+            CHECK(!collab_doc_deltas(0,&empty) && !empty,
+                "ghost update emits no UI delta");
+            free(empty);
+            free(pending);
+            free(after);
+            free(text);
+            free(update);
+            free(enc);
+            free(frame);
+        }
         before=collab_last_eval_seq();
         /* Drain Alice's rejoin announcement from Bob's queue so the
            eval expect below sees the broadcast, not the roster. */

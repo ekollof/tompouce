@@ -698,9 +698,17 @@ int cd_diff(int slot, const uint8_t *sv, size_t svlen, uint8_t **out,
     if (len_out) *len_out=0;
     if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
         return 0;
-    if (!sv || !svlen) {
-        cd_fail(err,errlen,"collab doc: empty vector");
+    /* NULL with length zero is the empty state vector: a reconnecting
+       client whose director lost the store must diff its whole local doc.
+       Yjs encodes that vector as one zero byte (not a zero-length array). */
+    if (!sv && svlen!=0) {
+        cd_fail(err,errlen,"collab doc: missing state vector");
         return 0;
+    }
+    if (svlen==0) {
+        static const uint8_t empty_vector[1]={0};
+        sv=empty_vector;
+        svlen=sizeof(empty_vector);
     }
     cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
     args[0]=JS_NewInt32(cd_context,slot);

@@ -38,8 +38,9 @@ int cd_sv_of_update(const uint8_t *update, size_t len, uint8_t **out,
 /* Merge several updates into one (§10.4). */
 int cd_merge_updates(const uint8_t **updates, const size_t *lens, size_t n,
     uint8_t **out, size_t *len_out, char *err, size_t errlen);
-/* Update bytes this doc has that sv lacks (§10.4 kind=4). An empty diff
-   encodes to a 2-byte no-op update, never to zero bytes. */
+/* Update bytes this doc has that sv lacks (§10.4 kind=4). sv=NULL,len=0
+   means the empty vector (diff the whole doc). An empty diff encodes to a
+   2-byte no-op update, never to zero bytes. */
 int cd_diff(int slot, const uint8_t *sv, size_t svlen, uint8_t **out,
     size_t *len_out, char *err, size_t errlen);
 /* Undo/redo one step; *out is NULL with len 0 when there is nothing to

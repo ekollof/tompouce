@@ -1225,10 +1225,10 @@ green, docs updated. Milestones map to brief §19 phases.
       extended. Covered so far: eval fan-out with the same instant (old +
       new loopback), tamper drops (binary sig + sealed control/frame matrix
       + flow drop paths), nick generation/persistence/propagation (incl. the
-      profile_update verify roundtrip). Typing convergence waits on the
-      shared document (M-later); `test-security` targets pass.
+      profile_update verify roundtrip). Typing convergence is now covered
+      by the M3 shared-document flow below; `test-security` targets pass.
 
-### M3 — Rooms and identity (doing: store/resume + TLS/link joins next)
+### M3 — Rooms and identity (doing: TLS/link joins next)
 
 - [x] Owner key storage (`rooms/<room>.json`, 0600, load-or-create) and
       per-room member keys (M0/M1).
@@ -1346,10 +1346,21 @@ green, docs updated. Milestones map to brief §19 phases.
       awareness). `test_collab_doc` covers the bundle scenario plus the
       whole C API (multibyte edits, kind=4 diff/merge/sv roundtrips,
       snapshot restore, error paths).
-- [ ] Client typing sync end to end: per-slot docs on the collab thread,
-      local edits -> sealed `kind=1` sends, remote `kind=1`/`kind=3`
-      apply with deltas to the UI. Then kind=4 reconnect diffs below.
-- [ ] Reconnect diffs (`kind=4`, needs client typing sync above first).
+- [x] Client typing sync end to end: per-slot docs on the collab context,
+      local edits -> sealed `kind=1` sends, verified remote `kind=1`/
+      `kind=3` apply with byte-offset deltas in a bounded UI outbox.
+      `test_collab_flow` checks Alice->Bob seal verification, Bob->Alice
+      apply/deltas (including UTF-8), snapshot overlap, empty-edit no-send
+      and ghost-update rejection; the focused collab suite is 10/10 and
+      `test-security`/`test-security-sanitize` pass.
+- [x] Reconnect diffs (`kind=4`): verified snapshot/log replay is merged
+      before diffing, local docs and the binary sequence survive transport
+      drops, and offline edits converge on the peer. `test_collab_flow`
+      covers drop/resume/offline-edit kind=4; `test_collab_doc` covers the
+      empty-state-vector lost-store heal.
+- [ ] Kind=2 awareness wire delivery and `snapshot_req` compaction remain
+      deferred (the `cd_awareness_*` host API and opaque director store
+      exist; the director does not yet request or truncate snapshots).
 - [ ] Director native TLS + client certificate verification; plaintext refused
       off loopback. Link joins (`:join`, `--join` + consent prompt; the
       `tompouce://` handler itself is M6/Phase 5 per §6.4). Slider events

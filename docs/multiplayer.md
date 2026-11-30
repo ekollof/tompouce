@@ -7,7 +7,11 @@
 > their `collab` names, so this brief uses both: "Jam mode" for the
 > experience, `collab…` for the implementation.
 
-Status: design brief for an implementing agent. Nothing here exists yet unless
+Status: **work in progress; Jam mode is not close to working.** The standalone
+director, room/eval flow, identity and role gates, persistence, rate limits and
+the shared-document host/wire path exist. Editor capture/remote-delta UI
+integration, TLS/link joins, the clock filter, awareness, the web front end and
+later milestones remain; `TODO.md` is the implementation tracker. This remains a design brief: nothing here exists unless
 it is cited as an existing file or function.
 Target repo: `github.com/ekollof/tompouce`. This brief was written against
 `master` at `090c3f3` ("Compressor structural latency…").
@@ -1006,10 +1010,12 @@ How the header fields are filled:
   sender's member id before relaying. The signature is bound to the author's
   `pk`, so clients map `member → pk` through the verified `joined`/`member_*`
   data and do not rely on the director's value alone.
-- **`seq`:** a per-sender monotonic counter. Receivers drop duplicates and
-  out-of-order frames below their high-water mark. The counter restarts at 1
-  for each new `resume` session, and the director tracks it per
-  `(member, session)`.
+- **`seq`:** a per-sender monotonic counter for the room membership. The
+  client preserves it across transport drops and `resume`, and resets it only
+  on a room change or explicit leave. Receivers do **not** drop frames by a
+  high-water mark: Yjs applies updates idempotently, and a restart may reuse
+  author ids. Signature, epoch, verified-author and ACL checks still gate every
+  frame before Yjs sees it.
 - **`epoch`:** the key epoch the payload is sealed under. The director
   rejects a frame whose epoch is older than the current key epoch after the
   rotation grace window (§14.6) with `error{code:"epoch"}`. It never
@@ -1667,16 +1673,19 @@ the author hears exactly what the room hears.
    director restarted) it re-handshakes and re-admits the original way
    (owner proof or the saved invite). Resume tokens are single-use and
    rotate on every success.
-2. For each slot, the client merges the replay into its local doc. Then it
-   computes
-   `diff = Y.encodeStateAsUpdate(localDoc, Y.encodeStateVectorFromUpdate(mergedReplay))`
-   and sends it as `kind=4` if it is non-empty. This carries edits made
-   offline. The director treats `kind=4` exactly like `kind=1` for ACL
-   checks, storage and relay. VERIFY that `Y.mergeUpdates` and
-   `Y.encodeStateVectorFromUpdate` exist in the pinned Yjs version. They are
-   part of Yjs 13.5+. **Not yet built:** the client sends no `kind=1`
-   typing frames, so there are no offline edits to diff; reconnect replays
-   and the `last_eval` compare below are the whole resync for now.
+2. For each slot, the client merges the verified `kind=3` snapshot and
+   `kind=1`/`kind=4` log into one snapshot-anchored update, applies it to the
+   surviving local doc, then computes
+   `diff = Y.encodeStateAsUpdate(localDoc, Y.encodeStateVectorFromUpdate(mergedReplay))`.
+   It sends a non-empty diff as `kind=4` when the slot is still writable.
+   With no replay the state vector is empty, so a director that lost its store
+   receives the whole local doc. This carries edits made offline. The director
+   treats `kind=4` exactly like `kind=1` for ACL checks, storage and relay.
+   `Y.mergeUpdates` and `Y.encodeStateVectorFromUpdate` are verified in pinned
+   Yjs 13.6.33; `test_collab_flow` covers snapshot/log overlap and an
+   offline-edit roundtrip, and `test_collab_doc` covers the empty-vector
+   lost-store case. Kind=2 awareness and `snapshot_req` compaction remain
+   deferred.
 3. The client compares `last_eval` per slot with the composite it has been
    playing. Any newer `eval_seq` is compiled and activated at the next
    scheduler window after compiling (late-join rule). Per-slot author

@@ -305,7 +305,36 @@ static void test_c_api(void) {
     assert(states && strstr(states,"\"ann\""));
     free(states);
     states=NULL;
-    /* Error paths: bad slot, garbage update, empty vector, closed. */
+    /* An empty state vector means "diff the whole doc", which is what a
+       reconnect uses when the director lost its opaque store. */
+    assert(cd_slot_create(9,err,sizeof(err)));
+    if (!cd_diff(9,NULL,0,&diff,&diff_len,err,sizeof(err))) {
+        fprintf(stderr,"empty-doc diff failed: %s\n",err);
+        abort();
+    }
+    assert(diff && diff_len==2 && diff[0]==0 && diff[1]==0);
+    free(diff);
+    diff=NULL;
+    assert(cd_slot_create(13,err,sizeof(err)));
+    if (!cd_diff(5,NULL,0,&diff,&diff_len,err,sizeof(err))) {
+        fprintf(stderr,"empty-vector diff failed: %s\n",err);
+        abort();
+    }
+    assert(diff && diff_len>0);
+    assert(cd_apply_remote(13,diff,diff_len,&deltas,err,sizeof(err)));
+    free(diff);
+    diff=NULL;
+    free(deltas);
+    deltas=NULL;
+    text=cd_text(13,err,sizeof(err));
+    {
+        char *source=cd_text(5,err,sizeof(err));
+        assert(text && source && !strcmp(text,source));
+        free(source);
+    }
+    free(text);
+    text=NULL;
+    /* Error paths: bad slot, garbage update, missing vector, closed. */
     assert(!cd_apply_local(99,0,0,"x",&update,&update_len,err,sizeof(err)));
     assert(!update);
     {
@@ -315,7 +344,7 @@ static void test_c_api(void) {
             sizeof(err)));
         assert(!deltas);
     }
-    assert(!cd_diff(5,NULL,0,&diff,&diff_len,err,sizeof(err)));
+    assert(!cd_diff(5,NULL,1,&diff,&diff_len,err,sizeof(err)));
     assert(!diff);
     assert(!cd_slot_drop(99));
     cd_close();

@@ -57,6 +57,32 @@ static void test_control_reject(void) {
         assert(cp_parse_control(padded,strlen(padded),&msg)==CP_E_SIZE);
         cp_msg_free(&msg);
     }
+    {
+        /* eval_req carries the composite 1 MiB cap instead: a 300 KiB
+           body parses, while anything past the cap is E_SIZE before any
+           dispatch. The loopback suite cannot single-send past ~128 KiB
+           in one frame, so the boundary itself is pinned here. */
+        static char huge[CP_COMPOSITE_MAX+64];
+        static char mid[300u*1024u+64];
+        size_t prefix, at;
+        prefix=snprintf(huge,sizeof(huge),
+            "{\"t\":\"eval_req\",\"slot\":0,\"enc\":\"");
+        memset(huge+prefix,'x',sizeof(huge)-prefix-3);
+        huge[sizeof(huge)-3]='\"';
+        huge[sizeof(huge)-2]='}';
+        huge[sizeof(huge)-1]=0;
+        assert(cp_parse_control(huge,strlen(huge),&msg)==CP_E_SIZE);
+        cp_msg_free(&msg);
+        at=snprintf(mid,sizeof(mid),
+            "{\"t\":\"eval_req\",\"slot\":0,\"enc\":\"");
+        memset(mid+at,'y',300u*1024u);
+        at+=300u*1024u;
+        mid[at++]='\"';
+        mid[at++]= '}';
+        mid[at]=0;
+        assert(cp_parse_control(mid,at,&msg)==CP_E_NONE);
+        cp_msg_free(&msg);
+    }
     for (i=0;i<10;i++) deep[at++]='[';
     deep[at++]='1';
     for (i=0;i<10;i++) deep[at++]=']';

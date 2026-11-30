@@ -2145,7 +2145,7 @@ The director keeps token buckets per member, and per IP for connects.
 | Bytes in per room | 256 KiB/s (public instance, §18.4) | — |
 | Concurrent connections per IP | 64 (public instance, §18.4) | — |
 | `eval_req` | 2/s | 6 |
-| `tempo_req` and slot admin | 1/s | 3 |
+| `tempo_req` and slot admin | 2/s | 12 |
 | `profile_update` (nick) | 1 per 5 s | 2 |
 | `ping` | 4/s | 16 |
 | `chat` and other `sealed_msg` | 1/s | 5 |
@@ -2153,7 +2153,7 @@ The director keeps token buckets per member, and per IP for connects.
 | `GET /v1/codes/<code>` | 5/min per IP | 5 |
 | `GET /v1/invites/<id>` | 30/min per IP | 30 |
 | `GET /v1/pow` | 30/min per IP | 30 |
-| `invite_create` / `invite_revoke` | 2/s | 6 |
+| `invite_create` / `invite_revoke` | 2/s | 10 |
 
 When a member goes over a limit, the director drops the frame and sends
 `error{code:"rate"}`, at most once per second. After sustained abuse (more

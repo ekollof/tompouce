@@ -10,9 +10,10 @@ function(tompouce_test name)
     endif()
 endfunction()
 foreach(name ai websamp editor terminal_render javascript dsp examples csound js_worker rational signal_wave
-        audio audio_performance prep_profile prep_deadlines prep_cpu stretch convolution_prepare room duck_onset terminal_graphics audio_output native_synth live_sliders midi gm_webaudiofont mcp_security websamp_security lv2 lv2_worker live_lv2 carla_host collab_proto scheduler_collab)
+        audio audio_performance prep_profile prep_deadlines prep_cpu stretch convolution_prepare room duck_onset terminal_graphics audio_output native_synth live_sliders midi gm_webaudiofont mcp_security websamp_security lv2 lv2_worker live_lv2 carla_host collab_proto collab_limits scheduler_collab)
     tompouce_test(${name})
 endforeach()
+target_include_directories(test_collab_limits PRIVATE director)
 # Loopback integration against a real director. Needs libsodium for the
 # scripted clients' Ed25519 auth; skips at runtime when no director binary
 # is present (TOMPOUCE_DIRECTOR_BIN overrides the path).

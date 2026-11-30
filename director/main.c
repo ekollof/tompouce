@@ -91,6 +91,9 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
         session=director_session_lookup(wsi);
         if (!session) return -1;
         director_session_flush(session);
+        /* A staged close (close_with) fires only here, after queued
+           frames flush, so the peer sees errors before the close. */
+        if (session->close_requested && !session->tx_head) return -1;
         break;
     case LWS_CALLBACK_CLOSED:
         session=director_session_lookup(wsi);

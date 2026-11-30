@@ -1,5 +1,6 @@
 #ifndef DIRECTOR_ROOM_H
 #define DIRECTOR_ROOM_H
+#include "rate_limits.h"
 #include <stddef.h>
 #include <stdint.h>
 /* Single-room-first director state (docs/multiplayer.md section 6.3).
@@ -55,6 +56,8 @@ typedef struct {
     uint64_t strike_window_us;
     /* Token buckets refilled per second (see director_bucket_consume). */
     DirectorBucket bucket;
+    /* Per-message-kind rate limits (§13.6). */
+    RateState rl;
 } DirectorMember;
 typedef struct {
     uint8_t *data;

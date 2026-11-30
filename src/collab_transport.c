@@ -334,7 +334,10 @@ int ctr_recv(CollabTransport *ct, int *is_binary, uint8_t **out,
             memcpy(buffer+length,chunk,got);
             length+=got;
         }
-        if (meta && !(meta->flags&CURLWS_CONT)) {
+        /* libcurl splits oversized frames across calls without the CONT
+           bit; bytesleft counts the remainder, so a complete frame needs
+           both unset. */
+        if (meta && !(meta->flags&CURLWS_CONT) && meta->bytesleft==0) {
             ok=1;
             break;
         }

@@ -108,6 +108,7 @@ DirectorMember *director_member_add(DirectorRoom *room, const uint8_t *pk,
             member->last_seen_us=now_us;
             room->active_us=now_us;
             director_bucket_init(&member->bucket,now_us);
+            rl_init(&member->rl,now_us);
             return member;
         }
     return NULL;

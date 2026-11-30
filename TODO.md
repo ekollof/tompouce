@@ -1307,8 +1307,28 @@ green, docs updated. Milestones map to brief §19 phases.
       (SIGTERM, sub-second mutation) restarts: slots, ACLs, shares,
       last-eval authors, binary snapshot/log replay, invite lifecycle
       state, policy, 0600 mode, and no room key in the store.
-- [ ] Reconnect diffs (`kind=4`, needs client typing sync first),
-      rate limits and size caps.
+- [x] Rate limits (§13.6) and size caps (§7.1). Per-member per-kind
+      token buckets (eval 2/s+6, tempo/admin 2/s+12, ping 4/s+16,
+      profile 1/5s+2, sealed/slider 1/s+5, invite 2/s+10) with a shared
+      1/s error throttle and a 30 s sustained-abuse close; each kind
+      refills on its own clock so mixed traffic (eval + pings) never
+      starves. Bursts were sized from measured honest flurries (loopback
+      setup bursts; 3 admin ops within 114 us in the flow test's
+      mute/lock/quantum sequence). Control frames over 16 KiB (non-eval),
+      binary snapshots over 64 KiB payload, and RX frames over the
+      1 MiB/1 MiB+20 hard caps close the connection (1008/1009); the
+      eval_req 1 MiB composite boundary is pinned at unit level since no
+      scripted client can single-send past ~128 KiB in one frame.
+      Director closes now actually terminate (queued errors flush first;
+      previously `lws_close_reason` alone never closed) and one message
+      flushes per WRITABLE turn (back-to-back writes after a large send
+      were observed going out unframed). `test_collab_limits` covers
+      buckets/refill/throttle/close/recovery with fake clocks;
+      loopback covers per-kind flood→single-rate-error→refill-recovery
+      plus the close paths and a 100 KiB eval relay. Client and
+      production transports reassemble split frames via `bytesleft`,
+      not the CONT bit (libcurl splits without setting it).
+- [ ] Reconnect diffs (`kind=4`, needs client typing sync first).
 - [ ] Director native TLS + client certificate verification; plaintext refused
       off loopback. Link joins (`:join`, `--join` + consent prompt; the
       `tompouce://` handler itself is M6/Phase 5 per §6.4). Slider events

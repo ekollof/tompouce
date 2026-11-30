@@ -2,6 +2,7 @@
    The director binary is spawned on an ephemeral loopback port; when it is
    missing the test skips (TOMPOUCE_DIRECTOR_BIN overrides the path). */
 #include "../src/collab_proto.c"
+#include "../director/rate_limits.c"
 #include "../director/room.c"
 #include <arpa/inet.h>
 #include <assert.h>
@@ -206,7 +207,11 @@ static int ws_recv(CURL *handle, int *is_binary, uint8_t **out,
             memcpy(buffer+length,chunk,got);
             length+=got;
         }
-        if (meta && !(meta->flags&CURLWS_CONT)) break;
+        /* libcurl splits oversized frames across calls without the CONT
+           bit; bytesleft counts the remainder, so a complete frame needs
+           both unset. */
+        if (meta && !(meta->flags&CURLWS_CONT) && meta->bytesleft==0)
+            break;
         /* No complete frame yet (or another fragment follows): poll again. */
     }
     *is_binary=binary;
@@ -449,6 +454,88 @@ static void expect_error(CURL *handle, const char *code) {
     CHECK(cJSON_IsString(item) && !strcmp(item->valuestring,code),
         "error code");
     cJSON_Delete(err);
+}
+/* Drain control frames until an error with the given code arrives,
+   discarding broadcasts (flooded evals, clocks, member updates). The
+   director answers at most one rate error per second, so exactly one
+   arrives no matter how far over the limit the burst went. */
+static void expect_rate_limited(CURL *handle) {
+    int tries;
+    for (tries=0;tries<25;tries++) {
+        uint8_t *payload=NULL;
+        size_t length=0;
+        int is_binary=0;
+        cJSON *obj=NULL;
+        const cJSON *t, *code;
+        if (!ws_recv(handle,&is_binary,&payload,&length,2000)) {
+            free(payload);
+            continue;
+        }
+        if (!is_binary && payload)
+            obj=cJSON_ParseWithLength((const char *)payload,length);
+        free(payload);
+        if (!obj) continue;
+        t=cJSON_GetObjectItemCaseSensitive(obj,"t");
+        code=cJSON_GetObjectItemCaseSensitive(obj,"code");
+        if (cJSON_IsString(t) && !strcmp(t->valuestring,"error") &&
+            cJSON_IsString(code) && !strcmp(code->valuestring,"rate")) {
+            cJSON_Delete(obj);
+            return;
+        }
+        cJSON_Delete(obj);
+    }
+    fprintf(stderr,"collab loopback FAILED: never saw rate error\n");
+    exit(1);
+}
+/* True when the director closes the connection: the close frame arrives
+   as CURLWS_CLOSE metadata (or the transport dies). Data frames received
+   meanwhile (a final error before the close) do not count. */
+static int ws_closed(CURL *handle, int timeout_ms) {
+    uint64_t deadline=test_now_ms()+(uint64_t)(timeout_ms<0?0:timeout_ms);
+    for (;;) {
+        char chunk[4096];
+        size_t got=0;
+        const struct curl_ws_frame *meta=NULL;
+        CURLcode code=curl_ws_recv(handle,chunk,sizeof(chunk),&got,
+            &meta);
+        if (code==CURLE_AGAIN) {
+            int64_t left;
+            if (test_now_ms()>=deadline) return 0;
+            left=(int64_t)(deadline-test_now_ms());
+            if (!ws_wait(handle,left>1000?1000:(int)left)) continue;
+            continue;
+        }
+        if (code!=CURLE_OK) return 1;
+        if (meta && (meta->flags&CURLWS_CLOSE)) return 1;
+        if (test_now_ms()>=deadline) return 0;
+    }
+}
+static void expect_close(CURL *handle, const char *what) {
+    CHECK(ws_closed(handle,5000),what);
+}
+/* Fresh throwaway member on the same room: own buckets and error
+   throttle, so each rate kind is tested hermetically. Returns with
+   joined/synced consumed; the caller owns the client. */
+static void throwaway_join(TestClient *client, const char *url,
+    const uint8_t admission[32], CURL *drain) {
+    cJSON *msg;
+    memset(client,0,sizeof(*client));
+    CHECK(crypto_sign_keypair(client->pk,client->sk)==0,"keypair");
+    msg=client_rejoin(&client->handle,url,client->pk,client->sk,0,
+        admission);
+    cJSON_Delete(msg);
+    msg=expect_type(client->handle,"synced");
+    cJSON_Delete(msg);
+    msg=expect_type(drain,"member_joined");
+    cJSON_Delete(msg);
+}
+static void throwaway_leave(TestClient *client, CURL *drain) {
+    cJSON *leave=cJSON_CreateObject(), *left;
+    cJSON_AddStringToObject(leave,"t","leave");
+    send_json(client->handle,leave);
+    left=expect_type(drain,"member_left");
+    cJSON_Delete(left);
+    client_close(client);
 }
 int main(void) {
     char url[64], keypath[]="/tmp/tompouce-collab-key-XXXXXX";
@@ -2590,6 +2677,250 @@ int main(void) {
         cJSON_Delete(msg);
         msg=expect_type(bob.handle,"synced");
         cJSON_Delete(msg);
+    }
+    /* Per-kind rate limits (§13.6): each kind trips independently with a
+       single throttled "rate" error while the connection survives, and
+       the bucket refills over time. One throwaway per kind keeps the
+       buckets and the 1/s error throttle hermetic. */
+    {
+        TestClient carol;
+        int i;
+        throwaway_join(&carol,url,admission_key,alice.handle);
+        for (i=0;i<10;i++) {
+            cJSON *req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","eval_req");
+            cJSON_AddNumberToObject(req,"slot",0);
+            cJSON_AddStringToObject(req,"enc","e30");
+            send_json(carol.handle,req);
+        }
+        expect_rate_limited(carol.handle);
+        /* Eval refills at 2/s: after 3.5 s the bucket is full again and
+           one eval applies instead of rate-limiting. */
+        usleep(3500000);
+        {
+            cJSON *req=cJSON_CreateObject();
+            int tries, applied=0;
+            cJSON_AddStringToObject(req,"t","eval_req");
+            cJSON_AddNumberToObject(req,"slot",0);
+            cJSON_AddStringToObject(req,"enc","e30");
+            cJSON_AddNumberToObject(req,"id",4242);
+            send_json(carol.handle,req);
+            for (tries=0;tries<10 && !applied;tries++) {
+                cJSON *got=recv_json(carol.handle,NULL);
+                const cJSON *t, *code;
+                if (!got) continue;
+                t=cJSON_GetObjectItemCaseSensitive(got,"t");
+                code=cJSON_GetObjectItemCaseSensitive(got,"code");
+                if (cJSON_IsString(t) && !strcmp(t->valuestring,"eval"))
+                    applied=1;
+                else if (cJSON_IsString(t) &&
+                    !strcmp(t->valuestring,"error") &&
+                    cJSON_IsString(code) &&
+                    !strcmp(code->valuestring,"rate")) {
+                    cJSON_Delete(got);
+                    CHECK(0,"eval bucket refilled");
+                }
+                cJSON_Delete(got);
+            }
+            CHECK(applied,"eval applied after refill");
+        }
+        throwaway_leave(&carol,alice.handle);
+    }
+    {
+        TestClient carol;
+        int i;
+        throwaway_join(&carol,url,admission_key,alice.handle);
+        for (i=0;i<20;i++) {
+            cJSON *ping=cJSON_CreateObject();
+            cJSON_AddStringToObject(ping,"t","ping");
+            cJSON_AddNumberToObject(ping,"t0",1);
+            send_json(carol.handle,ping);
+        }
+        expect_rate_limited(carol.handle);
+        throwaway_leave(&carol,alice.handle);
+    }
+    {
+        /* Bob has no tempo grant: the first twelve are perm-denied (still
+           consuming tokens), then the limiter answers. */
+        TestClient carol;
+        int i;
+        throwaway_join(&carol,url,admission_key,alice.handle);
+        for (i=0;i<16;i++) {
+            cJSON *tempo=cJSON_CreateObject();
+            cJSON_AddStringToObject(tempo,"t","tempo_req");
+            cJSON_AddNumberToObject(tempo,"cps",1);
+            send_json(carol.handle,tempo);
+        }
+        expect_rate_limited(carol.handle);
+        throwaway_leave(&carol,alice.handle);
+    }
+    {
+        TestClient carol;
+        int i;
+        throwaway_join(&carol,url,admission_key,alice.handle);
+        for (i=0;i<6;i++) {
+            cJSON *profile=cJSON_CreateObject();
+            cJSON_AddStringToObject(profile,"t","profile_update");
+            cJSON_AddStringToObject(profile,"enc","e30");
+            send_json(carol.handle,profile);
+        }
+        expect_rate_limited(carol.handle);
+        throwaway_leave(&carol,alice.handle);
+    }
+    {
+        TestClient carol;
+        int i;
+        throwaway_join(&carol,url,admission_key,alice.handle);
+        for (i=0;i<9;i++) {
+            cJSON *slider=cJSON_CreateObject();
+            cJSON_AddStringToObject(slider,"t","slider");
+            cJSON_AddNumberToObject(slider,"slot",0);
+            cJSON_AddStringToObject(slider,"enc","e30");
+            send_json(carol.handle,slider);
+        }
+        expect_rate_limited(carol.handle);
+        throwaway_leave(&carol,alice.handle);
+    }
+    {
+        /* invite_list is owner-only: perm-denied frames still consume
+           invite tokens until the limiter answers. */
+        TestClient carol;
+        int i;
+        throwaway_join(&carol,url,admission_key,alice.handle);
+        for (i=0;i<14;i++) {
+            cJSON *list=cJSON_CreateObject();
+            cJSON_AddStringToObject(list,"t","invite_list");
+            send_json(carol.handle,list);
+        }
+        expect_rate_limited(carol.handle);
+        throwaway_leave(&carol,alice.handle);
+    }
+    /* Size caps (§7.1): oversize control and oversize binary frames
+       close the connection, a large-but-valid eval proves the
+       eval-specific composite cap end to end, and a small signed
+       snapshot still relays. A >1 MiB eval would trip the RX hard cap,
+       but no scripted client can single-send that much in one frame
+       (libcurl stalls past ~128-260 KiB per call and continuations go
+       out as new messages), so the composite boundary is pinned at
+       unit level in test_collab_proto instead. */
+    {
+        TestClient carol;
+        cJSON *ping=cJSON_CreateObject();
+        char *pad=malloc(20481);
+        CHECK(pad!=NULL,"pad malloc");
+        memset(pad,'p',20480);
+        pad[20480]=0;
+        throwaway_join(&carol,url,admission_key,alice.handle);
+        cJSON_AddStringToObject(ping,"t","ping");
+        cJSON_AddNumberToObject(ping,"t0",1);
+        cJSON_AddStringToObject(ping,"pad",pad);
+        free(pad);
+        send_json(carol.handle,ping);
+        expect_close(carol.handle,"oversize control closes");
+        curl_easy_cleanup(carol.handle);
+        memset(&carol,0,sizeof(carol));
+    }
+    {
+        /* A 100 KiB eval fits the eval_req composite cap (1 MiB) while a
+           flat 16 KiB control cap would refuse it: it applies and the
+           sender sees its own relay with the full body. */
+        TestClient dave;
+        cJSON *req=cJSON_CreateObject();
+        char *enc=malloc(100u*1024u+1u);
+        cJSON *got=NULL;
+        int found=0;
+        CHECK(enc!=NULL,"enc malloc");
+        memset(enc,'y',100u*1024u);
+        enc[100u*1024u]=0;
+        throwaway_join(&dave,url,admission_key,alice.handle);
+        cJSON_AddStringToObject(req,"t","eval_req");
+        cJSON_AddNumberToObject(req,"slot",0);
+        cJSON_AddStringToObject(req,"enc",enc);
+        free(enc);
+        send_json(dave.handle,req);
+        /* Join replays stored snapshot/log binaries first; drain with a
+           wall-clock deadline instead of a frame budget. */
+        {
+            uint64_t end=test_now_ms()+30000u;
+            while (!found && test_now_ms()<end) {
+                const cJSON *t, *body;
+                got=recv_json(dave.handle,NULL);
+                if (!got) continue;
+                t=cJSON_GetObjectItemCaseSensitive(got,"t");
+                body=cJSON_GetObjectItemCaseSensitive(got,"enc");
+                if (cJSON_IsString(t) && !strcmp(t->valuestring,"eval") &&
+                    cJSON_IsString(body) && strlen(body->valuestring)==
+                    100u*1024u)
+                    found=1;
+                cJSON_Delete(got);
+                got=NULL;
+            }
+        }
+        CHECK(found,"large eval relayed whole");
+        /* The same relay must reach the other members: proves the
+           director flushed the whole 100 KiB, not just queued it. */
+        {
+            uint64_t end2=test_now_ms()+15000u;
+            int found2=0;
+            while (!found2 && test_now_ms()<end2) {
+                const cJSON *t2, *b2;
+                cJSON *g2=recv_json(alice.handle,NULL);
+                if (!g2) continue;
+                t2=cJSON_GetObjectItemCaseSensitive(g2,"t");
+                b2=cJSON_GetObjectItemCaseSensitive(g2,"enc");
+                if (cJSON_IsString(t2) &&
+                    !strcmp(t2->valuestring,"eval") &&
+                    cJSON_IsString(b2) && strlen(b2->valuestring)==
+                    100u*1024u)
+                    found2=1;
+                cJSON_Delete(g2);
+            }
+            CHECK(found2,"large eval reached alice");
+        }
+        throwaway_leave(&dave,alice.handle);
+    }
+    {
+        TestClient erin;
+        uint8_t *raw=malloc(20+100u*1024u);
+        CHECK(raw!=NULL,"raw malloc");
+        memset(raw,0,20+100u*1024u);
+        raw[0]=1;
+        raw[1]=1;
+        throwaway_join(&erin,url,admission_key,alice.handle);
+        CHECK(ws_send(erin.handle,raw,20+100u*1024u,1),"big bin send");
+        free(raw);
+        expect_close(erin.handle,"oversize binary closes");
+        curl_easy_cleanup(erin.handle);
+        memset(&erin,0,sizeof(erin));
+    }
+    {
+        /* A small signed snapshot on the shared slot still relays with
+           the sender id rewritten, after all the closes above. */
+        uint8_t ct[4]={'s','n','a','p'};
+        int is_binary=0, found=0;
+        uint8_t *payload=NULL;
+        size_t length=0;
+        int i;
+        send_signed_frame(bob.handle,bob.pk,bob.sk,3,0,99,500,0,ct,
+            sizeof(ct));
+        for (i=0;i<10 && !found;i++) {
+            uint32_t member;
+            CHECK(ws_recv(alice.handle,&is_binary,&payload,&length,
+                10000),"snap recv");
+            if (is_binary && length>=20 && payload[1]==3) {
+                member=((uint32_t)payload[4]<<24)|
+                    ((uint32_t)payload[5]<<16)|
+                    ((uint32_t)payload[6]<<8)|payload[7];
+                CHECK(member==2,"snapshot member rewrite");
+                CHECK(length==20+24+4+16+64 &&
+                    memcmp(payload+20+24,"snap",4)==0,
+                    "snapshot payload");
+                found=1;
+            }
+            free(payload);
+            payload=NULL;
+        }
+        CHECK(found,"snapshot relay");
     }
     /* Bob leaves; Alice sees member_left. */
     {

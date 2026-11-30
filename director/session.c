@@ -108,22 +108,29 @@ int director_session_send_binary(DirectorSession *session, const uint8_t *data,
     return session_enqueue(session,data,len,1);
 }
 int director_session_flush(DirectorSession *session) {
-    while (session->tx_head) {
-        CpTx *node=session->tx_head;
-        int protocol=node->binary?LWS_WRITE_BINARY:LWS_WRITE_TEXT;
-        int written=lws_write(session->wsi,node->data+LWS_PRE+node->sent,
-            node->len-node->sent,(enum lws_write_protocol)protocol);
-        if (written<0) return 0;
-        node->sent+=(size_t)written;
-        if (node->sent<node->len) {
-            lws_callback_on_writable(session->wsi);
-            return 1;
-        }
-        session->tx_head=node->next;
-        if (!session->tx_head) session->tx_tail=NULL;
-        free(node->data);
-        free(node);
+    /* One message per WRITABLE turn: back-to-back lws_write calls after
+       a large fragmented send have been observed going out without WS
+       framing (the peer then sees a phantom continuation and stalls),
+       so each node gets its own turn and re-arms if more remain. */
+    CpTx *node=session->tx_head;
+    int protocol, written;
+    if (!node) return 0;
+    protocol=node->binary?LWS_WRITE_BINARY:LWS_WRITE_TEXT;
+    written=lws_write(session->wsi,node->data+LWS_PRE+node->sent,
+        node->len-node->sent,(enum lws_write_protocol)protocol);
+    if (written<0) return 0;
+    if (written>(int)(node->len-node->sent))
+        written=(int)(node->len-node->sent);
+    node->sent+=(size_t)written;
+    if (node->sent<node->len) {
+        lws_callback_on_writable(session->wsi);
+        return 1;
     }
+    session->tx_head=node->next;
+    if (!session->tx_head) session->tx_tail=NULL;
+    free(node->data);
+    free(node);
+    if (session->tx_head) lws_callback_on_writable(session->wsi);
     return 0;
 }
 void director_broadcast_text(DirectorRoom *room, DirectorSession *except,
@@ -193,9 +200,17 @@ static void send_ack(DirectorSession *s, uint32_t id) {
 static void close_with(DirectorSession *s, int status, const char *reason) {
     unsigned char buffer[128];
     size_t len=reason?strlen(reason):0;
+    if (!s || !s->wsi) return;
     if (len>sizeof(buffer)) len=sizeof(buffer);
     if (reason) memcpy(buffer,reason,len);
     lws_close_reason(s->wsi,(enum lws_close_status)status,buffer,len);
+    /* lws_close_reason() only stages the reason: the connection ends
+       when the protocol callback returns -1 (see the WRITABLE case in
+       main.c), after queued frames flush so the peer sees errors first.
+       The nudge covers sweep-context closes; RECEIVE-context closes get
+       their writable the same way. */
+    s->close_requested=1;
+    lws_callback_on_writable(s->wsi);
 }
 /* --- hello --- */
 static int has_cap(const void *obj, const char *want) {
@@ -2018,6 +2033,55 @@ static void dispatch_control(DirectorSession *s, const CpMsg *msg,
     if (msg->type!=CP_T_HELLO && msg->type!=CP_T_AUTH && s->phase<2) {
         send_error(s,CP_E_PERM,"auth required",msg->has_id,msg->id);
         return;
+    }
+    /* Per-kind rate limits (§13.6, authed members only): rejects drop the
+       frame with a throttled "rate" error; abuse sustained past 30 s
+       closes the connection. JOIN/LEAVE/ACKs stay on the coarse bucket
+       checked in director_session_receive. */
+    {
+        RateKind kind=RL_NKINDS;
+        switch (msg->type) {
+        case CP_T_EVAL_REQ:
+            kind=RL_EVAL;
+            break;
+        case CP_T_TEMPO_REQ: case CP_T_TEMPO_GRANT:
+        case CP_T_TRANSPORT_REQ: case CP_T_SLOT_CREATE:
+        case CP_T_SLOT_UPDATE: case CP_T_SLOT_DELETE:
+        case CP_T_ROOM_UPDATE: case CP_T_ROOM_DELETE:
+        case CP_T_MEMBER_KICK: case CP_T_MEMBER_BAN: case CP_T_REKEY:
+            kind=RL_TEMPO;
+            break;
+        case CP_T_PING:
+            kind=RL_PING;
+            break;
+        case CP_T_PROFILE_UPDATE:
+            kind=RL_PROFILE;
+            break;
+        case CP_T_SEALED_MSG: case CP_T_SLIDER:
+            kind=RL_MSG;
+            break;
+        case CP_T_INVITE_CREATE: case CP_T_INVITE_REVOKE:
+        case CP_T_INVITE_LIST:
+            kind=RL_INVITE;
+            break;
+        default:
+            break;
+        }
+        if (kind!=RL_NKINDS && s->member) {
+            int close_conn=0;
+            uint64_t now=director_now_us();
+            if (!rl_check(&s->member->rl,kind,now,&close_conn)) {
+                if (rl_error_ok(&s->last_rate_err_us,now))
+                    send_error(s,CP_E_RATE,"too fast",msg->has_id,msg->id);
+                if (close_conn) {
+                    fprintf(stderr,
+                        "tompouce-director: rate abuse from member %u\n",
+                        s->member->id);
+                    close_with(s,1008,"rate limit exceeded");
+                }
+                return;
+            }
+        }
     }
     switch (msg->type) {
     case CP_T_HELLO:

@@ -28,6 +28,12 @@ typedef struct {
     int rx_binary;
     int rx_oversize;
     DirectorBucket bucket;
+    /* Last rate-limit error sent (errors throttled to 1/s, §13.6). */
+    uint64_t last_rate_err_us;
+    /* close_with() sets this; the lws callback returns -1 once the
+       queued frames have flushed, since lws_close_reason() alone only
+       sets the reason and never terminates the connection. */
+    int close_requested;
     CpTx *tx_head;
     CpTx *tx_tail;
     int close_code;

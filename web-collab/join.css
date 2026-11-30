@@ -9,3 +9,5 @@ dd { margin: 0; overflow-wrap: anywhere; }
 #status { color: #f9c; }
 .actions { margin-top: 1.5rem; }
 button { padding: .6rem 1rem; font: inherit; cursor: pointer; }
+#qr { display: block; margin-top: 1rem; image-rendering: pixelated;
+  max-width: 100%; height: auto; border: 1px solid #889; }

@@ -8,6 +8,7 @@ import net from 'node:net';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import qrcode from '../web-collab/node_modules/qrcode-generator/dist/qrcode.mjs';
 import { createHash, createPrivateKey, createPublicKey } from 'node:crypto';
 import { BrowserClient } from './browser-client.mjs';
 
@@ -91,6 +92,28 @@ try {
   assert.equal(seen.nativeLink,
     `tompouce://join/127.0.0.1:${server.address().port}/j/${room}#${fragment}`);
   assert.match(seen.csp, /^sha384-/);
+  // Show QR renders the same hand-off link into a bounded canvas; compare
+  // its module matrix with the pinned encoder used in Node.
+  await browser.until('Boolean(window.__jamQrRender)');
+  await browser.evaluate("document.getElementById('show-qr').click()");
+  await browser.until('Boolean(window.__qr)');
+  const qr = await browser.evaluate(`({modules: window.__qr.moduleCount,
+    size: window.__qr.size, matrix: window.__qr.matrix,
+    visible: !document.getElementById('qr').hidden})`);
+  assert.equal(qr.visible, true);
+  assert.ok(qr.modules >= 21 && qr.modules <= 177);
+  assert.ok(qr.size > 0 && qr.size <= 512);
+  const expected = qrcode(0, 'M');
+  expected.addData(seen.nativeLink);
+  expected.make();
+  const matrix = [];
+  for (let row = 0; row < expected.getModuleCount(); row++) {
+    const line = [];
+    for (let column = 0; column < expected.getModuleCount(); column++)
+      line.push(expected.isDark(row, column) ? 1 : 0);
+    matrix.push(line);
+  }
+  assert.deepEqual(qr.matrix, matrix);
   const text = await browser.evaluate('document.body.innerText');
   assert.ok(!text.includes(fragment.slice(0, 32)), 'secret leaked into page text');
   // Bad fragment is refused without exposing any hand-off.
@@ -125,7 +148,7 @@ try {
   }
   assert.ok(directorReady, 'director web route ready');
   for (const url of ['/j/create', `/o/${room}`, `/j/${room}`,
-      '/j/dist/join.js', '/j/dist/manifest.json']) {
+      '/j/dist/join.js', '/j/dist/qr.js', '/j/dist/manifest.json']) {
     const reply = await fetch(`http://127.0.0.1:${directorPort}${url}`);
     assert.equal(reply.status, 200, url);
     assert.match(reply.headers.get('content-security-policy'),

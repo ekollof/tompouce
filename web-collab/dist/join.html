@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tompouce Jam invite</title>
-<link rel="stylesheet" href="/j/dist/join.css" integrity="sha384-B0QEJJ9pisXzybxqSnfwGHjXRGxLVzssAW0qddCJDy/l4Ozc6hhroEtnljJheWmY">
+<link rel="stylesheet" href="/j/dist/join.css" integrity="sha384-6hrFlhRY08p0ubhqsc+dL3nRJps5YGRg4fV73MRMLxQkxXbuXtC/ognEdctlGRwd">
 </head>
 <body>
 <main>
@@ -16,8 +16,11 @@
   <p id="status" role="status"></p>
   <div class="actions">
     <button id="copy" type="button" disabled>Copy native join link</button>
+    <button id="show-qr" type="button" disabled>Show QR</button>
   </div>
+  <canvas id="qr" hidden aria-label="Invite link QR code"></canvas>
 </main>
-<script type="module" src="/j/dist/join.js" integrity="sha384-tT9H9bub8X5wUrixUGp9uJkjX6x5SQNqR6eOlZY2F3UY+R5RbGyuamsLGYfYXX5S"></script>
+<script type="module" src="/j/dist/qr.js" integrity="sha384-Erqq3FWVZKy73Zm9ABJrVcGykZIBZpf7a8VndA5OkJ7LLZt1shSVg2IFj169CYgA"></script>
+<script type="module" src="/j/dist/join.js" integrity="sha384-z74+tEedxtOfN0uW8g+mR4cQrFjbi3SWi1z+C7JVRFR35us1ympC4DNemyPVXh0S"></script>
 </body>
 </html>

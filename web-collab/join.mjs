@@ -15,6 +15,8 @@ async function render() {
   const dl = document.getElementById('details');
   const status = document.getElementById('status');
   const button = document.getElementById('copy');
+  const qrButton = document.getElementById('show-qr');
+  const canvas = document.getElementById('qr');
   let link;
   try { link = parseLink(location.href); }
   catch (error) {
@@ -39,5 +41,19 @@ async function render() {
       status.textContent = 'Copy failed; select the link manually.';
     }
   });
+  if (qrButton && canvas && window.__jamQrRender) {
+    qrButton.disabled = false;
+    qrButton.addEventListener('click', () => {
+      const rendered = window.__jamQrRender(canvas, native);
+      if (!rendered) {
+        status.textContent = 'Could not render the QR code.';
+        return;
+      }
+      canvas.hidden = false;
+      window.__qr = { moduleCount: rendered.moduleCount,
+        size: rendered.size, matrix: rendered.matrix };
+      status.textContent = `QR ready (${rendered.moduleCount} modules).`;
+    });
+  }
 }
 render();

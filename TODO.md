@@ -1565,9 +1565,12 @@ green, docs updated. Milestones map to brief §19 phases.
       and copyable revoke/lock commands; pages served from the director
       binary via embedded `/j/*` and `/o/*` routes with the full CSP header
       set. `web_collab` browser harness verifies CSP/SRI, fingerprint
-      vectors, create + owner invite flow and zero fragment traffic.
-      Remaining: QR codes, join-with-code page and the server-side
-      invite/lock API behind the console controls).
+      vectors, create + owner invite flow and zero fragment traffic. QR
+      codes are now shown on the invite landing page via pinned MIT
+      `qrcode-generator@2.0.4` (bundled with SRI, matrix verified in the
+      browser harness); the QR encodes the same tompouce:// hand-off for a
+      second device, not for a TUI scanner. Remaining: join-with-code page
+      and the server-side invite/lock API behind the console controls).
 - [ ] Invite lifecycle (expiry, single/multi-use, revocation, epoch binding)
       and join codes (`GET /v1/codes`, decoys, KDF limits).
 - [ ] `tompouce://` handler: `--join`, installer/AUR/AppImage registration,

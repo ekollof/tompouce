@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "esbuild": "0.25.12",
-    "libsodium-wrappers-sumo": "0.7.15"
+    "libsodium-wrappers-sumo": "0.7.15",
+    "qrcode-generator": "2.0.4"
   }
 }

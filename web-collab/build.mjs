@@ -8,8 +8,8 @@ import { createHash } from 'node:crypto';
 
 const pages = { 'join.html': 'JOIN', 'create.html': 'CREATE',
   'owner.html': 'OWNER' };
-const bundles = { 'join.mjs': 'join.js', 'create.mjs': 'create.js',
-  'owner.mjs': 'owner.js' };
+const bundles = { 'join.mjs': 'join.js', 'qr.mjs': 'qr.js',
+  'create.mjs': 'create.js', 'owner.mjs': 'owner.js' };
 await mkdir('dist', { recursive: true });
 const sri = (bytes) => `sha384-${createHash('sha384').update(bytes).digest('base64')}`;
 const files = {};
@@ -30,9 +30,15 @@ for (const [entry, output] of Object.entries(bundles)) {
 for (const [name, tag] of Object.entries(pages)) {
   const bytes = await readFile(name);
   const script = files[bundles[name.replace('.html', '.mjs')]].integrity;
-  let html = bytes.toString('utf8')
-    .replace('SRI_JOIN_CSS', files['join.css'].integrity)
-    .replace(`SRI_${tag}_MJS`, script);
+  const values = [['SRI_JOIN_CSS', files['join.css'].integrity],
+    [`SRI_${tag}_MJS`, script]];
+  if (name === 'join.html') values.push(['SRI_QR_MJS', files['qr.js'].integrity]);
+  let html = bytes.toString('utf8');
+  for (const [placeholder, value] of values) {
+    if (!html.includes(placeholder))
+      throw new Error(`${name}: missing ${placeholder}`);
+    html = html.replace(placeholder, value);
+  }
   if (html.includes('SRI_')) throw new Error(`${name}: unresolved SRI`);
   const output = Buffer.from(html);
   await writeFile(`dist/${name}`, output);

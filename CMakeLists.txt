@@ -257,7 +257,7 @@ add_custom_target(embedded_resources DEPENDS
 # single self-hosted binary. Regenerate dist with `npm --prefix web-collab
 # run build` when the pages change.
 set(web_asset_incs "")
-foreach(asset join.html join.css join.js create.html create.js
+foreach(asset join.html join.css join.js qr.js create.html create.js
         owner.html owner.js manifest.json licenses.txt)
     string(REGEX REPLACE "[./-]" "_" asset_symbol "${asset}")
     tompouce_embed(web-collab/dist/${asset} webcollab_${asset_symbol}.inc

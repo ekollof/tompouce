@@ -8,6 +8,7 @@
 #include "webcollab_join_html.inc"
 #include "webcollab_join_css.inc"
 #include "webcollab_join_js.inc"
+#include "webcollab_qr_js.inc"
 #include "webcollab_create_html.inc"
 #include "webcollab_create_js.inc"
 #include "webcollab_owner_html.inc"
@@ -26,6 +27,8 @@ static const WebAsset web_assets[]={
     {"/j/dist/join.css",webcollab_join_css,sizeof(webcollab_join_css),
         "text/css"},
     {"/j/dist/join.js",webcollab_join_js,sizeof(webcollab_join_js),
+        "text/javascript"},
+    {"/j/dist/qr.js",webcollab_qr_js,sizeof(webcollab_qr_js),
         "text/javascript"},
     {"/j/dist/create.html",webcollab_create_html,sizeof(webcollab_create_html),
         "text/html; charset=utf-8"},

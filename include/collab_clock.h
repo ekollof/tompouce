@@ -47,6 +47,11 @@ typedef struct {
     double gamma;
     double rho;
     int have_audio_fit;
+    /* Trusted for steering: set when a real least-squares fit lands
+       inside the skew bound. The rho = 1 fallbacks (too few samples,
+       degenerate window, wild skew) and the silent pin stay fittable
+       for mapping but never steer the generator. */
+    int audio_trusted;
 } CollabClock;
 void cc_init(CollabClock *cc);
 /* One ping round: t0=m_send, t1=S_recv, t2=S_send, t3=m_recv.

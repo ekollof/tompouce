@@ -1646,6 +1646,10 @@ static double collab_join_wall=0.0;
 static double collab_room_cps=0.5;
 /* M4 room-cycle anchor (§8.5): server microseconds of the joined epoch. */
 static uint64_t collab_epoch_us=0;
+/* Tempo-epoch tracking (§8.5-8.6): last applied clock seq and last seen.
+   The generator re-anchors when they differ, then acknowledges. */
+static uint64_t collab_clock_seq=0;
+static uint64_t collab_clock_applied=0;
 static void collab_session_reset(void) {
     sodium_memzero(collab_self_sk,sizeof(collab_self_sk));
     sodium_memzero(collab_roomkey,sizeof(collab_roomkey));
@@ -1679,6 +1683,8 @@ static void collab_session_reset(void) {
     collab_join_wall=0.0;
     collab_room_cps=0.5;
     collab_epoch_us=0;
+    collab_clock_seq=0;
+    collab_clock_applied=0;
     /* NOTE: per-slot author seqs, high-water marks and last applied eval
        survive here on purpose: they belong to an ongoing membership and
        must span transport drops (§10.4). join_inner clears them when the
@@ -2591,12 +2597,38 @@ void collab_clock_audio_sample(uint64_t m, double a) {
     cc_audio_add_sample(&collab_clock,m,a);
     pthread_mutex_unlock(&collab_clock_lock);
 }
+/* Drop the audio ring and fit (audio clock discontinuity: backend
+   restart, silent-mode transition, test rebase). The next samples
+   rebuild it; steering stays held until the fit trusts again. */
+void collab_clock_audio_reset(void) {
+    unsigned i;
+    pthread_mutex_lock(&collab_clock_lock);
+    for (i=0;i<CC_AUDIO_SAMPLES;i++) {
+        collab_clock.am[i]=0;
+        collab_clock.aa[i]=0.0;
+    }
+    collab_clock.a_start=0;
+    collab_clock.a_count=0;
+    collab_clock.m_ref_a=0;
+    collab_clock.gamma=0.0;
+    collab_clock.rho=1.0;
+    collab_clock.have_audio_fit=0;
+    collab_clock.audio_trusted=0;
+    pthread_mutex_unlock(&collab_clock_lock);
+}
 int collab_have_audio_fit(void) {
     int fit;
     pthread_mutex_lock(&collab_clock_lock);
     fit=collab_clock.have_audio_fit;
     pthread_mutex_unlock(&collab_clock_lock);
     return fit;
+}
+int collab_audio_trusted(void) {
+    int trusted;
+    pthread_mutex_lock(&collab_clock_lock);
+    trusted=collab_clock.have_audio_fit && collab_clock.audio_trusted;
+    pthread_mutex_unlock(&collab_clock_lock);
+    return trusted;
 }
 double collab_audio_rho(void) {
     double rho;
@@ -2643,6 +2675,50 @@ int collab_audio_time_for_cycle(double c, double l_total_us, double *a_sch) {
    anchors come from a_sch (pending room-cycle alignment). */
 int collab_correct_window(double e_ms, int epoch_changed, double *slew_ms) {
     return cc_correction(e_ms,epoch_changed,slew_ms);
+}
+/* Room-cycle mapping inputs for the generator (§8.5). Cycle-now needs
+   both fits and a stored epoch; cps reads the last applied or joined
+   tempo. Epoch change tracks clock-seq drift for re-anchor decisions. */
+int collab_room_cycle_now(double *c) {
+    uint64_t now_us;
+    double s;
+    if (c) *c=0.0;
+    if (!c) return 0;
+    pthread_mutex_lock(&collab_clock_lock);
+    if (!collab_joined_flag || !collab_clock.have_fit || !collab_epoch_us ||
+        collab_room_cps<=0) {
+        pthread_mutex_unlock(&collab_clock_lock);
+        return 0;
+    }
+    now_us=(uint64_t)(now_seconds()*1000000.0);
+    s=cc_server_time(&collab_clock,now_us);
+    *c=collab_epoch_c+(s-(double)collab_epoch_us)/1000000.0*
+        collab_room_cps;
+    pthread_mutex_unlock(&collab_clock_lock);
+    if (!isfinite(*c)) {
+        *c=0.0;
+        return 0;
+    }
+    return 1;
+}
+double collab_room_cps_now(void) {
+    double cps;
+    pthread_mutex_lock(&collab_clock_lock);
+    cps=collab_room_cps;
+    pthread_mutex_unlock(&collab_clock_lock);
+    return cps;
+}
+int collab_room_epoch_changed(void) {
+    int changed;
+    pthread_mutex_lock(&collab_clock_lock);
+    changed=collab_joined_flag && collab_clock_seq!=collab_clock_applied;
+    pthread_mutex_unlock(&collab_clock_lock);
+    return changed;
+}
+void collab_room_epoch_ack(void) {
+    pthread_mutex_lock(&collab_clock_lock);
+    collab_clock_applied=collab_clock_seq;
+    pthread_mutex_unlock(&collab_clock_lock);
 }
 static void collab_clock_pump(void) {
     double now, interval;
@@ -3145,7 +3221,43 @@ static int collab_handle_text(cJSON *obj) {
         pthread_mutex_unlock(&collab_clock_lock);
         return 1;
     }
-    /* joined/auth_ok/welcome/clock and future types: nothing to do here. */
+    if (!strcmp(name,"clock")) {
+        /* Tempo-epoch tracking (§8.5): the applied epoch carries c, t_us,
+           cps and the room clock seq. Announced-but-pending (`next`) epochs
+           are ignored until the director applies them. */
+        const cJSON *clock=cJSON_GetObjectItemCaseSensitive(obj,"clock");
+        const cJSON *epoch=cJSON_IsObject(clock)?
+            cJSON_GetObjectItemCaseSensitive(clock,"epoch"):NULL;
+        const cJSON *c=cJSON_IsObject(epoch)?
+            cJSON_GetObjectItemCaseSensitive(epoch,"c"):NULL;
+        const cJSON *t_us=cJSON_IsObject(epoch)?
+            cJSON_GetObjectItemCaseSensitive(epoch,"t_us"):NULL;
+        const cJSON *cps=cJSON_IsObject(epoch)?
+            cJSON_GetObjectItemCaseSensitive(epoch,"cps"):NULL;
+        const cJSON *seq=cJSON_IsObject(clock)?
+            cJSON_GetObjectItemCaseSensitive(clock,"seq"):NULL;
+        uint64_t num=0;
+        unsigned den=1;
+        if (!collab_joined_flag || !cJSON_IsObject(epoch) ||
+            !cp_get_cycle(epoch,"c",&num,&den) || !cJSON_IsArray(c) ||
+            !cJSON_IsNumber(t_us) || !isfinite(t_us->valuedouble) ||
+            t_us->valuedouble<0 ||
+            t_us->valuedouble>=9007199254740992.0 ||
+            floor(t_us->valuedouble)!=t_us->valuedouble ||
+            !cJSON_IsNumber(cps) || !(cps->valuedouble>0) ||
+            cps->valuedouble>4 || !cJSON_IsNumber(seq) ||
+            !(seq->valuedouble>=0) ||
+            seq->valuedouble>=9007199254740992.0 ||
+            floor(seq->valuedouble)!=seq->valuedouble) return 1;
+        pthread_mutex_lock(&collab_clock_lock);
+        collab_epoch_c=(double)num/(double)den;
+        collab_epoch_us=(uint64_t)t_us->valuedouble;
+        collab_room_cps=cps->valuedouble;
+        collab_clock_seq=(uint64_t)seq->valuedouble;
+        pthread_mutex_unlock(&collab_clock_lock);
+        return 1;
+    }
+    /* joined/auth_ok/welcome and future types: nothing to do here. */
     (void)name;
     return 1;
 }
@@ -3653,6 +3765,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
             cJSON_GetObjectItemCaseSensitive(epoch,"t_us"):NULL;
         uint64_t num=0;
         unsigned den=1;
+        pthread_mutex_lock(&collab_clock_lock);
         if (cp_get_cycle(epoch,"c",&num,&den) && cJSON_IsArray(c)) {
             collab_epoch_c=(double)num/(double)den;
         }
@@ -3666,6 +3779,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
             floor(tus->valuedouble)==tus->valuedouble) {
             collab_epoch_us=(uint64_t)tus->valuedouble;
         }
+        pthread_mutex_unlock(&collab_clock_lock);
         collab_join_wall=now_seconds();
     }
     if (!cd_is_open() && !cd_open(err,errlen)) {

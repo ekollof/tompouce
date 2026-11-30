@@ -63,6 +63,20 @@ static void run_ticks(double first, int n) {
     int i;
     for (i=0;i<n;i++) run_gen(first+0.1*i);
 }
+/* Paced generator ticks advancing with the wall clock, so (m,a) clock
+   samples stay consistent (rho≈1) and the audio fit trusts the skew.
+   Starts from the current phase: no audio jump. Each iteration also
+   pumps collab (pong drain + auto ping). */
+static void run_ticks_realtime(int n) {
+    double base_phase=tracks[0].js_phase;
+    double base_wall=now_seconds();
+    int i;
+    for (i=0;i<n;i++) {
+        usleep(20000);
+        run_gen(base_phase+(now_seconds()-base_wall));
+        CHECK(collab_poll(100)>=0,"paced poll");
+    }
+}
 static void reset(const char *code) {
     audio_set_bpm(120.0);
     audio_time=100.0;
@@ -1116,6 +1130,35 @@ int main(void) {
             CHECK(fabs((a1-a1late)-0.02)<1e-6,"latency compensation exact");
             fprintf(stderr,"flow: a_sch(1e6) %.3f audio-sec\n",a1);
         }
+        /* Anchor alignment under a real-time clock: reset the audio
+           history (manual ticks are not a consistent clock), then pace
+           the generator with the wall clock so (m,a) stay consistent.
+           The fit trusts rho≈1 and anchors derive from the room. */
+        collab_clock_audio_reset();
+        run_ticks_realtime(40);
+        CHECK(collab_audio_trusted(),"audio fit trusted");
+        CHECK(tracks[0].collab_clock==1,"anchors from room clock");
+        {
+            double rc=0.0;
+            CHECK(fabs(tracks[0].js_seconds-1.0/0.5)<1e-9,
+                "seconds follow room cps");
+            CHECK(tracks[0].js_origin==tracks[0].js_anchor_time-
+                tracks[0].js_anchor_cycle*tracks[0].js_seconds,
+                "anchor origin consistent");
+            CHECK(tracks[0].js_anchor_cycle==
+                floor(tracks[0].js_anchor_cycle),"anchor integral");
+            CHECK(collab_room_cycle_now(&rc) &&
+                fabs(tracks[0].js_cursor-rc)<2.0,"cursor in room frame");
+            fprintf(stderr,"flow: aligned cursor %.2f anchor %.0f\n",
+                tracks[0].js_cursor,tracks[0].js_anchor_cycle);
+        }
+        /* Paced ticks queued room audio; drain it so later note
+           presence/absence assertions start clean. */
+        {
+            TaggedKey keys[64];
+            int n=drain_tagged(keys,64);
+            (void)n;
+        }
     }
     /* Solos override: owner switches soloing off, both branches play;
        back on, only the solo branch plays. */
@@ -1392,6 +1435,77 @@ int main(void) {
                 !strcmp(code->valuestring,"perm"),"grant owner-only");
         }
         cJSON_Delete(msg);
+    }
+    /* M4 tempo-epoch re-anchor: a real tempo change moves the anchors to
+       the new tempo and re-anchors the window; restoring the old tempo
+       moves them back. Ends at the 0.7 cps the tempo section leaves. */
+    {
+        double anchor0=tracks[0].js_anchor_cycle;
+        int i, drained;
+        CHECK(collab_send_tempo(0.9,err,sizeof(err)),"re-anchor tempo send");
+        for (i=0;i<25 && collab_room_cps_now()!=0.9;i++)
+            CHECK(collab_poll(1000)>=0,"re-anchor tempo poll");
+        CHECK(collab_room_cps_now()==0.9,"epoch applied");
+        for (i=0,drained=0;i<10;i++) {
+            cJSON *fr=raw_recv(&bob,1000);
+            const cJSON *t;
+            if (!fr) break;
+            t=cJSON_GetObjectItemCaseSensitive(fr,"t");
+            if (!cJSON_IsString(t) || strcmp(t->valuestring,"clock")) {
+                char *dump=cJSON_PrintUnformatted(fr);
+                fprintf(stderr,"stray frame in tempo drain: %s\n",
+                    dump?dump:"null");
+                free(dump);
+                cJSON_Delete(fr);
+                CHECK(0,"only clocks during tempo drain");
+            }
+            cJSON_Delete(fr);
+            drained++;
+        }
+        CHECK(drained>=1,"tempo clocks relayed");
+        collab_clock_audio_reset();
+        run_ticks_realtime(20);
+        CHECK(tracks[0].collab_clock==1,"still aligned after tempo");
+        CHECK(fabs(tracks[0].js_seconds-1.0/0.9)<1e-9,
+            "seconds follow new cps");
+        CHECK(!collab_room_epoch_changed(),"epoch acknowledged");
+        CHECK(tracks[0].js_anchor_cycle!=anchor0,"re-anchor moved anchors");
+        fprintf(stderr,"flow: re-anchored at %.0f (0.9 cps)\n",
+            tracks[0].js_anchor_cycle);
+        {
+            TaggedKey keys[64];
+            int n=drain_tagged(keys,64);
+            (void)n;
+        }
+        CHECK(collab_send_tempo(0.7,err,sizeof(err)),"restore tempo send");
+        for (i=0;i<25 && collab_room_cps_now()!=0.7;i++)
+            CHECK(collab_poll(1000)>=0,"restore tempo poll");
+        CHECK(collab_room_cps_now()==0.7,"restore applied");
+        for (i=0,drained=0;i<10;i++) {
+            cJSON *fr=raw_recv(&bob,1000);
+            const cJSON *t;
+            if (!fr) break;
+            t=cJSON_GetObjectItemCaseSensitive(fr,"t");
+            if (!cJSON_IsString(t) || strcmp(t->valuestring,"clock")) {
+                char *dump=cJSON_PrintUnformatted(fr);
+                fprintf(stderr,"stray frame in restore drain: %s\n",
+                    dump?dump:"null");
+                free(dump);
+                cJSON_Delete(fr);
+                CHECK(0,"only clocks during restore drain");
+            }
+            cJSON_Delete(fr);
+            drained++;
+        }
+        collab_clock_audio_reset();
+        run_ticks_realtime(20);
+        CHECK(fabs(tracks[0].js_seconds-1.0/0.7)<1e-9,"seconds restored");
+        CHECK(tracks[0].collab_clock==1,"aligned after restore");
+        {
+            TaggedKey keys[64];
+            int n=drain_tagged(keys,64);
+            (void)n;
+        }
     }
     /* Plaintext bodies are rejected on the wire: eval code only travels
        sealed in enc (E2E by default). */

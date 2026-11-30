@@ -1415,12 +1415,13 @@ green, docs updated. Milestones map to brief §19 phases.
       client `ping`/`pong` sampling and auto-schedule (16-ping join burst,
       2 s cadence, 500 ms step cadence) wired with `test_collab_flow`
       auto + explicit round-trips; audio↔monotonic fit (MAD-robust LS,
-      silent-pin) and `cc_correction` slew/re-anchor policy unit-tested;
-      generator (m,a) sampling, `collab_audio_time_for_cycle` mapping and
-      `collab_correct_window` wired with a `test_collab_flow` sampling +
-      mapping round-trip; anchor alignment (apply slew/re-anchor in the
-      generator), tempo epochs, status UI, `ping_req` and soak still
-      pending).
+      silent-pin, trust gate) and `cc_correction` slew/re-anchor policy
+      unit-tested; generator (m,a) sampling, S(c)->m(S)->a(m) mapping,
+      anchor alignment and per-window correction (dead band, capped slew,
+      re-anchor incl. tempo epochs) wired with `test_collab_flow`
+      alignment and tempo re-anchor round-trips; status UI,
+      `L_out`/`L_user`, tempo `next`-epoch scheduling, `ping_req` and
+      soak still pending).
 - [ ] Status-line `±ε` and the F4 block.
 - [ ] Director-sent `ping_req`/`pong` round (replaces untrusted client-`t0`
       sampling), min-filter smoothing, 1 s lead cap retained.

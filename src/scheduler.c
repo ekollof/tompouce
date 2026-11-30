@@ -4,6 +4,7 @@
 #include "track.h"
 #include "audio.h"
 #include "collab.h"
+#include "collab_clock.h"
 #include "stretch.h"
 #include "common.h"
 #include "midi.h"
@@ -850,13 +851,17 @@ static void activate_staged_locked(JsProgram **program, unsigned *generation,
 static int schedule_live_javascript(double now) {
     if (track_count!=1 || !tracks[0].javascript) return 0;
     if (!audio_is_playing()) return 1;
-    /* M4 audio mapping (§8.4): one (m, a) pair per generator iteration
-       while joined, both in microseconds so the fit skew rho is near 1.
-       The fit lives in collab; window correction plugs in once anchors
-       come from a_sch (pending room-cycle alignment). */
+    /* M4 room-clock alignment (§8.4-8.6): one (m, a) pair per generator
+       iteration while joined, both in microseconds so the fit skew rho
+       is near 1. Once filters and epoch are ready the anchors derive
+       from the room clock; each iteration then corrects the window
+       against a_sch (dead band, capped slew, re-anchor). L_total is 0
+       until output-latency plumbing lands. */
     if (collab_joined())
         collab_clock_audio_sample((uint64_t)(now_seconds()*1000000.0),
             now*1000000.0);
+    else if (tracks[0].collab_clock)
+        tracks[0].collab_clock=0;
     Track *track=&tracks[0];
     if (track->js_seconds<=0) {
         track->js_seconds=audio_sec_per_cycle();
@@ -868,12 +873,16 @@ static int schedule_live_javascript(double now) {
         track->js_phase=track->next_cycle-.1;
     }
     double initial_bpm=audio_get_bpm(), seconds=initial_bpm>0?240/initial_bpm:HUGE_VAL;
-    if (seconds!=track->js_seconds) {
+    /* Room-owned anchors win while aligned: the local tempo path would
+       otherwise clobber the room mapping back every iteration. */
+    if (!track->collab_clock && seconds!=track->js_seconds) {
         double boundary=track->js_phase+.1;
         if (isfinite(seconds)) track->js_origin=boundary-track->js_cursor*seconds;
         track->js_seconds=seconds;
         track->js_anchor_cycle=track->js_cursor;
         track->js_anchor_time=boundary;
+    } else if (track->collab_clock) {
+        seconds=track->js_seconds;
     }
     track->slider_revision=slider_revision();
     JsProgram *program=track->javascript;
@@ -884,6 +893,60 @@ static int schedule_live_javascript(double now) {
     double anchor_cycle=track->js_anchor_cycle, anchor_time=track->js_anchor_time;
     int event_tempo=0;
     double phase=track->js_phase;
+    /* M4 anchor alignment + window correction (§8.5-8.6). Once the clock
+       and audio fits plus the joined epoch are ready, jump to the room
+       position (timing continues: phase/js_tick untouched). Afterwards
+       each iteration corrects the window against a_sch: dead band, capped
+       slew of the window start, or re-anchor at the next integer cycle
+       (also on tempo epochs). L_total is 0 until latency plumbing lands. */
+    if (track->collab_clock || collab_joined()) {
+        double cps=collab_room_cps_now();
+        int trusted=collab_audio_trusted();
+        if (!track->collab_clock && trusted && cps>0) {
+            double c_now=0.0, anchor=0.0, a_at=0.0;
+            if (collab_room_cycle_now(&c_now) &&
+                collab_audio_time_for_cycle(floor(c_now),0.0,&a_at)) {
+                anchor=floor(c_now);
+                seconds=1.0/cps;
+                anchor_cycle=anchor;
+                anchor_time=a_at;
+                origin=a_at-anchor*seconds;
+                begin=end=c_now;
+                track->collab_clock=1;
+            }
+        }
+        if (track->collab_clock && trusted) {
+            double a_target=0.0, slew=0.0, e_ms=0.0;
+            int epoch_changed=collab_room_epoch_changed();
+            int dec=CC_CORRECT_NONE;
+            if (collab_audio_time_for_cycle(begin,0.0,&a_target)) {
+                e_ms=(phase-a_target)*1000.0;
+                dec=collab_correct_window(e_ms,epoch_changed,&slew);
+            }
+            if (dec==CC_CORRECT_REANCHOR) {
+                double anchor=floor(begin)+1.0, at=0.0;
+                if (collab_audio_time_for_cycle(anchor,0.0,&at)) {
+                    double rcps=collab_room_cps_now();
+                    if (rcps>0) seconds=1.0/rcps;
+                    anchor_cycle=anchor;
+                    anchor_time=at;
+                    origin=at-anchor*seconds;
+                    begin=end=anchor;
+                    phase=at;
+                    track->js_tick=at+.1;
+                    log_console("collab: re-anchored by %.0f ms",e_ms);
+                }
+                collab_room_epoch_ack();
+            } else if (dec==CC_CORRECT_SLEW) {
+                phase+=slew/1000.0;
+                if (epoch_changed) collab_room_epoch_ack();
+            } else if (epoch_changed) {
+                double rcps=collab_room_cps_now();
+                if (rcps>0) seconds=1.0/rcps;
+                collab_room_epoch_ack();
+            }
+        }
+    }
     int query=now+1e-9>=track->js_tick;
     if (query) track->js_tick=now+.1;
     int audible=track->active && !track->mute;

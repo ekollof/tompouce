@@ -147,15 +147,25 @@ double collab_clock_drift(void);
    audio microseconds for monotonic m (NaN until fitted, rho reads 1
    until fitted). a_sch(c) maps a room cycle through S(c)->m(S)->a(m)
    and returns audio seconds minus caller output latency; nonzero only
-   when joined with both fits and an epoch. The window correction
-   decision (none/slew/re-anchor) applies once anchors come from a_sch
-   (pending room-cycle alignment). */
+   when joined with both fits and an epoch. Anchors derive from a_sch;
+   each window then corrects (none/slew/re-anchor). L_total stays 0
+   until output-latency plumbing lands. */
 void collab_clock_audio_sample(uint64_t m, double a_us);
+void collab_clock_audio_reset(void);
 int collab_have_audio_fit(void);
+int collab_audio_trusted(void);
 double collab_audio_rho(void);
 double collab_audio_time_for(uint64_t m);
 int collab_audio_time_for_cycle(double c, double l_total_us, double *a_sch);
 int collab_correct_window(double e_ms, int epoch_changed, double *slew_ms);
+/* Room-cycle mapping inputs for the generator (§8.5). Cycle-now needs
+   both fits and a stored epoch; cps reads the last applied or joined
+   tempo. Epoch change tracks clock-seq drift for re-anchor decisions
+   (acknowledge after applying). */
+int collab_room_cycle_now(double *c);
+double collab_room_cps_now(void);
+int collab_room_epoch_changed(void);
+void collab_room_epoch_ack(void);
 /* 1 while a joined or resumable room session owns shared documents. */
 int collab_session_remembered(void);
 /* Editor-facing write check: current ACL while joined, last remembered ACL
@@ -343,6 +353,8 @@ static inline void collab_clock_audio_sample(uint64_t m, double a) {
     (void)m; (void)a;
 }
 static inline int collab_have_audio_fit(void) { return 0; }
+static inline int collab_audio_trusted(void) { return 0; }
+static inline void collab_clock_audio_reset(void) {}
 static inline double collab_audio_rho(void) { return 1.0; }
 static inline double collab_audio_time_for(uint64_t m) {
     (void)m; return 0.0/0.0;
@@ -359,6 +371,13 @@ static inline int collab_correct_window(double e_ms, int epoch_changed,
     if (slew_ms) *slew_ms=0.0;
     return 0;
 }
+static inline int collab_room_cycle_now(double *c) {
+    if (c) *c=0.0;
+    return 0;
+}
+static inline double collab_room_cps_now(void) { return 0.5; }
+static inline int collab_room_epoch_changed(void) { return 0; }
+static inline void collab_room_epoch_ack(void) {}
 static inline char *collab_awareness_states(char *err, size_t errlen) {
     (void)err; (void)errlen; return NULL;
 }

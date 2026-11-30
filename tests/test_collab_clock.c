@@ -175,12 +175,23 @@ int main(void) {
             assert(cc_audio_add_sample(&cc,m0+(uint64_t)k*500000u,a));
         }
         assert(cc.have_audio_fit);
+        assert(cc.audio_trusted && "good fit steers");
         assert(fabs(cc.rho-1.0001)<=5e-6 && "audio skew within 5 ppm");
         m=m0+60u*500000u;
         assert(fabs(cc_audio_time(&cc,m)-(5000.0+1.0001*
             (double)(m-m0)))<=100.0 && "audio predicts within 100 us");
         printf("clock audio-fit    ok (rho %.2f ppm)\n",
             (cc.rho-1.0)*1e6);
+        /* Wild skew falls back to rho = 1 and stops steering. */
+        cc_init(&cc);
+        for (k=0;k<20;k++)
+            assert(cc_audio_add_sample(&cc,m0+(uint64_t)k*500000u,
+                7000.0));
+        assert(cc.have_audio_fit && cc.rho==1.0);
+        assert(!cc.audio_trusted && "fallback never steers");
+        cc_audio_pin_silent(&cc,m0,2000.5);
+        assert(cc.audio_trusted && "silent pin steers");
+        printf("clock audio-trust  ok\n");
     }
     /* Correction policy (§8.6): dead band, slew cap, re-anchor. */
     {

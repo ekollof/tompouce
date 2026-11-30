@@ -28,6 +28,7 @@ void cc_init(CollabClock *cc) {
     cc->gamma=0.0;
     cc->rho=1.0;
     cc->have_audio_fit=0;
+    cc->audio_trusted=0;
 }
 static void cc_fit(CollabClock *cc) {
     uint64_t newest, oldest;
@@ -199,9 +200,11 @@ void cc_audio_pin_silent(CollabClock *cc, uint64_t m, double a) {
     cc->gamma=a;
     cc->rho=1.0;
     cc->have_audio_fit=1;
+    cc->audio_trusted=1;
 }
-/* Least-squares line over the 30 s window with one 3-sigma rejection
-   pass. Falls back to rho = 1 anchored at the newest sample. */
+/* Least-squares line over the 30 s window with MAD-robust 3-sigma
+   rejection passes. Falls back to rho = 1 anchored at the newest
+   sample (untrusted for steering). */
 static void cc_audio_fit(CollabClock *cc) {
     uint64_t newest, oldest=0;
     unsigned i, n=0;
@@ -226,6 +229,7 @@ static void cc_audio_fit(CollabClock *cc) {
         cc->m_ref_a=newest;
         cc->rho=1.0;
         cc->have_audio_fit=1;
+        cc->audio_trusted=0;
         return;
     }
     for (i=0;i<cc->a_count;i++) {
@@ -246,6 +250,7 @@ static void cc_audio_fit(CollabClock *cc) {
         cc->gamma=(double)(Y/W);
         cc->rho=1.0;
         cc->have_audio_fit=1;
+        cc->audio_trusted=0;
         return;
     }
     rho=(W*XY-X*Y)/denom;
@@ -327,11 +332,13 @@ static void cc_audio_fit(CollabClock *cc) {
         cc->gamma=cc->aa[(cc->a_start+cc->a_count-1)%CC_AUDIO_SAMPLES];
         cc->rho=1.0;
         cc->have_audio_fit=1;
+        cc->audio_trusted=0;
         return;
     }
     cc->gamma=(double)gamma;
     cc->rho=(double)rho;
     cc->have_audio_fit=1;
+    cc->audio_trusted=1;
 }
 int cc_audio_add_sample(CollabClock *cc, uint64_t m, double a) {
     unsigned at;

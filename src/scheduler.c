@@ -20,6 +20,16 @@
 
 volatile int scheduler_running = 0;
 double scheduler_start_time = 0.0;
+/* Jam-mode re-anchor count (§8.6 acceptance): incremented whenever the
+   generator re-anchors the room mapping instead of slewing. The soak
+   gate reads it through the accessor below; production never does
+   (the attribute keeps that copy warning-free). */
+static unsigned long long schedule_collab_reanchors = 0;
+static unsigned long long scheduler_collab_reanchors(void)
+    __attribute__((unused));
+static unsigned long long scheduler_collab_reanchors(void) {
+    return schedule_collab_reanchors;
+}
 
 /* song list: heap strings, grown as tracks are copied */
 typedef struct { char *code; } SongTrack;
@@ -929,6 +939,7 @@ static int schedule_live_javascript(double now) {
             }
             if (dec==CC_CORRECT_REANCHOR) {
                 double anchor=floor(begin)+1.0, at=0.0;
+                schedule_collab_reanchors++;
                 if (collab_audio_time_for_cycle(anchor,collab_latency_total_us(),&at)) {
                     double rcps=collab_room_cps_now();
                     if (rcps>0) seconds=1.0/rcps;

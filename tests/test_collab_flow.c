@@ -2587,6 +2587,52 @@ int main(void) {
         free(undone);
         free(redone);
     }
+    /* 30-minute soak gate (§8 acceptance, TOMPOUCE_SOAK_SECONDS): with
+       both clients quiet on loopback, Alice's offset stays under 2 ms
+       and the generator re-anchors at most once. Off by default so
+       ctest is unaffected; nightly runs the binary directly with the
+       variable set to 1800. Bob's socket is pumped each block (a lone
+       ping_req at a time, well under his rate limit); anything else
+       on it fails the soak. */
+    {
+        const char *sev=getenv("TOMPOUCE_SOAK_SECONDS");
+        long secs=sev?atol(sev):0;
+        if (secs>0) {
+            double max_off=0.0, max_eps=0.0, max_drift=0.0;
+            unsigned long long re0, re1;
+            double end;
+            fprintf(stderr,"flow: soak %ld s\n",secs<0?0:secs);
+            /* Settle through any reset transient first (the skew block
+               above drops both fits); only the steady state is gated,
+               as with the matrix warmup exclusion. */
+            run_ticks_realtime(40);
+            {
+                cJSON *stray=raw_recv(&bob,20);
+                CHECK(stray==NULL,"soak settle quiet except pings");
+            }
+            re0=scheduler_collab_reanchors();
+            end=now_seconds()+(double)(secs<0?0:secs);
+            while (now_seconds()<end) {
+                double off, eps, drift;
+                cJSON *stray;
+                run_ticks_realtime(8);
+                off=fabs(collab_clock_offset_us());
+                eps=collab_clock_epsilon_us();
+                drift=fabs(collab_clock_drift());
+                if (off>max_off) max_off=off;
+                if (eps>max_eps) max_eps=eps;
+                if (drift>max_drift) max_drift=drift;
+                stray=raw_recv(&bob,20);
+                CHECK(stray==NULL,"soak bob quiet except pings");
+            }
+            re1=scheduler_collab_reanchors();
+            fprintf(stderr,
+                "flow: soak max off %.0f us eps %.0f us drift %.1f ppm re-anchors %llu\n",
+                max_off,max_eps,max_drift*1e6,re1-re0);
+            CHECK(max_off<2000.0,"soak offset under 2 ms");
+            CHECK(re1-re0<=1,"soak at most one re-anchor");
+        }
+    }
     /* Leave: Alice's departure relays to Bob. */
     {
         uint32_t leaving=collab_self_id();

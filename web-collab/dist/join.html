@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tompouce Jam invite</title>
+<link rel="stylesheet" href="/j/dist/join.css" integrity="sha384-B0QEJJ9pisXzybxqSnfwGHjXRGxLVzssAW0qddCJDy/l4Ozc6hhroEtnljJheWmY">
+</head>
+<body>
+<main>
+  <h1>Join a Tompouce Jam room</h1>
+  <p class="note">This page never sends the invite secret to the server.
+     The secret stays in the link fragment, which browsers do not include
+     in requests. Check the details before handing the link to your client.</p>
+  <dl id="details" aria-live="polite"></dl>
+  <p id="status" role="status"></p>
+  <div class="actions">
+    <button id="copy" type="button" disabled>Copy native join link</button>
+  </div>
+</main>
+<script type="module" src="/j/dist/join.mjs" integrity="sha384-8jEmSTFlETBwGOG0wGDePb5VsL3sROPn0Vx+5qfyBU7dtr9fO6JoHpVrMDiz7rnq"></script>
+</body>
+</html>

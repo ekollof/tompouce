@@ -1,0 +1,11 @@
+:root { color-scheme: dark; font-family: system-ui, sans-serif; }
+body { margin: 0; background: #14151a; color: #eee; }
+main { max-width: 46rem; margin: 4rem auto; padding: 0 1rem; }
+h1 { font-size: 1.6rem; }
+.note { color: #bbb; line-height: 1.5; }
+dl { display: grid; grid-template-columns: 10rem 1fr; gap: .5rem 1rem; }
+dt { color: #9ab; font-weight: 600; }
+dd { margin: 0; overflow-wrap: anywhere; }
+#status { color: #f9c; }
+.actions { margin-top: 1.5rem; }
+button { padding: .6rem 1rem; font: inherit; cursor: pointer; }

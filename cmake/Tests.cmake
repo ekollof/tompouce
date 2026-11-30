@@ -253,6 +253,8 @@ set_tests_properties(hydra_webgl PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120)
 add_test(NAME text_encoding COMMAND node js/test-text-encoding.mjs)
 set_tests_properties(text_encoding PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 30)
+add_test(NAME web_collab COMMAND node scripts/web-collab-qa.mjs /tmp/tompouce-web-collab-qa)
+set_tests_properties(web_collab PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120)
 set_tests_properties(live_controls_reference PROPERTIES
     WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 30
     ENVIRONMENT "TOMPOUCE_LIVE_CONTROLS_BINARY=$<TARGET_FILE:test_live_sliders>")

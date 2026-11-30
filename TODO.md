@@ -1557,14 +1557,23 @@ green, docs updated. Milestones map to brief §19 phases.
 ### M6 — Web front end (later, brief Phase 5)
 
 - [ ] `web-collab/`: create-room, owner console, invite landing, join-with-code,
-      QR, CSP/SRI, assets embedded in the director.
+      QR, CSP/SRI, assets embedded in the director. (doing: static
+      `web-collab/` join landing with strict fragment parsing, non-secret
+      consent summary, native tompouce:// hand-off, SRI manifest generated
+      by `build.mjs`, and `web_collab` browser harness proving CSP/SRI,
+      fingerprint vector, refusal of bad fragments and zero fragment
+      traffic; create-room, owner console, QR and director embedding still
+      pending).
 - [ ] Invite lifecycle (expiry, single/multi-use, revocation, epoch binding)
       and join codes (`GET /v1/codes`, decoys, KDF limits).
 - [ ] `tompouce://` handler: `--join`, installer/AUR/AppImage registration,
       always-prompt rule; `/collab invite --qr`; `docs/collab.md` user guide.
 - [ ] Acceptance: browser-harness end-to-end join, server-blindness recording
       proxy (no `K`/seeds/phrases/fragments in traffic or logs), CSP lint,
-      shared C/web test vectors.
+      shared C/web test vectors. (doing: `web_collab` harness covers the
+      invite landing's CSP/SRI, fingerprint vector and no-fragment-traffic
+      proof; end-to-end engine join, recording proxy and shared C/web
+      vectors still pending).
 
 ### M7 — Hardening and launch (later, brief Phase 6)
 

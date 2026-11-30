@@ -52,6 +52,20 @@ if(WITH_COLLAB)
 else()
     message(STATUS "collab_transport: skipped, WITH_COLLAB off")
 endif()
+# Real TLS chain/hostname/mTLS coverage. The openssl CLI only creates an
+# isolated fixture; the director and client still use their normal TLS stacks.
+if(WITH_COLLAB AND TARGET tompouce-director)
+    find_program(TOMPOUCE_OPENSSL_EXECUTABLE NAMES openssl)
+    if(TOMPOUCE_OPENSSL_EXECUTABLE)
+        tompouce_test(director_tls)
+        target_compile_definitions(test_director_tls PRIVATE
+            "TOMPOUCE_OPENSSL_BIN=\"${TOMPOUCE_OPENSSL_EXECUTABLE}\"")
+        add_dependencies(test_director_tls tompouce-director)
+        set_tests_properties(director_tls PROPERTIES TIMEOUT 120)
+    else()
+        message(STATUS "director_tls: skipped, openssl CLI not found")
+    endif()
+endif()
 target_link_libraries(test_websamp_security PRIVATE ${CMAKE_DL_LIBS})
 target_link_options(test_websamp_security PRIVATE -Wl,--export-dynamic)
 set_tests_properties(carla_host PROPERTIES
@@ -450,6 +464,10 @@ set(collab_security_depends "")
 if(WITH_COLLAB)
     set(collab_security_command COMMAND $<TARGET_FILE:test_collab_transport> COMMAND $<TARGET_FILE:test_collab_cap>)
     set(collab_security_depends test_collab_transport test_collab_cap)
+    if(TARGET test_director_tls)
+        list(APPEND collab_security_command COMMAND $<TARGET_FILE:test_director_tls>)
+        list(APPEND collab_security_depends test_director_tls)
+    endif()
 endif()
 add_custom_target(test-security
     COMMAND $<TARGET_FILE:test_mcp_security>

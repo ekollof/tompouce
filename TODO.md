@@ -1228,7 +1228,7 @@ green, docs updated. Milestones map to brief §19 phases.
       profile_update verify roundtrip). Typing convergence is now covered
       by the M3 shared-document flow below; `test-security` targets pass.
 
-### M3 — Rooms and identity (doing: TLS/link joins next)
+### M3 — Rooms and identity (doing: link joins next)
 
 - [x] Owner key storage (`rooms/<room>.json`, 0600, load-or-create) and
       per-room member keys (M0/M1).
@@ -1361,10 +1361,18 @@ green, docs updated. Milestones map to brief §19 phases.
 - [ ] Kind=2 awareness wire delivery and `snapshot_req` compaction remain
       deferred (the `cd_awareness_*` host API and opaque director store
       exist; the director does not yet request or truncate snapshots).
-- [ ] Director native TLS + client certificate verification; plaintext refused
-      off loopback. Link joins (`:join`, `--join` + consent prompt; the
-      `tompouce://` handler itself is M6/Phase 5 per §6.4). Slider events
-      (cap `sliders`; quantization needs the M4 clock).
+- [x] Director native TLS (`--cert`/`--key`), client certificate chain and
+      hostname verification (never disabled), optional mTLS
+      (`--client-ca` + client cert/key), and plaintext refused on non-loopback
+      binds unless `--insecure-lan` is explicit. `test_director_tls` generates
+      an isolated CA/server/client fixture and covers trusted/untrusted chains,
+      hostname mismatch, mTLS acceptance/rejection, plaintext-on-TLS and
+      wildcard/private bind refusal; added to `test-security`. Focused
+      collab/TLS suite: 11/11; `test-security` and
+      `test-security-sanitize` pass.
+- [ ] Link joins (`:join`, `--join` + consent prompt; the `tompouce://` handler
+      itself is M6/Phase 5 per §6.4). Slider events (cap `sliders`;
+      quantization needs the M4 clock).
 - [ ] Acceptance: brief §19 Phase 2 list (listener cannot write, ghost member
       detected, single-use invites, kick → rekey, 10-minute fuzz clean).
 

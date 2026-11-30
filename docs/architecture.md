@@ -78,9 +78,9 @@ console ring buffer feeds both UI console pane and music_get_console.
 | `src/tui.c`, `src/tui_terminal.h` | Notcurses UI, editor state, vi mode, cursor, resize | `tui_init/run/shutdown`, `tui_frame` |
 | `src/mcp.c` | MCP server, frame reader, UI orchestration | `mcp_run`, `handle_request`, `mcp_read_frame` |
 | `src/collab.c`, `include/collab.h` | Jam-mode session lifecycle, transport handshake, per-user nickname (load/validate/generate/persist) | `collab_connect`, `collab_disconnect`, `collab_nick_get`, `collab_nick_set` |
-| `src/collab_transport.c`, `include/collab_transport.h` | libcurl WebSocket transport for Jam mode (runtime `wss` floor, loopback/LAN `ws://` policy) | `ctr_open`, `ctr_send_text`, `ctr_send_binary`, `ctr_recv`, `ctr_fd` |
+| `src/collab_transport.c`, `include/collab_transport.h` | libcurl WebSocket transport for Jam mode (runtime `wss` floor, loopback/LAN `ws://` policy, verified TLS/private CA/mTLS) | `ctr_open`, `ctr_open_tls`, `ctr_send_text`, `ctr_send_binary`, `ctr_recv`, `ctr_fd` |
 | `src/collab_proto.c`, `include/collab_proto.h` | shared Jam-mode wire codec (engine and director validate identically) | `cp_parse_control`, `cp_parse_binary`, `cp_type_from_string` |
-| `director/` | standalone room server (no engine linkage): admission, ordering, relay, opaque store | `tompouce-director --listen`, `--admission-key-file` |
+| `director/` | standalone room server (no engine linkage): admission, ordering, relay, opaque store, native TLS/optional mTLS | `tompouce-director --listen`, `--admission-key-file`, `--cert`/`--key`, `--client-ca` |
 | `src/main.c` | mode dispatch (`--mcp`, `--mcp --ui`, `--collab URL`, `--collab-nick`, `--join LINK`) | `main` |
 
 ## Data flow

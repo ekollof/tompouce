@@ -16,6 +16,12 @@ typedef enum {
 typedef struct {
     char url[512];
     char nick_override[64];
+    /* Optional TLS trust/material for wss://. ca_file adds a private CA to
+       libcurl's normal trust store; peer and hostname verification stay on.
+       client_cert/client_key are only needed for an mTLS director. */
+    char ca_file[512];
+    char client_cert[512];
+    char client_key[512];
 } CollabConfig;
 const char *collab_state_string(CollabState state);
 CollabState collab_state(void);

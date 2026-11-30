@@ -28,6 +28,9 @@
 static CollabState collab_current_state=COLLAB_IDLE;
 static CollabTransport *collab_transport=NULL;
 static char collab_url[512]="";
+static char collab_tls_ca[512]="";
+static char collab_tls_client_cert[512]="";
+static char collab_tls_client_key[512]="";
 static char collab_nick[64]="";
 const char *collab_state_string(CollabState state) {
     switch (state) {
@@ -595,8 +598,16 @@ done:
 int collab_connect(const CollabConfig *cfg, char *err, size_t errlen) {
     CollabTransport *ct;
     char fail[256]="";
-    if (!cfg || !cfg->url[0]) {
-        if (err && errlen>0) snprintf(err,errlen,"collab: no url");
+    if (!cfg || !cfg->url[0] ||
+        strnlen(cfg->url,sizeof(cfg->url))==sizeof(cfg->url) ||
+        strnlen(cfg->nick_override,sizeof(cfg->nick_override))==
+            sizeof(cfg->nick_override) ||
+        strnlen(cfg->ca_file,sizeof(cfg->ca_file))==sizeof(cfg->ca_file) ||
+        strnlen(cfg->client_cert,sizeof(cfg->client_cert))==
+            sizeof(cfg->client_cert) ||
+        strnlen(cfg->client_key,sizeof(cfg->client_key))==
+            sizeof(cfg->client_key)) {
+        if (err && errlen>0) snprintf(err,errlen,"collab: bad config");
         return 0;
     }
     collab_disconnect();
@@ -610,7 +621,8 @@ int collab_connect(const CollabConfig *cfg, char *err, size_t errlen) {
         }
         return 0;
     }
-    ct=ctr_open(cfg->url,CP_SUBPROTOCOL,fail,sizeof(fail));
+    ct=ctr_open_tls(cfg->url,CP_SUBPROTOCOL,cfg->ca_file,
+        cfg->client_cert,cfg->client_key,fail,sizeof(fail));
     if (!ct) {
         collab_current_state=COLLAB_FAILED;
         if (err && errlen>0) {
@@ -630,6 +642,11 @@ int collab_connect(const CollabConfig *cfg, char *err, size_t errlen) {
     }
     collab_transport=ct;
     snprintf(collab_url,sizeof(collab_url),"%s",cfg->url);
+    snprintf(collab_tls_ca,sizeof(collab_tls_ca),"%s",cfg->ca_file);
+    snprintf(collab_tls_client_cert,sizeof(collab_tls_client_cert),"%s",
+        cfg->client_cert);
+    snprintf(collab_tls_client_key,sizeof(collab_tls_client_key),"%s",
+        cfg->client_key);
     collab_current_state=COLLAB_CONNECTED;
     /* A stored-generated nick that failed to save warned inside
        collab_ensure_nick; surface it once here without failing. */
@@ -3345,6 +3362,10 @@ int collab_reconnect(char *err, size_t errlen) {
     }
     memset(&cfg,0,sizeof(cfg));
     snprintf(cfg.url,sizeof(cfg.url),"%s",url);
+    snprintf(cfg.ca_file,sizeof(cfg.ca_file),"%s",collab_tls_ca);
+    snprintf(cfg.client_cert,sizeof(cfg.client_cert),"%s",
+        collab_tls_client_cert);
+    snprintf(cfg.client_key,sizeof(cfg.client_key),"%s",collab_tls_client_key);
     if (!collab_connect(&cfg,err,errlen)) goto fail;
     if (have_resume && collab_join_inner(room_id,room_key,0,0,NULL,NULL,
             NULL,1,resume,err,errlen)) {

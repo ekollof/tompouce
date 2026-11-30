@@ -1,0 +1,322 @@
+/* Native director TLS, client chain/hostname verification, optional mTLS,
+   and the plaintext non-loopback bind policy. Certificates are generated in
+   an isolated temporary directory at test time; no private key is committed. */
+#include "collab.h"
+#include "collab_proto.h"
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#ifndef TOMPOUCE_OPENSSL_BIN
+#define TOMPOUCE_OPENSSL_BIN "openssl"
+#endif
+static pid_t test_child=-1;
+static char fixture_dir[1024]="";
+static char ca_key[1024], ca_cert[1024];
+static char server_key[1024], server_csr[1024], server_cert[1024];
+static char server_ext[1024];
+static char client_key[1024], client_csr[1024], client_cert[1024];
+static char client_ext[1024];
+static char rogue_key[1024], rogue_csr[1024], rogue_cert[1024];
+static char rogue_ext[1024];
+static const char *binary;
+static void check(int ok, const char *what, int line) {
+    if (!ok) {
+        fprintf(stderr,"director tls FAILED at line %d: %s\n",line,what);
+        exit(1);
+    }
+}
+#define CHECK(ok, what) check(!!(ok), what, __LINE__)
+static void fixture_path(const char *name, char *out, size_t cap) {
+    int n=snprintf(out,cap,"%s/%s",fixture_dir,name);
+    CHECK(n>0 && (size_t)n<cap,"fixture path");
+}
+static void test_cleanup(void) {
+    static const char *names[]={
+        "ca.key","ca.pem","server.key","server.csr","server.pem",
+        "server.ext","client.key","client.csr","client.pem","client.ext",
+        "rogue.key","rogue.csr","rogue.pem","rogue.ext","openssl.log",
+        "tompouce/collab.json",NULL
+    };
+    const char **name;
+    if (test_child>0) {
+        kill(test_child,SIGTERM);
+        waitpid(test_child,NULL,0);
+        test_child=-1;
+    }
+    if (!fixture_dir[0]) return;
+    for (name=names; *name; name++) {
+        char path[1024];
+        fixture_path(*name,path,sizeof(path));
+        unlink(path);
+    }
+    {
+        char path[1024];
+        fixture_path("tompouce",path,sizeof(path));
+        rmdir(path);
+    }
+    rmdir(fixture_dir);
+    fixture_dir[0]=0;
+}
+static void run_openssl(char *const args[]) {
+    char log[1024];
+    pid_t pid=fork();
+    int status=0;
+    fixture_path("openssl.log",log,sizeof(log));
+    CHECK(pid>=0,"openssl fork");
+    if (pid==0) {
+        int nullfd=open("/dev/null",O_WRONLY);
+        int logfd=open(log,O_WRONLY|O_CREAT|O_TRUNC,0600);
+        if (nullfd>=0) {
+            dup2(nullfd,STDOUT_FILENO);
+            if (nullfd>STDERR_FILENO) close(nullfd);
+        }
+        if (logfd>=0) {
+            dup2(logfd,STDERR_FILENO);
+            if (logfd>STDERR_FILENO) close(logfd);
+        }
+        execv(TOMPOUCE_OPENSSL_BIN,args);
+        _exit(127);
+    }
+    CHECK(waitpid(pid,&status,0)==pid,"openssl wait");
+    if (!WIFEXITED(status) || WEXITSTATUS(status)!=0) {
+        FILE *file=fopen(log,"r");
+        fprintf(stderr,"openssl %s failed (status %d)\n",
+            args[1]?args[1]:"?",status);
+        if (file) {
+            char line[512];
+            while (fgets(line,sizeof(line),file)) fputs(line,stderr);
+            fclose(file);
+        }
+    }
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status)==0,"openssl command");
+}
+static void write_ext(const char *path, int server) {
+    FILE *file=fopen(path,"w");
+    CHECK(file!=NULL,"open certificate extensions");
+    CHECK(fprintf(file,"basicConstraints=CA:FALSE\n"
+        "keyUsage=digitalSignature%s\n"
+        "extendedKeyUsage=%sAuth\n",
+        server?",keyEncipherment":"",server?"server":"client")>0,
+        "write certificate extensions");
+    if (server) CHECK(fputs("subjectAltName=DNS:localhost\n",file)>=0,
+        "write server SAN");
+    CHECK(fclose(file)==0,"close certificate extensions");
+}
+static void make_fixture(void) {
+    char template[]="/tmp/tompouce-tls-XXXXXX";
+    char *dir=mkdtemp(template);
+    char *ca_args[]={TOMPOUCE_OPENSSL_BIN,"req","-x509","-newkey",
+        "rsa:2048","-nodes","-sha256","-days","1","-batch","-subj",
+        "/CN=Tompouce TLS test CA","-keyout",ca_key,"-out",ca_cert,NULL};
+    char *server_args[]={TOMPOUCE_OPENSSL_BIN,"req","-new","-newkey",
+        "rsa:2048","-nodes","-sha256","-batch","-subj","/CN=localhost",
+        "-keyout",server_key,"-out",server_csr,NULL};
+    char *server_sign[]={TOMPOUCE_OPENSSL_BIN,"x509","-req","-in",
+        server_csr,"-CA",ca_cert,"-CAkey",ca_key,"-set_serial","2",
+        "-days","1","-sha256","-extfile",server_ext,"-out",server_cert,
+        NULL};
+    char *client_args[]={TOMPOUCE_OPENSSL_BIN,"req","-new","-newkey",
+        "rsa:2048","-nodes","-sha256","-batch","-subj",
+        "/CN=Tompouce TLS test client","-keyout",client_key,"-out",
+        client_csr,NULL};
+    char *client_sign[]={TOMPOUCE_OPENSSL_BIN,"x509","-req","-in",
+        client_csr,"-CA",ca_cert,"-CAkey",ca_key,"-set_serial","3",
+        "-days","1","-sha256","-extfile",client_ext,"-out",client_cert,
+        NULL};
+    char *rogue_args[]={TOMPOUCE_OPENSSL_BIN,"req","-new","-newkey",
+        "rsa:2048","-nodes","-sha256","-batch","-subj",
+        "/CN=Tompouce rogue client","-keyout",rogue_key,"-out",rogue_csr,
+        NULL};
+    char *rogue_sign[]={TOMPOUCE_OPENSSL_BIN,"x509","-req","-in",
+        rogue_csr,"-signkey",rogue_key,"-set_serial","4","-days","1",
+        "-sha256","-extfile",rogue_ext,"-out",rogue_cert,NULL};
+    CHECK(dir!=NULL,"mkdtemp");
+    snprintf(fixture_dir,sizeof(fixture_dir),"%s",dir);
+    fixture_path("ca.key",ca_key,sizeof(ca_key));
+    fixture_path("ca.pem",ca_cert,sizeof(ca_cert));
+    fixture_path("server.key",server_key,sizeof(server_key));
+    fixture_path("server.csr",server_csr,sizeof(server_csr));
+    fixture_path("server.pem",server_cert,sizeof(server_cert));
+    fixture_path("server.ext",server_ext,sizeof(server_ext));
+    fixture_path("client.key",client_key,sizeof(client_key));
+    fixture_path("client.csr",client_csr,sizeof(client_csr));
+    fixture_path("client.pem",client_cert,sizeof(client_cert));
+    fixture_path("client.ext",client_ext,sizeof(client_ext));
+    fixture_path("rogue.key",rogue_key,sizeof(rogue_key));
+    fixture_path("rogue.csr",rogue_csr,sizeof(rogue_csr));
+    fixture_path("rogue.pem",rogue_cert,sizeof(rogue_cert));
+    fixture_path("rogue.ext",rogue_ext,sizeof(rogue_ext));
+    write_ext(server_ext,1);
+    write_ext(client_ext,0);
+    write_ext(rogue_ext,0);
+    run_openssl(ca_args);
+    run_openssl(server_args);
+    run_openssl(server_sign);
+    run_openssl(client_args);
+    run_openssl(client_sign);
+    run_openssl(rogue_args);
+    run_openssl(rogue_sign);
+    CHECK(setenv("XDG_CONFIG_HOME",fixture_dir,1)==0,"isolated config");
+    CHECK(setenv("XDG_CACHE_HOME",fixture_dir,1)==0,"isolated cache");
+}
+static int free_port(int base) {
+    int attempt;
+    for (attempt=0;attempt<20;attempt++) {
+        int fd=socket(AF_INET,SOCK_STREAM,0);
+        struct sockaddr_in addr;
+        if (fd<0) continue;
+        memset(&addr,0,sizeof(addr));
+        addr.sin_family=AF_INET;
+        addr.sin_port=htons((uint16_t)(base+attempt));
+        addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        if (bind(fd,(struct sockaddr *)&addr,sizeof(addr))==0) {
+            close(fd);
+            return base+attempt;
+        }
+        close(fd);
+    }
+    return -1;
+}
+static void wait_tcp(int port) {
+    int attempt;
+    for (attempt=0;attempt<50;attempt++) {
+        int fd=socket(AF_INET,SOCK_STREAM,0);
+        struct sockaddr_in addr;
+        int ok=0;
+        if (fd>=0) {
+            memset(&addr,0,sizeof(addr));
+            addr.sin_family=AF_INET;
+            addr.sin_port=htons((uint16_t)port);
+            addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+            ok=connect(fd,(struct sockaddr *)&addr,sizeof(addr))==0;
+            close(fd);
+        }
+        if (ok) return;
+        usleep(20000);
+    }
+    CHECK(0,"director TCP listener");
+}
+static void stop_director(void) {
+    if (test_child<=0) return;
+    kill(test_child,SIGTERM);
+    CHECK(waitpid(test_child,NULL,0)==test_child,"director stop");
+    test_child=-1;
+}
+static void start_director(int port, int require_client_cert) {
+    char addr[64];
+    pid_t pid=fork();
+    CHECK(pid>=0,"director fork");
+    if (pid==0) {
+        snprintf(addr,sizeof(addr),"127.0.0.1:%d",port);
+        if (require_client_cert)
+            execl(binary,"tompouce-director","--listen",addr,"--cert",
+                server_cert,"--key",server_key,"--client-ca",ca_cert,
+                (char *)NULL);
+        else
+            execl(binary,"tompouce-director","--listen",addr,"--cert",
+                server_cert,"--key",server_key,(char *)NULL);
+        _exit(127);
+    }
+    test_child=pid;
+    wait_tcp(port);
+}
+static void expect_refused(const char *listen) {
+    pid_t pid=fork();
+    int status=0, tries=0, done=0;
+    CHECK(pid>=0,"refusal fork");
+    if (pid==0) {
+        execl(binary,"tompouce-director","--listen",listen,(char *)NULL);
+        _exit(127);
+    }
+    while (tries++<100 && !done) {
+        pid_t got=waitpid(pid,&status,WNOHANG);
+        if (got==pid) done=1;
+        else {
+            CHECK(got>=0,"refusal wait");
+            usleep(20000);
+        }
+    }
+    if (!done) {
+        kill(pid,SIGTERM);
+        waitpid(pid,NULL,0);
+    }
+    CHECK(done && WIFEXITED(status) && WEXITSTATUS(status)!=0,
+        "plaintext non-loopback bind refused");
+}
+static void config_url(CollabConfig *cfg, const char *host, int port) {
+    memset(cfg,0,sizeof(*cfg));
+    snprintf(cfg->url,sizeof(cfg->url),"wss://%s:%d/v1",host,port);
+    snprintf(cfg->ca_file,sizeof(cfg->ca_file),"%s",ca_cert);
+}
+int main(void) {
+    char err[256]="";
+    CollabConfig cfg;
+    int port=free_port(17729);
+    binary=getenv("TOMPOUCE_DIRECTOR_BIN");
+    if (!binary || !*binary) binary="./build/tompouce-director";
+    CHECK(access(binary,X_OK)==0,"director binary");
+    CHECK(port>0,"free TLS port");
+    CHECK(atexit(test_cleanup)==0,"atexit");
+    {
+        char addr[64];
+        snprintf(addr,sizeof(addr),"0.0.0.0:%d",port);
+        expect_refused(addr);
+        snprintf(addr,sizeof(addr),":%d",port);
+        expect_refused(addr);
+        snprintf(addr,sizeof(addr),"[::]:%d",port);
+        expect_refused(addr);
+        snprintf(addr,sizeof(addr),"192.168.1.1:%d",port);
+        expect_refused(addr);
+    }
+    make_fixture();
+
+    /* The client trusts the private CA and verifies the localhost SAN. */
+    start_director(port,0);
+    config_url(&cfg,"localhost",port);
+    CHECK(collab_connect(&cfg,err,sizeof(err)),err);
+    CHECK(collab_state()==COLLAB_CONNECTED,"TLS connected");
+    collab_disconnect();
+
+    /* An untrusted server chain and a hostname mismatch both fail closed. */
+    memset(&cfg,0,sizeof(cfg));
+    snprintf(cfg.url,sizeof(cfg.url),"wss://localhost:%d/v1",port);
+    CHECK(!collab_connect(&cfg,err,sizeof(err)),"untrusted CA refused");
+    collab_disconnect();
+    config_url(&cfg,"127.0.0.1",port);
+    CHECK(!collab_connect(&cfg,err,sizeof(err)),"hostname mismatch refused");
+    collab_disconnect();
+    memset(&cfg,0,sizeof(cfg));
+    snprintf(cfg.url,sizeof(cfg.url),"ws://localhost:%d/v1",port);
+    CHECK(!collab_connect(&cfg,err,sizeof(err)),"plaintext on TLS port refused");
+    collab_disconnect();
+    stop_director();
+
+    /* Optional mTLS: no certificate and an untrusted certificate fail;
+       a client certificate from the configured CA succeeds. */
+    start_director(port,1);
+    config_url(&cfg,"localhost",port);
+    CHECK(!collab_connect(&cfg,err,sizeof(err)),"mTLS client cert required");
+    collab_disconnect();
+    config_url(&cfg,"localhost",port);
+    snprintf(cfg.client_cert,sizeof(cfg.client_cert),"%s",client_cert);
+    snprintf(cfg.client_key,sizeof(cfg.client_key),"%s",client_key);
+    CHECK(collab_connect(&cfg,err,sizeof(err)),err);
+    CHECK(collab_state()==COLLAB_CONNECTED,"mTLS connected");
+    collab_disconnect();
+    config_url(&cfg,"localhost",port);
+    snprintf(cfg.client_cert,sizeof(cfg.client_cert),"%s",rogue_cert);
+    snprintf(cfg.client_key,sizeof(cfg.client_key),"%s",rogue_key);
+    CHECK(!collab_connect(&cfg,err,sizeof(err)),"untrusted client cert refused");
+    collab_disconnect();
+    stop_director();
+    puts("director tls ok");
+    return 0;
+}

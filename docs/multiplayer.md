@@ -9,10 +9,11 @@
 
 Status: **work in progress; Jam mode is not close to working.** The standalone
 director, room/eval flow, identity and role gates, persistence, rate limits and
-the shared-document host/wire path exist. Editor capture/remote-delta UI
-integration, TLS/link joins, the clock filter, awareness, the web front end and
-later milestones remain; `TODO.md` is the implementation tracker. This remains a design brief: nothing here exists unless
-it is cited as an existing file or function.
+the shared-document host/wire path and native director TLS exist. Editor
+capture/remote-delta UI integration, link joins, the clock filter, awareness,
+the web front end and later milestones remain; `TODO.md` is the implementation
+tracker. This remains a design brief: nothing here exists unless it is cited as
+an existing file or function.
 Target repo: `github.com/ekollof/tompouce`. This brief was written against
 `master` at `090c3f3` ("Compressor structural latency…").
 Author: Pierre (Grok Bot) for Andrath, 2026-11-26. **Revision 2, 2026-11-26**
@@ -604,15 +605,26 @@ packaging/container/Containerfile
 
 TLS deployment:
 
-- **Native TLS:** `--cert` and `--key` with OpenSSL through libwebsockets.
+- **Native TLS:** `--cert PATH` and `--key PATH` with OpenSSL-compatible TLS
+  through libwebsockets. The client always verifies the server certificate
+  chain and hostname; `CollabConfig.ca_file` may add a private CA. Optional
+  `--client-ca PATH` enables mTLS, with `client_cert`/`client_key` supplied in
+  `CollabConfig`. Application-level room membership remains account-less and
+  key/certificate based; ordinary rooms do not require a TLS client certificate.
 - **Behind a reverse proxy (recommended for the internet):** run Caddy or
   nginx with automatic ACME certificates, and point it at the director on
   `127.0.0.1:7420` or a Unix socket.
 - Public deployment, ACME, quotas and ops are in §18.4. A TLS-terminating
   third party (CDN) in front of the public instance is discouraged.
 - The director **refuses** to bind a non-loopback address without TLS unless
-  `--insecure-lan` is given. That flag exists for Phase 1/1.5 LAN use
-  (E2E-sealed `ws://`) and logs a warning every minute.
+  `--insecure-lan` is given. Wildcard binds, hostnames other than `localhost`,
+  and private LAN addresses all fail closed; only numeric loopback and the
+  exact `localhost` name are accepted for plaintext by default. That flag
+  exists for Phase 1/1.5 LAN use (E2E-sealed `ws://`) and logs a warning every
+  minute.
+  `tests/test_director_tls.c` exercises native TLS, private-CA and hostname
+  verification, optional mTLS (missing/untrusted/trusted client certificates),
+  plaintext on a TLS port, and the non-loopback bind refusal.
 
 The port 7420 is a proposal.
 
@@ -2199,7 +2211,7 @@ thief.
 | T7 | Malformed frames crash client or director | Anyone connected | DoS, possible RCE | One shared `collab_proto.c` parser, size caps before parsing, fuzzing (§17.4), ASan/UBSan in CI. The director runs HTTP/1.1 only behind the TLS proxy (smaller parser surface, §6.5). | Parser bugs. |
 | T8 | Malicious Yjs updates crash or hang the CRDT | Member | DoS | Yjs runs in QuickJS with a memory cap and a 50 ms call deadline. A slot that times out is quarantined (§15). | The slot is lost until a snapshot comes from its owner. |
 | T9 | Forged edits to another member's slot | Member, or operator | Sabotage | Every sealed frame is **signed** by the author and checked against the cert role and slot ACL (§14.5). The director also enforces the ACL from plaintext headers. | Shared slot 0 is shared by design. A malicious operator can widen the **per-slot ACL** among existing editors (it cannot add outsiders, and listeners stay read-only through certificates). Signed slot-ACL records are a later hardening. |
-| T10 | Eavesdropping or tampering in transit | Network | Code and IP leak | TLS required off loopback, certificate verification on (`CURLOPT_SSL_VERIFYPEER` and `VERIFYHOST` stay at their defaults), no proxy unless configured. Content is also E2E sealed. | A compromised CA exposes metadata, not content. |
+| T10 | Eavesdropping or tampering in transit | Network | Code and IP leak | TLS required off loopback; the client explicitly enables `CURLOPT_SSL_VERIFYPEER` and `CURLOPT_SSL_VERIFYHOST=2` and never disables them. A private CA may be added without weakening verification. Content is also E2E sealed. | A compromised CA exposes metadata, not content. |
 | T11 | Curious or malicious operator | Server operator | Would read code, inject evals, forge membership | **E2E by default (D2).** Bodies, updates, nicks, slot names, chat and manifests are sealed with a key the server never sees. Membership is authenticated by owner-signed certificates, so the operator cannot add ghost members. Evals carry the author's signature. | Metadata (T32), timing manipulation (T13), denial of service, and the web-page caveat (T20). |
 | T12 | Invite or link leak | Anyone | Unwanted joiners, or key exposure | See T21 and T22. Expiry, single-use, revocation, rotation. | See T21. |
 | T13 | Clock manipulation by the director | Server | Desync, odd tempo | The client clamps `cps` to (0, 4], rejects backward epochs, and limits slew. | Bad timing; it cannot reach code. |
@@ -2767,6 +2779,15 @@ Follow the existing harness conventions:
     and fingerprint; the director's logs and store contain no nick
     plaintext.
 
+### 17.2a Director TLS (`tests/test_director_tls.c`)
+
+Generate an isolated CA, server certificate (`localhost` SAN) and trusted/
+untrusted client certificates at runtime. Start the real director with native
+TLS and assert: the client verifies chain and hostname; plaintext cannot speak
+to the TLS port; optional mTLS rejects missing and untrusted client certificates
+and accepts the configured CA; wildcard/private plaintext binds fail before
+listen. Run through `ctest-safe.sh`; the test is also part of `test-security`.
+
 ### 17.2b Web front end and invitation tests (`tests/test_collab_web.mjs`, NEW)
 
 - Run the director with `--web` and drive the pages in jsdom or the existing
@@ -3155,9 +3176,11 @@ machine). The container and self-hosted path below stays Caddy-based.
   metadata (T20). DDoS protection should be at the network layer (provider
   scrubbing, rate limits) rather than a TLS-terminating reverse proxy.
 - Proxy idle timeouts must be ≥ 120 s (the clock ping runs every 2 s, §8.2).
-- Direct native TLS with certificates from `lego` or `certbot` is the
-  alternative where a reverse proxy is unwanted. Certificate reload without
-  dropping connections (SIGHUP or equivalent) is a Phase 6 hardening item
+- Direct native TLS (`--cert`/`--key`) with certificates from `lego` or
+  `certbot` is the alternative where a reverse proxy is unwanted. Add
+  `--client-ca` only when the deployment intentionally requires mTLS.
+  Certificate reload without dropping connections (SIGHUP or equivalent) is a
+  Phase 6 hardening item
   (TODO); until then a restart is required for cert rotation and clients
   reconnect with backoff and resume (§10.4).
 

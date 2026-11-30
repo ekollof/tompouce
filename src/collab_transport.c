@@ -181,6 +181,11 @@ int ctr_websocket_supported(char *err, size_t errlen) {
 }
 CollabTransport *ctr_open(const char *url, const char *subprotocol,
     char *err, size_t errlen) {
+    return ctr_open_tls(url,subprotocol,NULL,NULL,NULL,err,errlen);
+}
+CollabTransport *ctr_open_tls(const char *url, const char *subprotocol,
+    const char *ca_file, const char *client_cert, const char *client_key,
+    char *err, size_t errlen) {
     CollabTransport *ct=NULL;
     CURL *handle=NULL;
     struct curl_slist *headers=NULL;
@@ -194,6 +199,20 @@ CollabTransport *ctr_open(const char *url, const char *subprotocol,
     }
     if (strncmp(url,"ws://",5)!=0 && strncmp(url,"wss://",6)!=0) {
         ctr_fail(err,errlen,"collab url must start with ws:// or wss://");
+        return NULL;
+    }
+    if (ca_file && !*ca_file) ca_file=NULL;
+    if (client_cert && !*client_cert) client_cert=NULL;
+    if (client_key && !*client_key) client_key=NULL;
+    if ((ca_file && strnlen(ca_file,512)==512) ||
+        (client_cert && strnlen(client_cert,512)==512) ||
+        (client_key && strnlen(client_key,512)==512) ||
+        (!!client_cert!=!!client_key)) {
+        ctr_fail(err,errlen,"bad TLS CA/client certificate paths");
+        return NULL;
+    }
+    if (strncmp(url,"ws://",5)==0 && (ca_file||client_cert||client_key)) {
+        ctr_fail(err,errlen,"TLS CA/client certificates require wss://");
         return NULL;
     }
     {
@@ -232,6 +251,17 @@ CollabTransport *ctr_open(const char *url, const char *subprotocol,
     curl_easy_setopt(handle,CURLOPT_CONNECT_ONLY,2L);
     curl_easy_setopt(handle,CURLOPT_HTTPHEADER,headers);
     curl_easy_setopt(handle,CURLOPT_TIMEOUT,CTR_HANDSHAKE_TIMEOUT_S);
+    if (strncmp(url,"wss://",6)==0) {
+        /* T10: never trade transport identity for convenience. A private
+           CA adds trust; it does not replace chain or hostname checks. */
+        curl_easy_setopt(handle,CURLOPT_SSL_VERIFYPEER,1L);
+        curl_easy_setopt(handle,CURLOPT_SSL_VERIFYHOST,2L);
+        if (ca_file) curl_easy_setopt(handle,CURLOPT_CAINFO,ca_file);
+        if (client_cert) {
+            curl_easy_setopt(handle,CURLOPT_SSLCERT,client_cert);
+            curl_easy_setopt(handle,CURLOPT_SSLKEY,client_key);
+        }
+    }
     code=curl_easy_perform(handle);
     if (code!=CURLE_OK) {
         ctr_fail(err,errlen,curl_easy_strerror(code));

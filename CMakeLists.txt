@@ -168,6 +168,19 @@ endif()
 option(WITH_DIRECTOR "Build the standalone tompouce-director server" OFF)
 if(WITH_DIRECTOR)
     pkg_check_modules(LIBWEBSOCKETS REQUIRED IMPORTED_TARGET libwebsockets>=4.5.8)
+    include(CheckCSourceCompiles)
+    set(CMAKE_REQUIRED_LIBRARIES PkgConfig::LIBWEBSOCKETS)
+    check_c_source_compiles([=[
+        #include <libwebsockets.h>
+        #if !defined(LWS_WITH_TLS) || defined(LWS_WITH_MBEDTLS)
+        #error native OpenSSL-compatible TLS is required
+        #endif
+        int main(void) { return 0; }
+    ]=] LIBWEBSOCKETS_NATIVE_TLS)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    if(NOT LIBWEBSOCKETS_NATIVE_TLS)
+        message(FATAL_ERROR "WITH_DIRECTOR needs libwebsockets with OpenSSL-compatible TLS support")
+    endif()
     pkg_check_modules(LIBSODIUM REQUIRED IMPORTED_TARGET libsodium>=1.0.20)
     pkg_check_modules(LIBCJSON REQUIRED IMPORTED_TARGET libcjson)
     add_executable(tompouce-director director/main.c director/session.c

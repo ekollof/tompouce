@@ -3,6 +3,7 @@
 #include "collab_proto.h"
 #include "session.h"
 #include "store.h"
+#include <arpa/inet.h>
 #include <libwebsockets.h>
 #include <signal.h>
 #include <stdio.h>
@@ -15,6 +16,11 @@ static volatile int stop_service=0;
 static DirectorConfig config;
 static struct lws_context *service_context=NULL;
 static lws_sorted_usec_list_t sweep_sul;
+static const char *tls_cert_file=NULL;
+static const char *tls_key_file=NULL;
+static const char *tls_client_ca_file=NULL;
+static int insecure_lan=0;
+static uint64_t insecure_warn_at=0;
 /* Periodic housekeeping (section 18.5 sweeps, hello timeouts, scheduled
    tempo activation, state-dir flush). Runs on the event-loop thread via
    an lws timer: lws_service() sleeps until an event is queued and does
@@ -27,6 +33,11 @@ static void sweep_cb(lws_sorted_usec_list_t *sul) {
     now=director_now_us();
     director_session_sweep(now,&config);
     director_store_sweep();
+    if (insecure_lan && now>=insecure_warn_at) {
+        fprintf(stderr,"tompouce-director: warning: plaintext non-loopback "
+            "listener enabled by --insecure-lan\n");
+        insecure_warn_at=now+60u*1000000u;
+    }
     /* Re-arm with a relative delay (this lws treats the sul time as
        relative to now). */
     lws_sul_schedule(service_context,0,&sweep_sul,sweep_cb,1000000u);
@@ -50,10 +61,69 @@ static int read_admission_key(const char *path, uint8_t *key) {
     }
     return 1;
 }
+static int parse_port(const char *text, int *port) {
+    unsigned value=0;
+    if (!text || !*text) return 0;
+    while (*text) {
+        if (*text<'0' || *text>'9') return 0;
+        value=value*10+(unsigned)(*text-'0');
+        if (value>65535) return 0;
+        text++;
+    }
+    if (!value) return 0;
+    *port=(int)value;
+    return 1;
+}
+/* [HOST:]PORT, :PORT (wildcard), or PORT (default loopback). IPv6 literals
+   must be bracketed so the final colon is unambiguously the port separator. */
+static int parse_listen(const char *value, char *host, size_t host_cap,
+    int *port) {
+    const char *colon=strrchr(value,':');
+    size_t host_len;
+    if (!colon) {
+        if (!parse_port(value,port)) return 0;
+        if (host_cap<sizeof("127.0.0.1")) return 0;
+        memcpy(host,"127.0.0.1",sizeof("127.0.0.1"));
+        return 1;
+    }
+    if (!parse_port(colon+1,port)) return 0;
+    if (colon==value) {
+        host[0]=0;
+        return 1;
+    }
+    host_len=(size_t)(colon-value);
+    if (host_len>=2 && value[0]=='[') {
+        if (value[host_len-1]!=']') return 0;
+        value++;
+        host_len-=2;
+    } else if (memchr(value,':',host_len)) {
+        return 0;
+    }
+    if (!host_len || host_len>=host_cap) return 0;
+    memcpy(host,value,host_len);
+    host[host_len]=0;
+    return 1;
+}
+/* Fail closed: only numeric loopback or the exact localhost name may bind
+   plaintext. Wildcards, hostnames and private LAN addresses need TLS or the
+   explicit --insecure-lan opt-out. */
+static int listen_is_loopback(const char *host) {
+    struct in_addr v4;
+    struct in6_addr v6;
+    if (!host || !*host) return 0;
+    if (!strcmp(host,"localhost")) return 1;
+    if (inet_pton(AF_INET,host,&v4)==1)
+        return (ntohl(v4.s_addr)>>24)==127;
+    if (inet_pton(AF_INET6,host,&v6)==1)
+        return IN6_IS_ADDR_LOOPBACK(&v6);
+    return 0;
+}
 static void usage(const char *program) {
     fprintf(stderr,
         "usage: %s [--listen [HOST:]PORT] [--admission-key-file PATH]\n"
-        "       [--state-dir DIR] [--allow-plaintext] [--version]\n"
+        "       [--state-dir DIR] [--cert PATH --key PATH]\n"
+        "       [--client-ca PATH] [--insecure-lan] [--allow-plaintext]\n"
+        "       [--version]\n"
         "\n"
         "  --listen            bind address, default 127.0.0.1:7420\n"
         "  --admission-key-file  32-byte admission key for LAN bootstrap\n"
@@ -62,6 +132,12 @@ static void usage(const char *program) {
         "  --state-dir DIR     persist rooms (opaque sealed blobs only)\n"
         "                      to DIR/<room>.json, mode 0600, flushed every\n"
         "                      second and on clean shutdown\n"
+        "  --cert PATH         TLS certificate chain (PEM); requires --key\n"
+        "  --key PATH          TLS private key (PEM); requires --cert\n"
+        "  --client-ca PATH    require client certificates signed by this CA\n"
+        "                      (optional mTLS; ordinary rooms need no client cert)\n"
+        "  --insecure-lan      allow plaintext on a non-loopback bind (warns\n"
+        "                      every minute; intended for explicit LAN mode)\n"
         "  --allow-plaintext   accept binary frames with the plaintext bit\n"
         "  --version           print the version and exit\n",
         program);
@@ -71,6 +147,11 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
     DirectorSession *session;
     (void)user;
     switch (reason) {
+    case LWS_CALLBACK_OPENSSL_PERFORM_CLIENT_CERT_VERIFICATION:
+        /* lws documents that its default callback return value would allow
+           the certificate even when OpenSSL preverify failed. Enforce the
+           CA result explicitly for --client-ca. */
+        return len?0:1;
     case LWS_CALLBACK_ESTABLISHED:
         session=director_session_create(wsi);
         if (!session) {
@@ -120,6 +201,7 @@ int main(int argc, char **argv) {
     struct lws_context_creation_info info;
     struct lws_context *context;
     const char *listen_host="127.0.0.1";
+    static char host[256];
     int listen_port=DIRECTOR_DEFAULT_PORT;
     int i;
     memset(&config,0,sizeof(config));
@@ -144,45 +226,83 @@ int main(int argc, char **argv) {
             config.has_admission_key=1;
             continue;
         }
+        if (!strcmp(argv[i],"--cert") && i+1<argc) {
+            tls_cert_file=argv[++i];
+            continue;
+        }
+        if (!strcmp(argv[i],"--key") && i+1<argc) {
+            tls_key_file=argv[++i];
+            continue;
+        }
+        if (!strcmp(argv[i],"--client-ca") && i+1<argc) {
+            tls_client_ca_file=argv[++i];
+            continue;
+        }
+        if (!strcmp(argv[i],"--insecure-lan")) {
+            insecure_lan=1;
+            continue;
+        }
         if (!strcmp(argv[i],"--state-dir") && i+1<argc) {
             if (!director_store_set_dir(argv[++i])) return 1;
             continue;
         }
         if (!strcmp(argv[i],"--listen") && i+1<argc) {
-            const char *value=argv[++i], *colon=strrchr(value,':');
-            if (colon && colon!=value) {
-                size_t host_len=(size_t)(colon-value);
-                static char host[256];
-                if (host_len>=sizeof(host)) {
-                    fprintf(stderr,"tompouce-director: host too long\n");
-                    return 1;
-                }
-                memcpy(host,value,host_len);
-                host[host_len]=0;
-                listen_host=host;
-                listen_port=atoi(colon+1);
-            } else if (colon) {
-                listen_host=NULL;
-                listen_port=atoi(colon+1);
-            } else {
-                listen_port=atoi(value);
-            }
-            if (listen_port<=0 || listen_port>65535) {
-                fprintf(stderr,"tompouce-director: bad port\n");
+            if (!parse_listen(argv[++i],host,sizeof(host),&listen_port)) {
+                fprintf(stderr,"tompouce-director: bad listen address\n");
                 return 1;
             }
+            listen_host=host[0]?host:NULL;
             continue;
         }
         fprintf(stderr,"tompouce-director: unknown argument %s\n",argv[i]);
         usage(argv[0]);
         return 1;
     }
+    if (!!tls_cert_file!=!!tls_key_file ||
+        (tls_cert_file && !*tls_cert_file) ||
+        (tls_key_file && !*tls_key_file) ||
+        (tls_client_ca_file && !*tls_client_ca_file) ||
+        (tls_client_ca_file && !tls_cert_file) ||
+        (insecure_lan && tls_cert_file)) {
+        fprintf(stderr,"tompouce-director: TLS needs --cert and --key; "
+            "--client-ca needs TLS; --insecure-lan is plaintext-only\n");
+        return 1;
+    }
+#if !defined(LWS_WITH_TLS)
+    if (tls_cert_file || tls_client_ca_file) {
+        fprintf(stderr,"tompouce-director: libwebsockets was built without TLS\n");
+        return 1;
+    }
+#endif
+    if (!tls_cert_file && !insecure_lan && !listen_is_loopback(listen_host)) {
+        fprintf(stderr,"tompouce-director: refusing plaintext non-loopback bind "
+            "on %s:%d (use --cert/--key, or --insecure-lan for explicit LAN "
+            "mode)\n",listen_host?listen_host:"*",listen_port);
+        return 1;
+    }
+    if (insecure_lan) insecure_warn_at=director_now_us();
     signal(SIGINT,on_signal);
     signal(SIGTERM,on_signal);
     memset(&info,0,sizeof(info));
     info.port=listen_port;
     info.iface=listen_host;
     info.protocols=protocols;
+#if defined(LWS_WITH_TLS)
+    if (tls_cert_file) {
+        info.ssl_cert_filepath=tls_cert_file;
+        info.ssl_private_key_filepath=tls_key_file;
+        info.ssl_ca_filepath=tls_client_ca_file;
+        /* TLS 1.2 AEAD suites only; TLS 1.3 keeps its separate default list.
+           TLS 1.0/1.1 have no GCM/ChaCha20-Poly1305 suites. */
+        info.ssl_cipher_list="ECDHE+AESGCM:ECDHE+CHACHA20";
+        info.options|=LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
+        if (tls_client_ca_file) {
+            info.options|=
+                LWS_SERVER_OPTION_REQUIRE_VALID_OPENSSL_CLIENT_CERT;
+            info.options|=LWS_SERVER_OPTION_DISABLE_OS_CA_CERTS;
+        }
+    }
+#endif
     protocols_init();
     director_sessions_init();
     context=lws_create_context(&info);
@@ -191,8 +311,12 @@ int main(int argc, char **argv) {
             listen_host,listen_port);
         return 1;
     }
-    fprintf(stderr,"tompouce-director: listening on %s:%d\n",
-        listen_host?listen_host:"*",listen_port);
+    fprintf(stderr,"tompouce-director: listening on %s://%s:%d%s\n",
+        tls_cert_file?"wss":"ws",listen_host?listen_host:"*",listen_port,
+        tls_client_ca_file?" (client certificates required)":"");
+    if (insecure_lan)
+        fprintf(stderr,"tompouce-director: warning: plaintext non-loopback "
+            "listener enabled by --insecure-lan\n");
     director_store_load_all();
     service_context=context;
     lws_sul_schedule(context,0,&sweep_sul,sweep_cb,1000000u);

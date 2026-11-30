@@ -1519,9 +1519,12 @@ green, docs updated. Milestones map to brief §19 phases.
       plus `user_sounds_slot_file()` per-slot resolution landed with
       hermetic `user_sounds` coverage against a fixture store;
       `cs_blobmap_build/parse/find()` sealed sha256→blob-id record landed
-      with round-trip, ordering, strictness and lookup coverage; next is
-      the opt-in ciphertext store with the 16 MiB/2 MiB caps, and peer
-      fetch with the missing-sound fallback).
+      with round-trip, ordering, strictness and lookup coverage; in-memory
+      opt-in blob store (`director/blob_store`, 2 MiB/file and 16 MiB/room
+      caps, replace accounting, per-room drop/reset, `--blob-store` flag
+      default off) landed with hermetic `blob_store` cap/isolation
+      coverage; next is peer fetch transport with the missing-sound
+      fallback).
 - [ ] Companion asset allowlist (`/assets/<room>/`, unveil-style boundary).
 - [ ] Acceptance: pre-activation prefetch proven by trace, mismatch and
       differing-locks warnings, no names/URLs/digests in director logs/store.

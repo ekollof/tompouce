@@ -48,6 +48,8 @@ if(WITH_COLLAB)
     tompouce_test(collab_flow)
     tompouce_test(collab_latency)
     tompouce_test(collab_link)
+    tompouce_test(blob_store)
+    target_include_directories(test_blob_store PRIVATE director)
     target_compile_definitions(test_collab_link PRIVATE
         "TOMPOUCE_BIN=\"$<TARGET_FILE:tompouce>\"")
     add_dependencies(test_collab_link tompouce)

@@ -1,6 +1,7 @@
 /* Standalone collab director: single binary, no engine linkage.
    Speaks tompouce.collab.v1 over WebSocket; see docs/multiplayer.md. */
 #include "collab_proto.h"
+#include "blob_store.h"
 #include "session.h"
 #include "store.h"
 #include <arpa/inet.h>
@@ -132,6 +133,9 @@ static void usage(const char *program) {
         "  --state-dir DIR     persist rooms (opaque sealed blobs only)\n"
         "                      to DIR/<room>.json, mode 0600, flushed every\n"
         "                      second and on clean shutdown\n"
+        "  --blob-store        enable the opt-in user-sound ciphertext\n"
+        "                      store (2 MiB/file, 16 MiB/room; self-hosted\n"
+        "                      only, never on the public instance)\n"
         "  --cert PATH         TLS certificate chain (PEM); requires --key\n"
         "  --key PATH          TLS private key (PEM); requires --cert\n"
         "  --client-ca PATH    require client certificates signed by this CA\n"
@@ -221,6 +225,10 @@ int main(int argc, char **argv) {
             config.allow_plaintext=1;
             continue;
         }
+        if (!strcmp(argv[i],"--blob-store")) {
+            config.blob_store=1;
+            continue;
+        }
         if (!strcmp(argv[i],"--admission-key-file") && i+1<argc) {
             if (!read_admission_key(argv[++i],config.admission_key)) return 1;
             config.has_admission_key=1;
@@ -281,6 +289,7 @@ int main(int argc, char **argv) {
         return 1;
     }
     if (insecure_lan) insecure_warn_at=director_now_us();
+    director_blob_store_enable(config.blob_store);
     signal(SIGINT,on_signal);
     signal(SIGTERM,on_signal);
     memset(&info,0,sizeof(info));

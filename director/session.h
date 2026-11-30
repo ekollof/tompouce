@@ -49,6 +49,9 @@ typedef struct {
     const char *server_name;
     const char *server_version;
     const char *server_source;
+    /* Opt-in user-sound blob store (§11.2, D6). Off unless --blob-store:
+       the public instance never enables it. */
+    int blob_store;
 } DirectorConfig;
 void director_sessions_init(void);
 DirectorSession *director_session_create(struct lws *wsi);

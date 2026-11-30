@@ -1492,7 +1492,10 @@ green, docs updated. Milestones map to brief §19 phases.
 ### M5 — Samples and sharing (later, brief Phase 4)
 
 - [ ] Bank-set digest, sealed manifest exchange, SHA-256 verification,
-      `websamp_prefetch()`, mismatch warnings.
+      `websamp_prefetch()`, mismatch warnings. (doing: `cs_bank_digest()`
+      canonical lock-file SHA-256 plus installer lock-file copy landed
+      with `test_collab_samples`; sealed exchange, prefetch and mismatch
+      UI still pending).
 - [ ] Optional user-sound sharing through the director blob store as
       ciphertext, self-hosted only (D6).
 - [ ] Companion asset allowlist (`/assets/<room>/`, unveil-style boundary).

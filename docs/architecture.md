@@ -81,6 +81,7 @@ console ring buffer feeds both UI console pane and music_get_console.
 | `src/collab_transport.c`, `include/collab_transport.h` | libcurl WebSocket transport for Jam mode (runtime `wss` floor, loopback/LAN `ws://` policy, verified TLS/private CA/mTLS) | `ctr_open`, `ctr_open_tls`, `ctr_send_text`, `ctr_send_binary`, `ctr_recv`, `ctr_fd` |
 | `src/collab_proto.c`, `include/collab_proto.h` | shared Jam-mode wire codec (engine and director validate identically) | `cp_parse_control`, `cp_parse_binary`, `cp_type_from_string` |
 | `src/collab_link.c`, `include/collab_link.h` | strict invite/owner link parsing, canonical link building and non-secret consent summaries | `cl_parse_link`, `cl_build_link`, `cl_describe_link`, `cl_link_clear` |
+| `src/collab_samples.c`, `include/collab_samples.h` | Jam-mode bank-set digest (canonical lock-file SHA-256) and sealed sample-manifest exchange | `cs_bank_digest`, `cs_bank_digest_hex` |
 | `director/` | standalone room server (no engine linkage): admission, ordering, relay, opaque store, native TLS/optional mTLS | `tompouce-director --listen`, `--admission-key-file`, `--cert`/`--key`, `--client-ca` |
 | `src/main.c` | mode dispatch (`--mcp`, `--mcp --ui`, `--collab URL`, `--collab-nick`, `--join LINK` with consent) | `main` |
 

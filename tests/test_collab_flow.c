@@ -1731,6 +1731,47 @@ int main(void) {
         }
         run_ticks_realtime(10);
         CHECK(fabs(audio_get_bpm()-0.7*240.0)<1e-9,"engine restored");
+        /* Divergent-clock hook (§17.3 TOMPOUCE_COLLAB_CLOCK_SKEW):
+           Alice's monotonic clock runs +10 s ahead at +200 ppm while Bob
+           shares the director clock. The offset/drift fit absorbs both
+           into alpha/beta, the audio fit tracks rho just under 1, and
+           room alignment still holds. */
+        {
+            double off, drift, eps;
+            CHECK(setenv("TOMPOUCE_COLLAB_CLOCK_SKEW","10,200",1)==0,
+                "skew set");
+            collab_clock_reset();
+            collab_clock_audio_reset();
+            /* Poll until the drift estimate reflects the skew (needs a
+               full window of pong rounds past the join burst). */
+            {
+                int j;
+                for (j=0;j<12 && fabs(collab_clock_drift())<50e-6;j++)
+                    run_ticks_realtime(5);
+            }
+            CHECK(collab_clock_have_fit(),"skewed fit");
+            CHECK(collab_audio_trusted(),"skewed audio trusted");
+            CHECK(tracks[0].collab_clock==1,"aligned under skew");
+            off=collab_clock_offset_us();
+            drift=collab_clock_drift();
+            eps=collab_clock_epsilon_us();
+            fprintf(stderr,
+                "flow: skewed clock off %.0f us drift %.1f ppm eps %.0f us\n",
+                off,drift*1e6,eps);
+            CHECK(fabs(off)<200000.0,"offset near zero under skew");
+            CHECK(fabs(drift+200e-6)<20e-6,"drift absorbs skew");
+            CHECK(eps>=0.0 && eps<100000.0,"epsilon bounded under skew");
+            CHECK(unsetenv("TOMPOUCE_COLLAB_CLOCK_SKEW")==0,"skew cleared");
+            collab_clock_reset();
+            collab_clock_audio_reset();
+            {
+                TaggedKey keys[64];
+                int n=drain_tagged(keys,64);
+                (void)n;
+            }
+            for (i=0;i<10;i++)
+                CHECK(collab_poll(1000)>=0,"skew cleanup poll");
+        }
     }
     /* Plaintext bodies are rejected on the wire: eval code only travels
        sealed in enc (E2E by default). */

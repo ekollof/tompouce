@@ -138,6 +138,9 @@ char *collab_awareness_states(char *err, size_t errlen);
    Epsilon is -1 until the first fit; offset/drift read 0 until then. */
 int collab_ping_send(void);
 int collab_clock_have_fit(void);
+/* Drop the offset/drift filter and restart ping sampling (clock
+   discontinuity: test skew hook engage/disengage). */
+void collab_clock_reset(void);
 double collab_clock_offset_us(void);
 double collab_clock_epsilon_us(void);
 double collab_clock_drift(void);
@@ -375,6 +378,7 @@ static inline void collab_clock_audio_sample(uint64_t m, double a) {
 static inline int collab_have_audio_fit(void) { return 0; }
 static inline int collab_audio_trusted(void) { return 0; }
 static inline void collab_clock_audio_reset(void) {}
+static inline void collab_clock_reset(void) {}
 static inline double collab_audio_rho(void) { return 1.0; }
 static inline double collab_audio_time_for(uint64_t m) {
     (void)m; return 0.0/0.0;

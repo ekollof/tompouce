@@ -2827,6 +2827,17 @@ void collab_clock_audio_reset(void) {
     collab_clock.audio_trusted=0;
     pthread_mutex_unlock(&collab_clock_lock);
 }
+/* Drop the offset/drift filter and restart ping sampling (clock
+   discontinuity: test skew hook engage/disengage). The join burst
+   re-arms so the filter reconverges without waiting a full cadence. */
+void collab_clock_reset(void) {
+    pthread_mutex_lock(&collab_clock_lock);
+    cc_init(&collab_clock);
+    pthread_mutex_unlock(&collab_clock_lock);
+    collab_clock_burst_left=16;
+    collab_clock_burst_next=0.0;
+    collab_clock_last_ping=0.0;
+}
 int collab_have_audio_fit(void) {
     int fit;
     pthread_mutex_lock(&collab_clock_lock);

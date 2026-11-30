@@ -2862,7 +2862,10 @@ clients, with zero late activations at the default `live` lead for delays ≤ 75
 
 On loopback all clients share one `CLOCK_MONOTONIC`. To exercise offset and
 drift for real, the test hook `TOMPOUCE_COLLAB_CLOCK_SKEW="offset_s,ppm"`
-(NEW, test builds only) skews `m` inside `collab_clock` for one client.
+skews `m` inside `collab_clock` for one client (env-gated, dormant unless
+set; `test_collab_flow` covers +10 s at +200 ppm converging, aligning and
+staying trusted). The whole filter lives in the skewed-m domain, so `S(m)`,
+`m(S)` and `a(m)` stay mutually consistent.
 
 ### 17.4 Fuzzing
 

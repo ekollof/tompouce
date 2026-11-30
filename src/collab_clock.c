@@ -1,5 +1,81 @@
 #include "collab_clock.h"
 #include <math.h>
+#include <stdlib.h>
+#include <string.h>
+/* Test-only clock skew (TOMPOUCE_COLLAB_CLOCK_SKEW="offset_s,ppm",
+   docs/multiplayer.md §17.3). Shifts every monotonic timestamp entering
+   the filter so one client can simulate offset and drift against peers
+   that share CLOCK_MONOTONIC on loopback: m' = m + offset +
+   (m - base) * ppm / 1e6, anchored at the first skewed sample of each
+   spec. The whole filter (offset/drift fit, audio ring) then lives in
+   the skewed-m domain, which the fits absorb; S(m), m(S) and a(m)
+   stay mutually consistent. cc_client_time/cc_audio_time are pure
+   algebra over that domain and take no extra skew, so the S(c)->m(S)->
+   a(m) chain stays exact. Dormant unless the variable is set and parses
+   (finite, |offset| <= 1000 h, |ppm| <= 10%); production never sets it.
+   Callers already serialize these functions under collab_clock_lock (or
+   run single-threaded), so the small statics below need no lock. */
+static uint64_t cc_skew_apply(uint64_t m) {
+    static char spec[64]="";
+    static int have_spec=0;
+    static double off_us=0.0, ppm=0.0;
+    static uint64_t base=0;
+    static int have_base=0, on=0;
+    const char *env=getenv("TOMPOUCE_COLLAB_CLOCK_SKEW");
+    char cur[64];
+    size_t n=0;
+    const char *p;
+    char *end;
+    double off_s, parts;
+    if (!env || !*env) {
+        on=0;
+        have_spec=0;
+        have_base=0;
+        return m;
+    }
+    while (n<sizeof(cur)-1 && env[n]) {
+        cur[n]=env[n];
+        n++;
+    }
+    cur[n]=0;
+    if (!have_spec || strcmp(cur,spec)!=0) {
+        memcpy(spec,cur,sizeof(spec));
+        have_spec=1;
+        have_base=0;
+        on=0;
+        p=cur;
+        while (*p==' ' || *p=='\t') p++;
+        off_s=strtod(p,&end);
+        if (end==p) return m;
+        p=end;
+        while (*p==' ' || *p=='\t') p++;
+        if (*p!=',') return m;
+        p++;
+        while (*p==' ' || *p=='\t') p++;
+        parts=strtod(p,&end);
+        if (end==p) return m;
+        p=end;
+        while (*p==' ' || *p=='\t') p++;
+        if (*p) return m;
+        if (!isfinite(off_s) || !isfinite(parts) ||
+            fabsl(off_s)>3600000.0 || fabsl(parts)>100000.0) return m;
+        off_us=off_s*1000000.0;
+        ppm=parts;
+        on=1;
+    }
+    if (!on) return m;
+    if (!have_base) {
+        base=m;
+        have_base=1;
+    }
+    {
+        long double skewed=(long double)m+off_us+
+            ((long double)m-(long double)base)*ppm/1000000.0L;
+        if (!isfinite((double)skewed) || skewed<0.0L) return m;
+        if (skewed>9007199254740992.0L) return m;
+        return (uint64_t)(skewed+0.5L);
+    }
+}
 void cc_init(CollabClock *cc) {
     unsigned i;
     if (!cc) return;
@@ -154,6 +230,9 @@ int cc_add_sample(CollabClock *cc, uint64_t t0, uint64_t t1, uint64_t t2,
     double theta, delta, fwd, back;
     unsigned at;
     if (!cc) return 0;
+    /* Skew the client stamps only (t1/t2 are director time). */
+    t0=cc_skew_apply(t0);
+    t3=cc_skew_apply(t3);
     if (t3<t0 || t2<t1) return 0;
     fwd=(double)t1-(double)t0;
     back=(double)t2-(double)t3;
@@ -176,6 +255,7 @@ int cc_add_sample(CollabClock *cc, uint64_t t0, uint64_t t1, uint64_t t2,
 double cc_server_time(const CollabClock *cc, uint64_t m) {
     double base;
     if (!cc || !cc->have_fit) return (double)m;
+    m=cc_skew_apply(m);
     base=(double)m+cc->alpha+cc->beta*((double)m-(double)cc->m_ref);
     return base;
 }
@@ -343,6 +423,7 @@ static void cc_audio_fit(CollabClock *cc) {
 int cc_audio_add_sample(CollabClock *cc, uint64_t m, double a) {
     unsigned at;
     if (!cc || !isfinite(a)) return 0;
+    m=cc_skew_apply(m);
     if (cc->a_count<CC_AUDIO_SAMPLES) {
         at=(cc->a_start+cc->a_count)%CC_AUDIO_SAMPLES;
         cc->a_count++;

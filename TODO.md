@@ -1422,7 +1422,8 @@ green, docs updated. Milestones map to brief §19 phases.
       alignment and tempo re-anchor round-trips; status UI wired;
       tempo `next`-announcement pre-staging landed; director-sent
       `ping_req` landed; loopback runs impaired through `netem_proxy.py`;
-      soak still pending).
+      `TOMPOUCE_COLLAB_CLOCK_SKEW` hook landed with divergent-clock flow
+      coverage; soak still pending).
 - [x] Tempo epoch application (§8.5-8.6): applied clock epochs update the
       joined epoch (c, t_us, cps, seq); the generator re-anchors at the
       next integer cycle on change and calls `audio_set_bpm(cps*240)` at
@@ -1474,8 +1475,12 @@ green, docs updated. Milestones map to brief §19 phases.
       the impairment is in-path, director-measured `max_delay_ms`
       reflects the 40 ms round trip, eval lead follows), 30-minute soak
       still pending, manual two-machine alignment procedure documented
+      `TOMPOUCE_COLLAB_CLOCK_SKEW` hook landed with divergent-clock flow
+      coverage (+10 s at +200 ppm: offset absorbed to microseconds, drift
+      measured, alignment and trust hold), 30-minute soak
+      still pending, manual two-machine alignment procedure documented
       like `midi-latency-qa.py` still pending, full 120 s end-to-end
-      matrix and divergent-clock coverage still pending.
+      matrix still pending.
 
 ### M5 — Samples and sharing (later, brief Phase 4)
 

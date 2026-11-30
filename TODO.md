@@ -1467,9 +1467,10 @@ green, docs updated. Milestones map to brief §19 phases.
       level: LAN/broadband/long p95 pair-difference plus absolute error
       within the §17.3 targets, asymmetric bias documented near asym/2
       with epsilon cover, burst stalls gated with zero re-anchors and
-      sub-5 s recovery), userspace `netem_proxy.py`, 30-minute soak
-      (drift < 2 ms, ≤ 1 re-anchor), manual two-machine alignment
-      procedure documented like `midi-latency-qa.py`.
+      sub-5 s recovery), userspace `netem_proxy.py` landed with its
+      echo-server self-test, 30-minute soak still pending, manual
+      two-machine alignment procedure documented like
+      `midi-latency-qa.py` still pending.
 
 ### M5 — Samples and sharing (later, brief Phase 4)
 

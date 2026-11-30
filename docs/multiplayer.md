@@ -2835,7 +2835,7 @@ restores after leave and re-admits after a director restart.
 
 Two approaches. Implement A; implement B where CI allows.
 
-- **A. Userspace impairment proxy** (`tests/netem_proxy.py`, NEW). An asyncio
+- **A. Userspace impairment proxy** (`tests/netem_proxy.py`). An asyncio
   TCP proxy between each client and the director, configurable per direction
   with `delay`, `jitter` (normal distribution), `loss` (emulated as
   added delay, since TCP retransmits) and `asym` (asymmetry). It is portable

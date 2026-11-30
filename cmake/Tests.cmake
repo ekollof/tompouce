@@ -53,6 +53,13 @@ if(WITH_COLLAB)
     set_tests_properties(collab_link_tui PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 60
         ENVIRONMENT "TOMPOUCE_TEST_BINARY=$<TARGET_FILE:tompouce>")
+    # Userspace impairment proxy self-test (§17.3 approach A): echo server
+    # plus subprocess proxy, stdlib only. The C-harness matrix that drives
+    # real clients through it lands next.
+    add_test(NAME netem_proxy COMMAND "${Python3_EXECUTABLE}"
+        tests/test_netem_proxy.py)
+    set_tests_properties(netem_proxy PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120)
     target_link_libraries(test_collab_crypto PRIVATE PkgConfig::LIBSODIUM_COLLAB)
     target_link_libraries(test_collab_flow PRIVATE PkgConfig::LIBSODIUM_COLLAB)
     target_link_libraries(test_collab_room PRIVATE PkgConfig::LIBSODIUM_COLLAB)

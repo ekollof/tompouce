@@ -259,6 +259,63 @@ static void test_frame_roundtrip(void) {
     assert(ccr_open_frame(sub,room_id,3,2,1,42,pk,enc,enclen-1,&plain,
         &plainlen)==-1);
     free(enc);
+    /* Awareness uses the reserved slot in its authenticated header. */
+    assert(ccr_seal_frame_nonce(sub,room_id,3,CP_AWARENESS_SLOT,2,42,pk,sk,
+        fixed_nonce,payload,sizeof(payload),&enc,&enclen));
+    assert(ccr_open_frame(sub,room_id,3,CP_AWARENESS_SLOT,2,42,pk,enc,
+        enclen,&plain,&plainlen)==1);
+    assert(plainlen==sizeof(payload) && !memcmp(plain,payload,plainlen));
+    assert(ccr_open_frame(sub,room_id,3,0,2,42,pk,enc,enclen,&plain,
+        &plainlen)==-1);
+    free(plain);
+    free(enc);
+    /* Only kind=3 may exceed the ordinary 64 KiB sealed-payload cap.
+       Wire caps cover the sealed blob, so plaintext leaves 104 bytes for
+       nonce+tag+signature. */
+    {
+        uint8_t *big=malloc(CP_BIN_PAYLOAD_MAX+1);
+        size_t ok1=CP_BIN_PAYLOAD_MAX-(24+16+64);
+        size_t ok3=CP_SNAPSHOT_MAX-(24+16+64);
+        uint8_t *edge=NULL;
+        assert(big);
+        memset(big,0x5a,CP_BIN_PAYLOAD_MAX+1);
+        assert(!ccr_seal_frame_nonce(sub,room_id,3,CP_AWARENESS_SLOT,2,42,
+            pk,sk,fixed_nonce,big,CP_BIN_PAYLOAD_MAX+1,&enc,&enclen));
+        assert(!ccr_seal_frame_nonce(sub,room_id,3,0,1,42,pk,sk,
+            fixed_nonce,big,CP_BIN_PAYLOAD_MAX+1,&enc,&enclen));
+        assert(ccr_seal_frame_nonce(sub,room_id,3,0,3,42,pk,sk,
+            fixed_nonce,big,CP_BIN_PAYLOAD_MAX+1,&enc,&enclen));
+        assert(ccr_open_frame(sub,room_id,3,0,3,42,pk,enc,enclen,&plain,
+            &plainlen)==1);
+        assert(plainlen==CP_BIN_PAYLOAD_MAX+1);
+        assert(ccr_open_frame(sub,room_id,3,0,1,42,pk,enc,enclen,&plain,
+            &plainlen)==0);
+        assert(!ccr_seal_frame_nonce(sub,room_id,3,0,3,42,pk,sk,
+            fixed_nonce,big,CP_SNAPSHOT_MAX+1,&enc,&enclen));
+        free(plain);
+        free(enc);
+        free(big);
+        edge=malloc(ok1+1);
+        assert(edge);
+        memset(edge,0x5a,ok1+1);
+        assert(ccr_seal_frame_nonce(sub,room_id,3,0,1,42,pk,sk,
+            fixed_nonce,edge,ok1,&enc,&enclen));
+        assert(enclen==24+ok1+16+64 && enclen<=CP_BIN_PAYLOAD_MAX);
+        free(enc);
+        assert(!ccr_seal_frame_nonce(sub,room_id,3,0,1,42,pk,sk,
+            fixed_nonce,edge,ok1+1,&enc,&enclen));
+        free(edge);
+        edge=malloc(ok3+1);
+        assert(edge);
+        memset(edge,0x5a,ok3+1);
+        assert(ccr_seal_frame_nonce(sub,room_id,3,0,3,42,pk,sk,
+            fixed_nonce,edge,ok3,&enc,&enclen));
+        assert(enclen==24+ok3+16+64 && enclen<=CP_SNAPSHOT_MAX);
+        free(enc);
+        assert(!ccr_seal_frame_nonce(sub,room_id,3,0,3,42,pk,sk,
+            fixed_nonce,edge,ok3+1,&enc,&enclen));
+        free(edge);
+    }
     sodium_memzero(sk,sizeof(sk));
     sodium_memzero(sub,sizeof(sub));
     puts("crypto frames ok");

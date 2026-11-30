@@ -428,7 +428,10 @@ int ccr_seal_frame_nonce(const uint8_t key[CCR_KEY_BYTES], const char *room_id,
     uint8_t *signed_msg=NULL;
     if (!key || !author_pk || !author_sk || !nonce || !payload ||
         !payloadlen || !out || !outlen) return 0;
-    if (payloadlen>CP_BIN_PAYLOAD_MAX) return 0;
+    /* Wire caps apply to the sealed blob (nonce+ct+tag+sig), so the
+       plaintext must leave room for the 104-byte seal overhead. */
+    if (payloadlen>(kind==3?CP_SNAPSHOT_MAX:CP_BIN_PAYLOAD_MAX)-
+        (CCR_NONCE_BYTES+CCR_TAG_BYTES+CCR_SIG_BYTES)) return 0;
     if (!ccr_frame_ad(room_id,epoch,slot,kind,seq,author_pk,ad,sizeof(ad)))
         return 0;
     total=CCR_NONCE_BYTES+payloadlen+CCR_TAG_BYTES+CCR_SIG_BYTES;
@@ -478,8 +481,8 @@ int ccr_open_frame(const uint8_t key[CCR_KEY_BYTES], const char *room_id,
     unsigned long long plainlen=0;
     if (!key || !author_pk || !in || !payload || !payloadlen) return 0;
     if (inlen<CCR_NONCE_BYTES+CCR_TAG_BYTES+CCR_SIG_BYTES+1) return 0;
-    if (inlen>CCR_NONCE_BYTES+CP_BIN_PAYLOAD_MAX+CCR_TAG_BYTES+
-        CCR_SIG_BYTES) return 0;
+    if (inlen>CCR_NONCE_BYTES+(kind==3?CP_SNAPSHOT_MAX:
+        CP_BIN_PAYLOAD_MAX)+CCR_TAG_BYTES+CCR_SIG_BYTES) return 0;
     if (!ccr_frame_ad(room_id,epoch,slot,kind,seq,author_pk,ad,sizeof(ad)))
         return 0;
     nonce=in;

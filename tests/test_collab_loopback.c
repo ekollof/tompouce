@@ -601,6 +601,93 @@ int main(void) {
             CHECK(!director_room_expired(room,
                 gone+DIRECTOR_ROOM_IDLE_US-1),"emptied grace respected");
         }
+        /* Request-scoped compaction: upto freezes at request time, the
+           arrival cutoff protects post-request low-sequence updates, and
+           the log hard-caps instead of evicting. */
+        {
+            uint8_t blob[4]={'k','2','o','k'};
+            uint8_t pk1[32], pk2[32], bad[32];
+            uint32_t s1=0, s2=0;
+            unsigned i;
+            memset(pk1,0x11,sizeof(pk1));
+            memset(pk2,0x22,sizeof(pk2));
+            memset(bad,0x33,sizeof(bad));
+            CHECK(!director_store_needs_snapshot(room,0),
+                "compaction idle");
+            CHECK(director_store_frame(room,0,1,1,0,2,blob,sizeof(blob),
+                0)==0,"kind2 never stored");
+            CHECK(director_store_frame(room,0,1,1,0,9,blob,sizeof(blob),
+                0)==0,"bad kind rejected");
+            CHECK(director_store_frame(room,0,0,1,0,1,blob,sizeof(blob),
+                0)==0,"member 0 rejected");
+            CHECK(director_store_frame(room,0,17,1,0,1,blob,sizeof(blob),
+                0)==0,"member bound enforced");
+            CHECK(director_store_frame(room,0,1,0,0,1,blob,sizeof(blob),
+                0)==0,"seq 0 rejected");
+            CHECK(director_store_frame(room,0,0,0,0,3,blob,sizeof(blob),
+                1)==0,"snapshot attribution validated");
+            for (i=0;i<140;i++) {
+                uint32_t member=(i%2)?2u:1u, seq;
+                if (member==1) seq=++s1;
+                else seq=++s2;
+                CHECK(director_store_frame(room,0,member,seq,0,
+                    (i%3)==2?4u:1u,blob,sizeof(blob),0)==1,
+                    "log fill");
+            }
+            CHECK(s1==70 && s2==70,"interleaved high-water");
+            CHECK(director_store_needs_snapshot(room,0),
+                "compaction threshold");
+            CHECK(!director_store_begin_snapshot(room,0,0,pk1,0,
+                director_now_us()),"zero member refused");
+            CHECK(!director_store_begin_snapshot(room,0,17,pk1,0,
+                director_now_us()),"member bound");
+            CHECK(director_store_begin_snapshot(room,0,1,pk1,0,
+                director_now_us()),"begin ok");
+            CHECK(room->slots[0].snapshot_req_upto[1]==s1 &&
+                room->slots[0].snapshot_req_upto[2]==s2,
+                "upto frozen");
+            CHECK(!director_store_begin_snapshot(room,0,2,pk2,0,
+                director_now_us()),"no double request");
+            /* Arrives after the request: lower than the frozen high-water
+               mark but newer than the cutoff, so it must survive. */
+            CHECK(director_store_frame(room,0,1,1,0,1,blob,sizeof(blob),
+                0)==1,"post-request survivor stored");
+            CHECK(director_store_frame(room,0,1,99,0,3,blob,sizeof(blob),
+                1)==1,"snapshot installed");
+            CHECK(!director_store_finish_snapshot(room,0,2,pk2,0),
+                "wrong member refused");
+            CHECK(!director_store_finish_snapshot(room,0,1,bad,0),
+                "wrong key refused");
+            CHECK(!director_store_finish_snapshot(room,0,1,pk1,1),
+                "wrong epoch refused");
+            CHECK(director_store_finish_snapshot(room,0,1,pk1,0),
+                "finish compacts");
+            CHECK(room->slots[0].log_count==1,"only survivor kept");
+            CHECK(room->slots[0].log[0].member==1 &&
+                room->slots[0].log[0].seq==1,"low-seq survivor kept");
+            CHECK(!room->slots[0].snapshot_req_pending &&
+                room->slots[0].snapshot_req_tried==0,"request cleared");
+            CHECK(!director_store_needs_snapshot(room,0),
+                "compacted below threshold");
+            CHECK(!director_store_begin_snapshot(room,0,1,pk1,0,
+                director_now_us()),"no rerun below threshold");
+            for (i=room->slots[0].log_count;i<DIRECTOR_LOG_CAP;i++)
+                CHECK(director_store_frame(room,0,1,1000+i,0,1,blob,
+                    sizeof(blob),0)==1,"fill to cap");
+            CHECK(director_store_frame(room,0,1,9999,0,1,blob,
+                sizeof(blob),0)==-1,"hard cap refuses");
+            /* A snapshot installed before the request cannot satisfy it:
+               freshness requires an install after begin. */
+            CHECK(director_store_begin_snapshot(room,0,1,pk1,0,
+                director_now_us()),"second begin ok");
+            CHECK(!director_store_finish_snapshot(room,0,1,pk1,0),
+                "stale snapshot refused");
+            CHECK(director_store_frame(room,0,1,50000,0,3,blob,
+                sizeof(blob),1)==1,"fresh snapshot installed");
+            CHECK(director_store_finish_snapshot(room,0,1,pk1,0),
+                "fresh finish compacts");
+            CHECK(room->slots[0].log_count==0,"cap log compacted");
+        }
         director_room_destroy(room);
         CHECK(!director_room_expired(room,before+
             DIRECTOR_ROOM_IDLE_US+1),"destroyed room ignored");
@@ -934,6 +1021,42 @@ int main(void) {
         }
         CHECK(found,"relay");
     }
+    /* Kind=2 awareness is room-wide, ephemeral and relay-only: Bob's
+       presence reaches Alice with his id rewritten, and a wrong slot is
+       refused without relay. */
+    {
+        uint8_t ct[4]={'p','r','e','s'};
+        int is_binary=0, found=0;
+        uint8_t *payload=NULL;
+        size_t length=0;
+        send_signed_frame(bob.handle,bob.pk,bob.sk,2,0xffffu,99,20,0,ct,
+            sizeof(ct));
+        for (int i=0;i<10 && !found;i++) {
+            CHECK(ws_recv(alice.handle,&is_binary,&payload,&length,10000),
+                "presence recv");
+            if (is_binary && length>=20 && payload[1]==2) {
+                uint32_t member=((uint32_t)payload[4]<<24)|
+                    ((uint32_t)payload[5]<<16)|
+                    ((uint32_t)payload[6]<<8)|payload[7];
+                unsigned slot=((unsigned)payload[2]<<8)|payload[3];
+                CHECK(member==2,"presence member rewrite");
+                CHECK(slot==0xffffu,"presence room-wide slot");
+                CHECK(length==20+24+4+16+64 &&
+                    memcmp(payload+20+24,"pres",4)==0,"presence payload");
+                found=1;
+            }
+            free(payload);
+            payload=NULL;
+        }
+        CHECK(found,"presence relay");
+    }
+    {
+        uint8_t ct[4]={'b','a','d','s'};
+        send_signed_frame(bob.handle,bob.pk,bob.sk,2,0,99,21,0,ct,
+            sizeof(ct));
+        expect_error(bob.handle,"schema");
+        expect_quiet(alice.handle,500);
+    }
     /* A flipped ciphertext byte breaks the signature: rejected with an
        error to the sender, never relayed. */
     {
@@ -1237,6 +1360,29 @@ int main(void) {
             cJSON_AddStringToObject(slider,"enc","e30");
             send_json(leo.handle,slider);
             expect_error(leo.handle,"perm");
+        }
+        /* Listeners may still publish presence: it relays without
+           touching the document store. */
+        {
+            uint8_t ct[4]={'l','e','o','!'};
+            int is_binary=0, found=0;
+            uint8_t *payload=NULL;
+            size_t length=0;
+            send_signed_frame(leo.handle,leo.pk,leo.sk,2,0xffffu,9,32,0,
+                ct,sizeof(ct));
+            for (int i=0;i<10 && !found;i++) {
+                CHECK(ws_recv(alice.handle,&is_binary,&payload,&length,
+                    10000),"leo presence recv");
+                if (is_binary && length>=20 && payload[1]==2) {
+                    unsigned slot=((unsigned)payload[2]<<8)|payload[3];
+                    if (slot==0xffffu && length==20+24+4+16+64 &&
+                        memcmp(payload+20+24,"leo!",4)==0)
+                        found=1;
+                }
+                free(payload);
+                payload=NULL;
+            }
+            CHECK(found,"listener presence relay");
         }
         {
             cJSON *leave=cJSON_CreateObject();

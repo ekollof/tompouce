@@ -662,7 +662,8 @@ static int store_load_room(const char *room_id, const char *path,
                 uint8_t kind, *raw=NULL;
                 size_t outlen=0;
                 if (!store_load_frame(snap,&member,&seq,&epoch,&kind,
-                        &raw,&outlen)) {
+                        &raw,&outlen) || kind!=3 || !member ||
+                        member>DIRECTOR_MEMBERS_MAX || !seq) {
                     free(raw);
                     goto done;
                 }
@@ -688,7 +689,8 @@ static int store_load_room(const char *room_id, const char *path,
                     DirectorStored *dst;
                     if (!cJSON_IsObject(frame)) goto done;
                     if (!store_load_frame(frame,&member,&seq,&epoch,&kind,
-                            &raw,&outlen)) {
+                            &raw,&outlen) || (kind!=1 && kind!=4) ||
+                            !member || member>DIRECTOR_MEMBERS_MAX || !seq) {
                         free(raw);
                         goto done;
                     }
@@ -700,6 +702,7 @@ static int store_load_room(const char *room_id, const char *path,
                     dst->seq=seq;
                     dst->epoch=epoch;
                     dst->kind=kind;
+                    dst->serial=++state->next_log_serial;
                     state->log_count++;
                 }
             }

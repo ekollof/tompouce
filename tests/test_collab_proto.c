@@ -117,6 +117,52 @@ static void test_fields(void) {
         strlen("{\"t\":\"x\",\"room\":\"BAD!!!\"}"),&msg)==CP_E_TYPE);
     cp_msg_free(&msg);
 }
+static void test_upto(void) {
+    static const char *bad[]={
+        "{\"t\":\"snapshot_req\"}",
+        "{\"t\":\"snapshot_req\",\"upto\":[]}",
+        "{\"t\":\"snapshot_req\",\"upto\":{}}",
+        "{\"t\":\"snapshot_req\",\"upto\":{\"0\":1}}",
+        "{\"t\":\"snapshot_req\",\"upto\":{\"01\":1}}",
+        "{\"t\":\"snapshot_req\",\"upto\":{\"1\":1,\"02\":2}}",
+        "{\"t\":\"snapshot_req\",\"upto\":{\"+1\":1}}",
+        "{\"t\":\"snapshot_req\",\"upto\":{\" 1\":1}}",
+        "{\"t\":\"snapshot_req\",\"upto\":{\"1e0\":1}}",
+        "{\"t\":\"snapshot_req\",\"upto\":{\"4294967296\":1}}",
+        "{\"t\":\"snapshot_req\",\"upto\":{\"9999999999\":1}}",
+        "{\"t\":\"snapshot_req\",\"upto\":{\"1\":-1}}",
+        "{\"t\":\"snapshot_req\",\"upto\":{\"1\":1.5}}",
+        "{\"t\":\"snapshot_req\",\"upto\":{\"1\":4294967296}}",
+        "{\"t\":\"snapshot_req\",\"upto\":{\"1\":true}}",
+        "{\"t\":\"snapshot_req\",\"upto\":{\"1\":\"2\"}}",
+        "{\"t\":\"snapshot_req\",\"upto\":{\"1\":1,\"1\":2}}",
+    };
+    uint32_t members[CP_MEMBERS_MAX], seqs[CP_MEMBERS_MAX];
+    size_t count=99, i;
+    CpMsg msg={0};
+    const char *valid="{\"t\":\"snapshot_req\",\"upto\":{"
+        "\"1\":0,\"16\":4294967295,\"4294967295\":7}}";
+    assert(cp_parse_control(valid,strlen(valid),&msg)==CP_E_NONE);
+    assert(cp_get_upto(msg.owned,"upto",members,seqs,CP_MEMBERS_MAX,
+        &count));
+    assert(count==3 && members[0]==1 && seqs[0]==0 &&
+        members[1]==16 && seqs[1]==UINT32_MAX &&
+        members[2]==UINT32_MAX && seqs[2]==7);
+    cp_msg_free(&msg);
+    for (i=0;i<sizeof(bad)/sizeof(bad[0]);i++) {
+        memset(&msg,0,sizeof(msg));
+        assert(cp_parse_control(bad[i],strlen(bad[i]),&msg)==CP_E_NONE);
+        count=99;
+        assert(!cp_get_upto(msg.owned,"upto",members,seqs,CP_MEMBERS_MAX,
+            &count));
+        assert(count==0);
+        cp_msg_free(&msg);
+    }
+    assert(cp_parse_control(valid,strlen(valid),&msg)==CP_E_NONE);
+    assert(!cp_get_upto(msg.owned,"upto",members,seqs,2,&count));
+    assert(count==0);
+    cp_msg_free(&msg);
+}
 static void test_b64(void) {
     uint8_t raw[256], decoded[256];
     char encoded[512];
@@ -186,11 +232,16 @@ static void test_binary(void) {
     assert(cp_parse_binary(frame,len,&hdr,&payload,&payload_len)==CP_E_NONE);
     assert(cp_parse_binary(frame,10,&hdr,&payload,&payload_len)==CP_E_SCHEMA);
     assert(cp_parse_binary(NULL,len,&hdr,&payload,&payload_len)==CP_E_SCHEMA);
+    binary_frame(frame,&len,2,4);
+    frame[2]=0xff; frame[3]=0xff;
+    assert(cp_parse_binary(frame,len,&hdr,&payload,&payload_len)==CP_E_NONE);
+    assert(hdr.kind==2 && hdr.slot==CP_AWARENESS_SLOT);
 }
 int main(void) {
     test_control_ok();
     test_control_reject();
     test_fields();
+    test_upto();
     test_b64();
     test_binary();
     puts("collab wire codec validation ok");

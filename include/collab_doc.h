@@ -49,14 +49,24 @@ int cd_undo(int slot, uint8_t **out, size_t *len_out, char *err,
     size_t errlen);
 int cd_redo(int slot, uint8_t **out, size_t *len_out, char *err,
     size_t errlen);
-/* Presence: json_state is a JSON object (cursor/nick/color) or "null" to
-   clear; returns the awareness update bytes. */
+/* Room-wide presence lives on a dedicated awareness-only doc. Ordinary
+   document methods still accept only slots 0..15. */
+#define CD_AWARENESS_SLOT 0xffff
+/* Presence: json_state is a bounded JSON object (nick/name, color, slot,
+   anchor/head or cursor) or "null" to clear; returns awareness bytes. */
 int cd_awareness_set(int slot, const char *json_state, uint8_t **out,
     size_t *len_out, char *err, size_t errlen);
-/* Apply a remote awareness update; returns JSON {added:[ids],
-   updated:[ids], removed:[ids]} (malloc'd). */
+/* Apply a fully validated remote awareness update; returns change IDs. */
 int cd_awareness_apply(int slot, const uint8_t *update, size_t len,
     char **changes_json_out, char *err, size_t errlen);
+/* Wire path: exactly one record. expected_client=NULL means first
+   sighting; otherwise the full u32 client id must match. *client_out
+   receives its id; JSON also reports active. */
+int cd_awareness_apply_checked(int slot, const uint8_t *update, size_t len,
+    const uint32_t *expected_client, uint32_t *client_out,
+    char **changes_json_out, char *err, size_t errlen);
+int cd_awareness_remove(uint32_t client, char *err, size_t errlen);
+int cd_awareness_reset(char *err, size_t errlen);
 /* All known presence states as JSON {clientID: state} (malloc'd, "{}"
    when none). Includes the local state; filter via cd_awareness_client. */
 int cd_awareness_states(int slot, char **json_out, char *err,

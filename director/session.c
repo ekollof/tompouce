@@ -66,6 +66,7 @@ void director_session_free(DirectorSession *session) {
         /* Presence ends with the connection, but the member record and
            its resume token survive for reconnect (see the sweep). */
         session->member=NULL;
+        session->joined=0;
     }
     tx_free_list(session->tx_head);
     free(session->rx);
@@ -355,10 +356,12 @@ static void auth_success(DirectorSession *s, DirectorRoom *room,
         if (peer && peer!=s && peer->member==member) {
             peer->member=NULL;
             peer->room=NULL;
+            peer->joined=0;
             close_with(peer,1000,"replaced");
         }
     }
     s->member=member;
+    s->joined=0;
     member->last_seen_us=director_now_us();
     randombytes_buf(member->resume.key,sizeof(member->resume.key));
     member->resume.present=1;
@@ -1009,6 +1012,7 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
         director_session_send(s,stext,strlen(stext));
         free(stext);
     }
+    s->joined=1;
     send_member_event(room,"member_joined",s->member,s);
 }
 /* --- ping --- */
@@ -2192,14 +2196,112 @@ static void relay_binary(DirectorRoom *room, DirectorSession *except,
     director_broadcast_binary(room,except,frame,20+len);
     free(frame);
 }
+#define DIRECTOR_SNAPSHOT_TIMEOUT_US 30000000u
+static int snapshot_target(DirectorRoom *room, unsigned slot, int fallback,
+    DirectorSession **target) {
+    DirectorSession *best=NULL;
+    unsigned i;
+    if (!room || !target || slot>=DIRECTOR_SLOTS_MAX) return 0;
+    for (i=0;i<DIRECTOR_SESSIONS_MAX;i++) {
+        DirectorSession *s=sessions[i];
+        DirectorSlot *state=&room->slots[slot];
+        if (!s || s->room!=room || !s->member || s->phase<2 || !s->joined)
+            continue;
+        if (!slot_writable(room,s->member,slot)) continue;
+        if (state->snapshot_req_tried &
+            (1u<<(s->member->id>0?s->member->id-1:0))) continue;
+        if (!fallback) {
+            if (slot==0) {
+                if (!best || s->connected_us<best->connected_us) best=s;
+            } else if (state->owner==s->member->id) {
+                best=s;
+                break;
+            }
+        } else if (!best || s->connected_us<best->connected_us) {
+            best=s;
+        }
+    }
+    if (target) *target=best;
+    return best!=NULL;
+}
+static void send_snapshot_request(DirectorSession *s, unsigned slot) {
+    DirectorSlot *state=&s->room->slots[slot];
+    cJSON *obj=NULL, *upto=NULL;
+    char *text=NULL;
+    unsigned i;
+    if (!director_store_begin_snapshot(s->room,slot,s->member->id,s->member->pk,
+            (uint16_t)s->room->key_epoch,director_now_us())) return;
+    obj=cJSON_CreateObject();
+    upto=cJSON_CreateObject();
+    if (!obj || !upto) goto fail;
+    cJSON_AddStringToObject(obj,"t","snapshot_req");
+    cJSON_AddNumberToObject(obj,"slot",(double)slot);
+    for (i=1;i<=DIRECTOR_MEMBERS_MAX;i++) {
+        char key[16];
+        if (!state->snapshot_req_upto[i]) continue;
+        snprintf(key,sizeof(key),"%u",i);
+        cJSON_AddNumberToObject(upto,key,
+            (double)state->snapshot_req_upto[i]);
+    }
+    cJSON_AddItemToObject(obj,"upto",upto);
+    upto=NULL;
+    text=json_print(obj);
+    obj=NULL;
+    if (!text || !director_session_send(s,text,strlen(text))) goto fail;
+    free(text);
+    return;
+fail:
+    free(text);
+    cJSON_Delete(obj);
+    cJSON_Delete(upto);
+    state->snapshot_req_pending=0;
+    state->snapshot_req_member=0;
+    state->snapshot_req_fresh=0;
+}
+static void snapshot_maybe_request(DirectorRoom *room, unsigned slot,
+    uint64_t now_us) {
+    DirectorSlot *state;
+    DirectorSession *target=NULL;
+    int fallback;
+    if (!room || slot>=DIRECTOR_SLOTS_MAX ||
+        !director_store_needs_snapshot(room,slot)) return;
+    state=&room->slots[slot];
+    fallback=state->snapshot_req_tried!=0;
+    if (state->snapshot_req_pending) {
+        if (now_us-state->snapshot_req_us<=DIRECTOR_SNAPSHOT_TIMEOUT_US)
+            return;
+        if (state->snapshot_req_member>0 &&
+            state->snapshot_req_member<=DIRECTOR_MEMBERS_MAX)
+            state->snapshot_req_tried|=
+                1u<<(state->snapshot_req_member-1);
+        state->snapshot_req_pending=0;
+        state->snapshot_req_member=0;
+        state->snapshot_req_fresh=0;
+        fallback=1;
+    }
+    if (!snapshot_target(room,slot,fallback,&target)) {
+        if (!fallback) {
+            /* The preferred slot owner is offline: there is no request to
+               time out, so ask another writer immediately. */
+            fallback=1;
+            (void)snapshot_target(room,slot,fallback,&target);
+        } else {
+            state->snapshot_req_tried=0;
+            (void)snapshot_target(room,slot,0,&target);
+        }
+        if (!target) return;
+    }
+    send_snapshot_request(target,slot);
+}
 static void handle_binary(DirectorSession *s, const uint8_t *frame,
     size_t len, const DirectorConfig *config) {
     CpBinHeader hdr;
     const uint8_t *payload=NULL;
     size_t payload_len=0;
     CpError error;
-    if (s->phase<2 || !s->room || !s->member) {
-        send_error(s,CP_E_PERM,"auth required",0,0);
+    if (s->phase<2 || !s->room || !s->member || !s->joined) {
+        send_error(s,CP_E_PERM,s->phase<2?"auth required":"join required",
+            0,0);
         return;
     }
     error=cp_parse_binary(frame,len,&hdr,&payload,&payload_len);
@@ -2210,24 +2312,25 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
             send_error(s,error,"binary rejected",0,0);
         return;
     }
-    if (hdr.slot>=DIRECTOR_SLOTS_MAX) {
+    if (hdr.kind==2) {
+        if (hdr.slot!=CP_AWARENESS_SLOT) {
+            send_error(s,CP_E_SCHEMA,"awareness slot required",0,0);
+            return;
+        }
+    } else if (hdr.slot>=DIRECTOR_SLOTS_MAX) {
         send_error(s,CP_E_SCHEMA,"slot out of range",0,0);
         return;
     }
-    if ((uint64_t)hdr.epoch<s->room->key_epoch) {
-        send_error(s,CP_E_EPOCH,"stale epoch",0,0);
+    if ((uint64_t)hdr.epoch!=s->room->key_epoch) {
+        send_error(s,CP_E_EPOCH,hdr.epoch<s->room->key_epoch?
+            "stale epoch":"future epoch",0,0);
         return;
     }
-    /* The director never decrypts, but it does check who may write and
-       that the author actually signed the frame (section 14.5). The
-       signature binds author_pk, so a malicious director cannot forge
-       writes and a malicious member cannot forge another member's. */
-    {
-        int writable=slot_writable(s->room,s->member,hdr.slot);
-        if (!writable) {
-            send_error(s,CP_E_PERM,"slot owner or room owner",0,0);
-            return;
-        }
+    /* Presence is ephemeral and may be published by any joined member,
+       including listeners. Document writes retain the slot ACL. */
+    if (hdr.kind!=2 && !slot_writable(s->room,s->member,hdr.slot)) {
+        send_error(s,CP_E_PERM,"slot owner or room owner",0,0);
+        return;
     }
     if (hdr.flags&CP_BIN_FLAG_PLAINTEXT) {
         if (!config->allow_plaintext) {
@@ -2279,11 +2382,30 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
         }
         free(msg);
     }
-    if (director_store_frame(s->room,hdr.slot,s->member->id,hdr.seq,
-            hdr.epoch,hdr.kind,payload,payload_len,hdr.kind==3))
-        s->room->dirty=1;
+    if (hdr.kind==2) {
+        relay_binary(s->room,s,hdr.kind,hdr.slot,s->member->id,hdr.seq,
+            hdr.epoch,payload,payload_len);
+        return;
+    }
+    {
+        int stored=director_store_frame(s->room,hdr.slot,s->member->id,
+            hdr.seq,hdr.epoch,hdr.kind,payload,payload_len,hdr.kind==3);
+        if (stored<0) {
+            send_error(s,CP_E_SIZE,"slot log full",0,0);
+            return;
+        }
+        if (!stored) {
+            send_error(s,CP_E_INTERNAL,"store failed",0,0);
+            return;
+        }
+    }
+    s->room->dirty=1;
+    if (hdr.kind==3)
+        (void)director_store_finish_snapshot(s->room,hdr.slot,s->member->id,
+            s->member->pk,hdr.epoch);
     relay_binary(s->room,s,hdr.kind,hdr.slot,s->member->id,hdr.seq,
         hdr.epoch,payload,payload_len);
+    snapshot_maybe_request(s->room,hdr.slot,director_now_us());
 }
 /* --- RX entry --- */
 #define DIRECTOR_RX_MAX (1024u*1024u)
@@ -2402,8 +2524,23 @@ void director_session_closed(DirectorSession *session, int keep_member) {
     if (session->room && session->member) {
         DirectorRoom *room=session->room;
         DirectorMember *member=session->member;
+        unsigned slot;
+        for (slot=0;slot<DIRECTOR_SLOTS_MAX;slot++) {
+            DirectorSlot *state=&room->slots[slot];
+            if (state->snapshot_req_pending &&
+                state->snapshot_req_member==member->id &&
+                !memcmp(state->snapshot_req_pk,member->pk,32)) {
+                if (member->id>0 && member->id<=DIRECTOR_MEMBERS_MAX)
+                    state->snapshot_req_tried|=
+                        1u<<(member->id-1);
+                state->snapshot_req_pending=0;
+                state->snapshot_req_member=0;
+                state->snapshot_req_fresh=0;
+            }
+        }
         session->member=NULL;
         session->room=NULL;
+        session->joined=0;
         if (keep_member) {
             send_member_event(room,"member_left",member,NULL);
         } else {
@@ -2413,8 +2550,14 @@ void director_session_closed(DirectorSession *session, int keep_member) {
     }
 }
 void director_session_sweep(uint64_t now_us, const DirectorConfig *config) {
-    unsigned i;
+    unsigned i, slot;
     (void)config;
+    for (i=0;i<DIRECTOR_ROOMS_MAX;i++) {
+        DirectorRoom *room=director_room_at(i);
+        if (!room || !room->used) continue;
+        for (slot=0;slot<DIRECTOR_SLOTS_MAX;slot++)
+            snapshot_maybe_request(room,slot,now_us);
+    }
     for (i=0;i<DIRECTOR_SESSIONS_MAX;i++) {
         DirectorSession *s=sessions[i];
         if (!s) continue;

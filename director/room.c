@@ -177,14 +177,21 @@ int director_store_frame(DirectorRoom *room, unsigned slot, uint32_t member,
     uint32_t seq, uint16_t epoch, uint8_t kind, const uint8_t *payload,
     size_t len, int is_snapshot) {
     DirectorSlot *state;
+    DirectorStored *entry;
     uint8_t *copy;
     if (!room || slot>=DIRECTOR_SLOTS_MAX || !payload) return 0;
     if (len>1024u*1024u) return 0;
+    if ((is_snapshot && kind!=3) || (!is_snapshot && kind!=1 && kind!=4))
+        return 0;
+    /* Log/snapshot attribution must be a real member with a nonzero
+       sequence: member 0, out-of-range ids and seq 0 can never be
+       acknowledged in upto, so storing them would poison compaction. */
+    if (!member || member>DIRECTOR_MEMBERS_MAX || !seq) return 0;
     state=&room->slots[slot];
-    copy=malloc(len?len:1);
-    if (!copy) return 0;
-    if (len) memcpy(copy,payload,len);
     if (is_snapshot) {
+        copy=malloc(len?len:1);
+        if (!copy) return 0;
+        if (len) memcpy(copy,payload,len);
         free(state->snapshot.data);
         state->snapshot.data=copy;
         state->snapshot.len=len;
@@ -194,8 +201,17 @@ int director_store_frame(DirectorRoom *room, unsigned slot, uint32_t member,
         state->snapshot.kind=kind;
         state->has_snapshot=1;
         state->used=1;
+        if (state->snapshot_req_pending &&
+            state->snapshot_req_member==member &&
+            state->snapshot_req_epoch==epoch)
+            state->snapshot_req_fresh=1;
         return 1;
     }
+    if (state->log_count>=DIRECTOR_LOG_CAP) return -1;
+    if (state->next_log_serial==UINT64_MAX) return -1;
+    copy=malloc(len?len:1);
+    if (!copy) return 0;
+    if (len) memcpy(copy,payload,len);
     if (!state->log) {
         state->log=calloc(DIRECTOR_LOG_CAP,sizeof(*state->log));
         if (!state->log) {
@@ -203,17 +219,84 @@ int director_store_frame(DirectorRoom *room, unsigned slot, uint32_t member,
             return 0;
         }
     }
-    if (state->log_count<DIRECTOR_LOG_CAP) {
-        state->log[(state->log_start+state->log_count)%DIRECTOR_LOG_CAP]=
-            (DirectorStored){copy,len,member,seq,epoch,kind};
-        state->log_count++;
-    } else {
-        free(state->log[state->log_start].data);
-        state->log[state->log_start]=
-            (DirectorStored){copy,len,member,seq,epoch,kind};
-        state->log_start=(state->log_start+1)%DIRECTOR_LOG_CAP;
-    }
+    entry=&state->log[(state->log_start+state->log_count)%DIRECTOR_LOG_CAP];
+    entry->data=copy;
+    entry->len=len;
+    entry->member=member;
+    entry->seq=seq;
+    entry->epoch=epoch;
+    entry->kind=kind;
+    entry->serial=++state->next_log_serial;
+    state->log_count++;
     state->used=1;
+    return 1;
+}
+int director_store_needs_snapshot(const DirectorRoom *room, unsigned slot) {
+    if (!room || slot>=DIRECTOR_SLOTS_MAX) return 0;
+    return room->slots[slot].log_count>DIRECTOR_LOG_CAP/2;
+}
+int director_store_begin_snapshot(DirectorRoom *room, unsigned slot,
+    uint32_t member, const uint8_t pk[32], uint16_t epoch, uint64_t now_us) {
+    DirectorSlot *state;
+    unsigned i;
+    if (!room || !pk || slot>=DIRECTOR_SLOTS_MAX || !member ||
+        member>DIRECTOR_MEMBERS_MAX) return 0;
+    state=&room->slots[slot];
+    if (state->snapshot_req_pending || !director_store_needs_snapshot(room,
+            slot)) return 0;
+    memset(state->snapshot_req_upto,0,sizeof(state->snapshot_req_upto));
+    for (i=0;i<state->log_count;i++) {
+        const DirectorStored *entry=&state->log[(state->log_start+i)%
+            DIRECTOR_LOG_CAP];
+        if (entry->member>0 && entry->member<=DIRECTOR_MEMBERS_MAX &&
+            entry->seq>state->snapshot_req_upto[entry->member])
+            state->snapshot_req_upto[entry->member]=entry->seq;
+    }
+    state->snapshot_req_pending=1;
+    state->snapshot_req_member=member;
+    memcpy(state->snapshot_req_pk,pk,32);
+    state->snapshot_req_epoch=epoch;
+    state->snapshot_req_us=now_us;
+    state->snapshot_req_cutoff=state->next_log_serial;
+    state->snapshot_req_fresh=0;
+    return 1;
+}
+int director_store_finish_snapshot(DirectorRoom *room, unsigned slot,
+    uint32_t member, const uint8_t pk[32], uint16_t epoch) {
+    DirectorSlot *state;
+    DirectorStored *survivors;
+    unsigned i, count=0, old_count;
+    if (!room || !pk || slot>=DIRECTOR_SLOTS_MAX) return 0;
+    state=&room->slots[slot];
+    if (!state->snapshot_req_pending || state->snapshot_req_member!=member ||
+        state->snapshot_req_epoch!=epoch ||
+        memcmp(state->snapshot_req_pk,pk,32) || !state->snapshot_req_fresh ||
+        !state->has_snapshot || state->snapshot.kind!=3 ||
+        state->snapshot.member!=member || state->snapshot.epoch!=epoch)
+        return 0;
+    survivors=malloc(DIRECTOR_LOG_CAP*sizeof(*survivors));
+    if (!survivors) return 0;
+    old_count=state->log_count;
+    for (i=0;i<old_count;i++) {
+        DirectorStored *entry=&state->log[(state->log_start+i)%
+            DIRECTOR_LOG_CAP];
+        int covered=entry->serial<=state->snapshot_req_cutoff &&
+            entry->member>0 && entry->member<=DIRECTOR_MEMBERS_MAX &&
+            entry->seq && entry->seq<=state->snapshot_req_upto[entry->
+            member];
+        if (covered) free(entry->data);
+        else survivors[count++]=*entry;
+    }
+    free(state->log);
+    state->log=survivors;
+    state->log_start=0;
+    state->log_count=count;
+    state->snapshot_req_pending=0;
+    state->snapshot_req_member=0;
+    state->snapshot_req_tried=0;
+    state->snapshot_req_fresh=0;
+    memset(state->snapshot_req_pk,0,sizeof(state->snapshot_req_pk));
+    room->dirty=1;
     return 1;
 }
 void director_bucket_init(DirectorBucket *bucket, uint64_t now_us) {

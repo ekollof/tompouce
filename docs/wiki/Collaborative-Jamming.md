@@ -32,6 +32,7 @@ finished. Working today:
 - per-slot capability gates for OSC and MIDI output;
 - rooms, owner-signed invites, roles/ACLs, reconnect and opaque persistence;
 - shared-document typing updates, reconnect diffs and focused editor UI sync;
+- room-wide presence relay and director snapshot compaction;
 - native director TLS with certificate verification;
 - invite/owner-link joins (`--join`, `:join`, `/join`) with a consent prompt;
 - owner-key restore from `/o/<room>` links, saved as a 0600 room file;
@@ -39,8 +40,8 @@ finished. Working today:
   a tokenless iframe);
 - the Bakery front door and guides.
 
-Still being built: awareness/snapshot compaction, clock synchronization, the
-web invitation pages, and the Flok bridge. The full design
+Still being built: clock synchronization, the web invitation pages, and the
+Flok bridge. The full design
 brief is [`docs/multiplayer.md`](https://github.com/ekollof/tompouce/blob/master/docs/multiplayer.md);
 `TODO.md` in the repo tracks what is actively being worked on.
 

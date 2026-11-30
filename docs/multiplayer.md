@@ -9,9 +9,10 @@
 
 Status: **work in progress; Jam mode is not close to working.** The standalone
 director, room/eval flow, identity and role gates, persistence, rate limits and
-the shared-document host/wire path and editor integration, native director TLS
-and invite/owner-link joins exist. The clock filter, awareness, the web front
-end and later milestones remain; `TODO.md` is the
+the shared-document host/wire path and editor integration, kind=2 awareness,
+snapshot-request compaction, native director TLS and invite/owner-link joins
+exist. The clock filter, the web front end and later milestones remain;
+`TODO.md` is the
 implementation tracker. This remains a design brief: nothing here exists
 unless it is cited as an existing file or function.
 Target repo: `github.com/ekollof/tompouce`. This brief was written against
@@ -988,7 +989,7 @@ client (through libcurl) before a WebSocket exists.
 | `pong` | `t0` (echo), `t1` (server receive µs), `t2` (server send µs) | |
 | `clock` | `epoch:{c:[n,d], t_us, cps}`, `next?:{c:[n,d], t_us, cps}`, `running:bool`, `seq`, `max_delay_ms?` | Broadcast on every epoch change. `next` announces a scheduled tempo change ahead of its activation. `max_delay_ms` is the director-measured maximum one-way delay over connected members; clients use it for the `lead` computation (§8.7) instead of guessing other members' delays. |
 | `eval` | `slot`, `author` (member id), `eval_seq` (room-global, monotonic), `at_cycle:[n,d]`, `q`, `enc` | The authoritative activation order. |
-| `snapshot_req` | `slot`, `upto:{member:seq,…}` | Sent to the slot owner, or the longest-connected editor for slot 0, when the log for that slot passes its threshold (§9.6). |
+| `snapshot_req` | `slot`, `upto:{member:seq,…}` | Sent to the slot owner, or the longest-connected editor for slot 0, when the log for that slot passes its threshold (§9.6). `upto` freezes the director-observed per-author high-water marks at request time; an unanswered preferred target falls back after 30 seconds (immediately when that owner is offline). |
 | `member_joined` / `member_left` / `member_updated` | member object (with `cert`) | A `profile_update` fan-out is a `member_updated` whose `profile` is the new sealed type-2 record; the plaintext nick never appears. Receivers verify that record's signature against the member's `pk`, so a forged rename is dropped. |
 | `member_kicked` | `member`, `pk`, `kcert`, `epoch_next` | Relayed so every client drops the member from its trusted set before it seals anything else under the old key. |
 | `rekey` | `epoch`, `sealed` (this member's envelope), `osig` | See §14.6. |
@@ -1558,8 +1559,9 @@ The director never interprets CRDT bytes. Per slot it stores:
 
 - `snapshot`: the last `kind=3` blob, ≤ 1 MiB self-hosted and ≤
   `store_slot_bytes` on the public instance (§18.4);
-- `log`: the `kind=1` and `kind=4` updates received after that snapshot, as
-  a ring capped at 1 MiB or 4096 entries.
+- `log`: the `kind=1` and `kind=4` updates received after that snapshot. The
+  current director hard-caps each slot at 256 entries and refuses further
+  updates with `error size`; it never evicts uncheckpointed bytes.
 
 When the log passes half its cap, the director sends `snapshot_req` to the
 slot owner, or to the longest-connected editor for slot 0. The responder
@@ -1568,7 +1570,13 @@ The director **replaces the snapshot and truncates the log only up to the
 `seq` high-water marks the responder had acknowledged** at request time. To
 make that possible, `snapshot_req` carries `upto:{member:seq}` and the
 snapshot includes those updates. Yjs applies updates idempotently and in any
-order, so overlap is harmless.
+order, so overlap is harmless. The request's `upto` map and arrival cutoff are
+frozen together. A responder sends a snapshot only after it has seen every
+listed mark. Compaction removes only pre-request entries covered by those
+marks, so an update that arrives after the request survives even if its
+per-author sequence is lower than the frozen high-water mark. If the preferred
+responder is offline, another writer is asked immediately; an unanswered live
+request falls back after 30 seconds.
 
 Abuse note: every snapshot is signed, and clients check the signer against
 the slot's ACL and certificate roles before applying, so a bad snapshot can
@@ -1686,8 +1694,10 @@ the author hears exactly what the room hears.
    `Y.mergeUpdates` and `Y.encodeStateVectorFromUpdate` are verified in pinned
    Yjs 13.6.33; `test_collab_flow` covers snapshot/log overlap and an
    offline-edit roundtrip, and `test_collab_doc` covers the empty-vector
-   lost-store case. Kind=2 awareness and `snapshot_req` compaction remain
-   deferred.
+   lost-store case. Room-wide kind=2 presence is re-announced after `synced`;
+   it is relay-only and never enters the snapshot/log store. The director's
+   request-scoped `snapshot_req` compaction is covered by the focused collab
+   tests.
 3. The client compares `last_eval` per slot with the composite it has been
    playing. Any newer `eval_seq` is compiled and activated at the next
    scheduler window after compiling (late-join rule). Per-slot author

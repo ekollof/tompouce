@@ -1350,6 +1350,10 @@ typedef struct {
     char nick[64];
     int has_nick;
     int verified; /* member key or certificate chain checks out */
+    uint32_t awareness_client;
+    int has_awareness;
+    uint32_t awareness_seq;
+    int has_awareness_seq;
     int is_owner; /* pk matches the room opk */
     int has_cert;
     uint8_t cert_invite_id[16];
@@ -1438,6 +1442,7 @@ static uint32_t collab_bin_seq=0;
 static uint8_t collab_doc_known[CP_SLOTS_MAX];
 static uint8_t collab_doc_writable[CP_SLOTS_MAX];
 static uint8_t collab_doc_warned[CP_SLOTS_MAX];
+static uint32_t collab_doc_seen[CP_SLOTS_MAX][COLLAB_MAX_MEMBERS+1];
 typedef struct {
     uint8_t **updates;
     size_t *lens;
@@ -1445,6 +1450,16 @@ typedef struct {
 } CollabReplay;
 static CollabReplay collab_replay[CP_SLOTS_MAX];
 static char *collab_doc_pending[CP_SLOTS_MAX];
+#define COLLAB_AWARENESS_STATE_MAX (16u*1024u)
+#define COLLAB_AWARENESS_SEND_INTERVAL 0.1
+#define COLLAB_AWARENESS_HEARTBEAT 15.0
+static char *collab_awareness_local=NULL;
+static uint8_t *collab_awareness_pending=NULL;
+static size_t collab_awareness_pending_len=0;
+static double collab_awareness_last_send=0.0;
+static double collab_awareness_last_heartbeat=0.0;
+static double collab_snapshot_req_at[CP_SLOTS_MAX];
+static int collab_awareness_warned=0;
 static void collab_replay_free_slot(int slot) {
     size_t i;
     CollabReplay *replay;
@@ -1556,6 +1571,8 @@ static void collab_doc_drop_slot(int slot) {
     collab_doc_known[slot]=0;
     collab_doc_writable[slot]=0;
     collab_doc_warned[slot]=0;
+    memset(collab_doc_seen[slot],0,sizeof(collab_doc_seen[slot]));
+    collab_snapshot_req_at[slot]=0.0;
     collab_replay_free_slot(slot);
     free(collab_doc_pending[slot]);
     collab_doc_pending[slot]=NULL;
@@ -1577,6 +1594,16 @@ static int collab_update_empty(const uint8_t *update, size_t len) {
    Transport drops keep docs and queued UI deltas; kind=4 heals the room. */
 static void collab_doc_session_reset(void) {
     int slot;
+    free(collab_awareness_local);
+    collab_awareness_local=NULL;
+    free(collab_awareness_pending);
+    collab_awareness_pending=NULL;
+    collab_awareness_pending_len=0;
+    collab_awareness_last_send=0.0;
+    collab_awareness_last_heartbeat=0.0;
+    memset(collab_snapshot_req_at,0,sizeof(collab_snapshot_req_at));
+    collab_awareness_warned=0;
+    memset(collab_doc_seen,0,sizeof(collab_doc_seen));
     collab_replay_free_all();
     for (slot=0;slot<CP_SLOTS_MAX;slot++) {
         collab_doc_known[slot]=0;
@@ -1953,12 +1980,25 @@ static void collab_verify_member(int at);
 static void collab_member_add(uint32_t id, const uint8_t *pk,
     const char *role, const char *profile_b64) {
     CollabMember *member;
-    int at=collab_member_find(id);
+    int at=collab_member_find(id), slot;
+    int same_identity=at>=0 && !memcmp(collab_members[at].pk,pk,
+        CCR_PK_BYTES);
     if (at<0) {
         if (collab_nmembers>=COLLAB_MAX_MEMBERS) return;
         at=collab_nmembers++;
     }
     member=&collab_members[at];
+    if (!same_identity) {
+        if (member->has_awareness)
+            cd_awareness_remove(member->awareness_client,NULL,0);
+        member->awareness_client=0;
+        member->has_awareness=0;
+        member->awareness_seq=0;
+        member->has_awareness_seq=0;
+        if (id>0 && id<=COLLAB_MAX_MEMBERS)
+            for (slot=0;slot<CP_SLOTS_MAX;slot++)
+                collab_doc_seen[slot][id]=0;
+    }
     member->id=id;
     memcpy(member->pk,pk,CCR_PK_BYTES);
     snprintf(member->role,sizeof(member->role),"%s",role?role:"editor");
@@ -2322,10 +2362,12 @@ static int collab_send_doc_frame(uint8_t kind, int slot, const uint8_t *update,
     size_t enclen=0, frame_len;
     uint8_t *enc=NULL, *frame=NULL;
     uint32_t seq;
-    int ok=0;
+    int ok=0, slot_ok;
+    if (kind==2) slot_ok=slot==(int)CP_AWARENESS_SLOT;
+    else slot_ok=slot>=0 && slot<CP_SLOTS_MAX;
     if (!collab_transport || !collab_joined_flag || !collab_have_roomkey ||
-        !collab_have_keys || slot<0 || slot>=CP_SLOTS_MAX || !update ||
-        !len || len>cap-COLLAB_FRAME_SEAL_OVERHEAD ||
+        !collab_have_keys || !slot_ok || !update || !len ||
+        len>cap-COLLAB_FRAME_SEAL_OVERHEAD ||
         collab_bin_seq==UINT32_MAX) return 0;
     seq=collab_bin_seq+1;
     if (!ccr_seal_frame(collab_sub_frame,collab_roomid,
@@ -2356,15 +2398,112 @@ static int collab_send_doc_frame(uint8_t kind, int slot, const uint8_t *update,
     frame[19]=(uint8_t)enclen;
     memcpy(frame+CP_BIN_HEADER,enc,enclen);
     ok=ctr_send_binary(collab_transport,frame,frame_len);
+    if (ok && kind!=2 && slot>=0 && slot<CP_SLOTS_MAX &&
+        collab_self_member>0 && collab_self_member<=COLLAB_MAX_MEMBERS &&
+        seq>collab_doc_seen[slot][collab_self_member])
+        collab_doc_seen[slot][collab_self_member]=seq;
 done:
     if (enc) sodium_memzero(enc,enclen);
     free(enc);
     free(frame);
     return ok;
 }
-/* Verify and decrypt before parsing CRDT bytes. Unknown authors, ghosts,
-   plaintext debug frames, stale/future epochs and ACL violations fail
-   closed. Kind=2 awareness is deliberately deferred. */
+static int collab_awareness_store_update(const uint8_t *update, size_t len,
+    char *err, size_t errlen) {
+    uint8_t *copy=NULL;
+    if (!update || !len || len>CP_BIN_PAYLOAD_MAX-COLLAB_FRAME_SEAL_OVERHEAD) {
+        collab_fail(err,errlen,"collab: awareness update too large");
+        return 0;
+    }
+    copy=malloc(len);
+    if (!copy) {
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    memcpy(copy,update,len);
+    free(collab_awareness_pending);
+    collab_awareness_pending=copy;
+    collab_awareness_pending_len=len;
+    return 1;
+}
+static int collab_awareness_flush(char *err, size_t errlen) {
+    double now=now_seconds();
+    if (!collab_awareness_pending || !collab_joined_flag ||
+        !collab_synced_flag) return 1;
+    if (now-collab_awareness_last_send<COLLAB_AWARENESS_SEND_INTERVAL)
+        return 1;
+    if (!collab_send_doc_frame(2,(int)CP_AWARENESS_SLOT,
+            collab_awareness_pending,collab_awareness_pending_len)) {
+        collab_fail(err,errlen,"collab: awareness send failed");
+        return 0;
+    }
+    free(collab_awareness_pending);
+    collab_awareness_pending=NULL;
+    collab_awareness_pending_len=0;
+    collab_awareness_last_send=now;
+    return 1;
+}
+static void collab_awareness_pump(void) {
+    double now=now_seconds();
+    char err[128]="";
+    if (!collab_joined_flag || !collab_synced_flag ||
+        !collab_awareness_local) return;
+    if (strcmp(collab_awareness_local,"null") &&
+        now-collab_awareness_last_heartbeat>=COLLAB_AWARENESS_HEARTBEAT) {
+        uint8_t *update=NULL;
+        size_t len=0;
+        if (cd_awareness_set(CD_AWARENESS_SLOT,collab_awareness_local,&update,
+                &len,err,sizeof(err)) &&
+            collab_awareness_store_update(update,len,err,sizeof(err))) {
+            collab_awareness_last_heartbeat=now;
+        }
+        free(update);
+    }
+    if (!collab_awareness_flush(err,sizeof(err)) && !collab_awareness_warned) {
+        log_console("Jam: %s",err[0]?err:"awareness send failed");
+        collab_awareness_warned=1;
+    }
+}
+int collab_awareness_set(const char *json_state, char *err, size_t errlen) {
+    uint8_t *update=NULL;
+    size_t len=0;
+    char *copy;
+    if (!json_state || strnlen(json_state,COLLAB_AWARENESS_STATE_MAX+1)>
+        COLLAB_AWARENESS_STATE_MAX) {
+        collab_fail(err,errlen,"collab: awareness state too large");
+        return 0;
+    }
+    if (!cd_is_open()) {
+        collab_fail(err,errlen,"collab: document runtime is not open");
+        return 0;
+    }
+    if (!cd_awareness_set(CD_AWARENESS_SLOT,json_state,&update,&len,err,
+            errlen)) return 0;
+    copy=strdup(json_state);
+    if (!copy || !collab_awareness_store_update(update,len,err,errlen)) {
+        free(copy);
+        free(update);
+        return 0;
+    }
+    free(update);
+    free(collab_awareness_local);
+    collab_awareness_local=copy;
+    collab_awareness_last_heartbeat=now_seconds();
+    if (!collab_awareness_flush(err,errlen)) return 0;
+    return 1;
+}
+char *collab_awareness_states(char *err, size_t errlen) {
+    char *json=NULL;
+    if (!cd_is_open()) {
+        collab_fail(err,errlen,"collab: document runtime is not open");
+        return NULL;
+    }
+    if (!cd_awareness_states(CD_AWARENESS_SLOT,&json,err,errlen)) return NULL;
+    return json;
+}
+/* Verify and decrypt before parsing CRDT or awareness bytes. Unknown
+   authors, ghosts, plaintext debug frames, stale/future epochs and ACL
+   violations fail closed. */
 static int collab_handle_binary(const uint8_t *frame, size_t len) {
     CpBinHeader hdr;
     const uint8_t *payload=NULL;
@@ -2377,9 +2516,46 @@ static int collab_handle_binary(const uint8_t *frame, size_t len) {
         !collab_have_keys) return 1;
     if (cp_parse_binary(frame,len,&hdr,&payload,&payload_len)!=CP_E_NONE)
         return 1;
-    if (hdr.kind==2) return 1;
-    if ((hdr.flags&CP_BIN_FLAG_PLAINTEXT) || hdr.slot>=CP_SLOTS_MAX ||
-        hdr.epoch!=collab_key_epoch_value) return 1;
+    if (hdr.flags&CP_BIN_FLAG_PLAINTEXT || hdr.epoch!=
+        collab_key_epoch_value) return 1;
+    if (hdr.kind==2) {
+        uint32_t client=0;
+        if (hdr.slot!=CP_AWARENESS_SLOT || hdr.member==collab_self_member)
+            return 1;
+        at=collab_member_find(hdr.member);
+        if (at<0 || !collab_members[at].verified) return 1;
+        if (!hdr.seq) return 1;
+        if (collab_members[at].has_awareness_seq &&
+            (hdr.seq<=collab_members[at].awareness_seq)) return 1;
+        rc=ccr_open_frame(collab_sub_frame,collab_roomid,hdr.epoch,hdr.slot,
+            hdr.kind,hdr.seq,collab_members[at].pk,payload,payload_len,&plain,
+            &plainlen);
+        if (rc!=1 || !plain || !plainlen) {
+            free(plain);
+            return 1;
+        }
+        if (!cd_awareness_apply_checked(CD_AWARENESS_SLOT,plain,plainlen,
+                collab_members[at].has_awareness?
+                &collab_members[at].awareness_client:NULL,&client,NULL,
+                err,sizeof(err))) {
+            if (!collab_awareness_warned) {
+                log_console("Jam: dropped invalid awareness from member %u: %s",
+                    hdr.member,err[0]?err:"invalid update");
+                collab_awareness_warned=1;
+            }
+            free(plain);
+            return 1;
+        }
+        if (!collab_members[at].has_awareness) {
+            collab_members[at].awareness_client=client;
+            collab_members[at].has_awareness=1;
+        }
+        collab_members[at].awareness_seq=hdr.seq;
+        collab_members[at].has_awareness_seq=1;
+        free(plain);
+        return 1;
+    }
+    if (hdr.slot>=CP_SLOTS_MAX) return 1;
     at=collab_member_find(hdr.member);
     if (at<0 || !collab_members[at].verified ||
         !collab_author_may_write(hdr.member,hdr.slot)) return 1;
@@ -2397,6 +2573,9 @@ static int collab_handle_binary(const uint8_t *frame, size_t len) {
             free(plain);
             return -1;
         }
+        if (hdr.member>0 && hdr.member<=COLLAB_MAX_MEMBERS &&
+            hdr.seq>collab_doc_seen[hdr.slot][hdr.member])
+            collab_doc_seen[hdr.slot][hdr.member]=hdr.seq;
         return 1;
     }
     if (!collab_doc_ensure_slot((int)hdr.slot,err,sizeof(err))) {
@@ -2417,6 +2596,9 @@ static int collab_handle_binary(const uint8_t *frame, size_t len) {
         return 1;
     }
     collab_doc_warned[hdr.slot]=0;
+    if (hdr.member>0 && hdr.member<=COLLAB_MAX_MEMBERS &&
+        hdr.seq>collab_doc_seen[hdr.slot][hdr.member])
+        collab_doc_seen[hdr.slot][hdr.member]=hdr.seq;
     if (!collab_doc_stash_deltas((int)hdr.slot,deltas)) {
         log_console("Jam: UI delta queue full for slot %u",hdr.slot);
         free(deltas);
@@ -2518,6 +2700,39 @@ slot_fail:
        for a slot deleted while this client was offline. */
     for (slot=0;slot<CP_SLOTS_MAX;slot++)
         if (collab_doc_known[slot] && !listed[slot]) collab_doc_drop_slot(slot);
+    return 1;
+}
+static int collab_handle_snapshot_req(const cJSON *obj) {
+    const cJSON *item=cJSON_GetObjectItemCaseSensitive(obj,"slot");
+    uint32_t members[CP_MEMBERS_MAX], seqs[CP_MEMBERS_MAX];
+    size_t count=0, i;
+    double now=now_seconds();
+    int slot;
+    uint8_t *snapshot=NULL;
+    size_t len=0;
+    char err[256]="";
+    if (!collab_joined_flag || !collab_synced_flag ||
+        !cJSON_IsNumber(item) || item->valuedouble<0 ||
+        item->valuedouble>=CP_SLOTS_MAX ||
+        item->valuedouble!=(double)(int)item->valuedouble) return 1;
+    slot=(int)item->valuedouble;
+    if (!cp_get_upto(obj,"upto",members,seqs,CP_MEMBERS_MAX,&count) ||
+        !collab_can_write(slot) || !collab_doc_known[slot]) return 1;
+    for (i=0;i<count;i++)
+        if (members[i]>COLLAB_MAX_MEMBERS ||
+            !collab_doc_seen[slot][members[i]] ||
+            collab_doc_seen[slot][members[i]]<seqs[i]) return 1;
+    if (now-collab_snapshot_req_at[slot]<30.0) return 1;
+    collab_snapshot_req_at[slot]=now;
+    if (!cd_snapshot(slot,&snapshot,&len,err,sizeof(err))) {
+        log_console("Jam: snapshot request for slot %d failed: %s",slot,
+            err[0]?err:"no reason");
+        return 1;
+    }
+    if (!collab_send_doc_frame(3,slot,snapshot,len))
+        log_console("Jam: snapshot response for slot %d could not be sent",
+            slot);
+    free(snapshot);
     return 1;
 }
 static int collab_handle_eval(cJSON *obj) {
@@ -2663,6 +2878,15 @@ static int collab_handle_text(cJSON *obj) {
         if (!cJSON_IsNumber(mid)) return 1;
         at=collab_member_find((uint32_t)mid->valuedouble);
         if (at>=0) {
+            if (collab_members[at].has_awareness)
+                cd_awareness_remove(collab_members[at].awareness_client,
+                    NULL,0);
+            collab_members[at].has_awareness=0;
+            collab_members[at].awareness_client=0;
+            /* Keep awareness_seq: a replayed pre-leave frame must not be
+               accepted as a fresh first sighting after the state is
+               cleared. It resets only on explicit leave/room change or a
+               re-keyed member identity. */
             collab_members[at].has_nick=0;
             collab_members[at].nick[0]=0;
         }
@@ -2688,6 +2912,9 @@ static int collab_handle_text(cJSON *obj) {
         collab_apply_room_object(room);
         return 1;
     }
+    if (!strcmp(name,"snapshot_req")) {
+        return collab_handle_snapshot_req(obj);
+    }
     if (!strcmp(name,"synced")) {
         if (collab_synced_flag) return 1;
         if (!collab_finish_sync(obj)) {
@@ -2695,6 +2922,7 @@ static int collab_handle_text(cJSON *obj) {
             return -1;
         }
         collab_synced_flag=1;
+        collab_awareness_pump();
         return 1;
     }
     if (!strcmp(name,"ack")) {
@@ -2737,10 +2965,12 @@ int collab_poll(int timeout_ms) {
     CpMsg msg;
     int rc;
     if (!collab_transport) return -1;
+    collab_awareness_pump();
     rc=collab_recv_frame(&text,&bin,&binlen,timeout_ms);
     if (rc<=0) {
         free(text);
         free(bin);
+        collab_awareness_pump();
         return rc;
     }
     if (bin) {
@@ -3240,6 +3470,30 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         collab_fail(err,errlen,"collab: document runtime unavailable");
         collab_session_reset();
         return 0;
+    }
+    if (!cd_awareness_reset(err,errlen)) {
+        cJSON_Delete(joined);
+        collab_fail(err,errlen,"collab: awareness runtime unavailable");
+        collab_session_reset();
+        return 0;
+    }
+    free(collab_awareness_pending);
+    collab_awareness_pending=NULL;
+    collab_awareness_pending_len=0;
+    collab_awareness_last_heartbeat=now_seconds();
+    if (collab_awareness_local) {
+        uint8_t *update=NULL;
+        size_t len=0;
+        if (!cd_awareness_set(CD_AWARENESS_SLOT,collab_awareness_local,&update,
+                &len,err,sizeof(err)) ||
+            !collab_awareness_store_update(update,len,err,errlen)) {
+            free(update);
+            cJSON_Delete(joined);
+            collab_fail(err,errlen,"collab: awareness restore failed");
+            collab_session_reset();
+            return 0;
+        }
+        free(update);
     }
     slots=cJSON_GetObjectItemCaseSensitive(joined,"slots");
     if (cJSON_IsArray(slots)) {

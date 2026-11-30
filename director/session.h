@@ -17,6 +17,7 @@ struct CpTx {
 typedef struct {
     struct lws *wsi;
     int phase;
+    int joined;
     uint64_t connected_us;
     uint64_t last_rx_us;
     uint8_t challenge[32];

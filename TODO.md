@@ -1358,9 +1358,17 @@ green, docs updated. Milestones map to brief §19 phases.
       drops, and offline edits converge on the peer. `test_collab_flow`
       covers drop/resume/offline-edit kind=4; `test_collab_doc` covers the
       empty-state-vector lost-store heal.
-- [ ] Kind=2 awareness wire delivery and `snapshot_req` compaction remain
-      deferred (the `cd_awareness_*` host API and opaque director store
-      exist; the director does not yet request or truncate snapshots).
+- [x] Kind=2 awareness wire delivery: dedicated room-wide awareness doc,
+      bounded single-record validation, full-u32 member/client binding,
+      listener relay without persistence, 10 Hz coalescing, 15 s heartbeat,
+      reconnect reannounce and member-left cleanup. Director `snapshot_req`
+      compaction freezes `upto` plus an arrival cutoff, preserves later
+      low-sequence updates, falls back after 30 seconds and refuses updates
+      at the 256-entry hard cap instead of evicting. `test_collab_doc`,
+      `test_collab_proto`, `test_collab_crypto` and `test_collab_loopback`
+      cover the wire, crypto, relay and compaction boundaries; `test_collab_flow`
+      covers the live client `snapshot_req` flood/answer/verify round-trip
+      with suffix cleanup.
 - [x] Director native TLS (`--cert`/`--key`), client certificate chain and
       hostname verification (never disabled), optional mTLS
       (`--client-ca` + client cert/key), and plaintext refused on non-loopback

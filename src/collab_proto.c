@@ -172,6 +172,42 @@ int cp_get_bool(const void *obj, const char *key, int *value) {
     *value=cJSON_IsTrue(item);
     return 1;
 }
+/* snapshot_req.upto is an object mapping canonical decimal member ids to
+   u32 sequence high-water marks. Unknown/departed member ids are allowed;
+   only the map shape and the protocol's 16-member bound are checked. */
+int cp_get_upto(const void *obj, const char *key, uint32_t *members,
+    uint32_t *seqs, size_t cap, size_t *count) {
+    const cJSON *map=field(obj,key), *entry;
+    size_t n=0;
+    if (count) *count=0;
+    if (!cJSON_IsObject(map) || !members || !seqs || !count || !cap)
+        return 0;
+    cJSON_ArrayForEach(entry,map) {
+        const char *text=entry->string;
+        uint32_t id=0;
+        size_t j;
+        if (!text || !*text || strlen(text)>10 || n>=cap ||
+            !cJSON_IsNumber(entry) || !isfinite(entry->valuedouble) ||
+            entry->valuedouble<0 || entry->valuedouble>4294967295.0 ||
+            floor(entry->valuedouble)!=entry->valuedouble) return 0;
+        for (j=0;text[j];j++) {
+            unsigned digit;
+            if (text[j]<'0' || text[j]>'9') return 0;
+            digit=(unsigned)(text[j]-'0');
+            if ((!j && text[j]=='0' && text[j+1]) ||
+                id>(UINT32_MAX-digit)/10u) return 0;
+            id=id*10u+digit;
+        }
+        if (!id) return 0;
+        for (j=0;j<n;j++) if (members[j]==id) return 0;
+        members[n]=id;
+        seqs[n]=(uint32_t)entry->valuedouble;
+        n++;
+    }
+    if (!n) return 0;
+    *count=n;
+    return 1;
+}
 int cp_get_double(const void *obj, const char *key, double *value) {
     const cJSON *item=field(obj,key);
     if (!cJSON_IsNumber(item) || !isfinite(item->valuedouble)) return 0;

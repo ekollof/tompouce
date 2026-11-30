@@ -942,6 +942,139 @@ int main(void) {
         free(plain);
         plain=NULL;
     }
+    /* Live snapshot_req compaction: Bob floods slot 0 past half the
+       director log cap, the director asks Alice (longest-connected editor),
+       Alice auto-answers with kind=3, and Bob verifies the seal. */
+    {
+        const int shadow=14;
+        uint8_t *update=NULL, *enc=NULL, *frame=NULL, *plain=NULL;
+        uint8_t nonce[24];
+        size_t update_len=0, enclen=0, frame_len=0, plainlen=0;
+        const uint8_t *payload=NULL;
+        size_t payload_len=0, pos;
+        CpBinHeader hdr;
+        int i, tries, got_snap=0;
+        char *drain=NULL;
+        for (i=0;i<130;i++) {
+            char ch[2]={(char)('a'+(i%26)),0};
+            char *cur=cd_text(shadow,err,sizeof(err));
+            size_t cur_len=0;
+            CHECK(cur!=NULL,"flood base");
+            cur_len=strlen(cur);
+            free(cur);
+            CHECK(cd_apply_local(shadow,cur_len,cur_len,ch,&update,
+                &update_len,err,sizeof(err)),"flood edit");
+            for (pos=0;pos<sizeof(nonce);pos++)
+                nonce[pos]=(uint8_t)(i+pos);
+            CHECK(ccr_seal_frame_nonce(bob_frame,TEST_ROOM,0,0,1,
+                ++bob_bin_seq,bob_pk,bob_sk,nonce,update,update_len,&enc,
+                &enclen),"flood seal");
+            frame=raw_make_binary(1,0,0,bob_bin_seq,0,enc,enclen,
+                &frame_len);
+            CHECK(frame!=NULL,"flood frame");
+            CHECK(raw_send(&bob,frame,frame_len,1),"flood send");
+            free(update);
+            update=NULL;
+            free(enc);
+            enc=NULL;
+            free(frame);
+            frame=NULL;
+            /* Keep Alice's high-water marks current so the director's
+               first snapshot_req is answerable: one relay per send plus
+               room for async control frames. */
+            CHECK(collab_poll(1000)>=0,"flood poll");
+            CHECK(collab_poll(100)!=0 || 1,"flood tick");
+        }
+        /* Drain until Alice has applied every flood update. */
+        for (i=0;i<300;i++) {
+            char *cur=collab_doc_text(0);
+            size_t want=9+130;
+            int done=0;
+            if (cur) {
+                done=strlen(cur)>=want;
+                free(cur);
+            }
+            if (done) break;
+            CHECK(collab_poll(1000)>=0,"flood drain");
+        }
+        {
+            char *cur=collab_doc_text(0);
+            CHECK(cur && strlen(cur)>=9+130,"alice caught up");
+            free(cur);
+        }
+        for (tries=0;tries<80 && !got_snap;tries++) {
+            uint8_t *bin=NULL;
+            size_t bin_len=0;
+            CHECK(collab_poll(1000)>=0,"snapshot poll");
+            bin=raw_expect_binary(&bob,&bin_len,2000);
+            if (!bin) continue;
+            if (cp_parse_binary(bin,bin_len,&hdr,&payload,&payload_len)==
+                CP_E_NONE && hdr.kind==3 && hdr.slot==0 && hdr.member==1) {
+                CHECK(ccr_open_frame(bob_frame,TEST_ROOM,hdr.epoch,
+                    hdr.slot,hdr.kind,hdr.seq,alice_pk,payload,payload_len,
+                    &plain,&plainlen)==1,"snapshot seal verifies");
+                CHECK(plainlen>0,"snapshot nonempty");
+                got_snap=1;
+                free(plain);
+                plain=NULL;
+            }
+            free(bin);
+        }
+        CHECK(got_snap,"alice answers snapshot_req with kind=3");
+        while (collab_doc_deltas(0,&drain)) free(drain);
+        /* Restore the pre-flood base so later offline/undo assertions see
+           the documented text: Alice deletes the flood suffix, Bob applies
+           the relayed kind=1 to his shadow replica. */
+        CHECK(collab_submit_edit(0,9,9+130,"",err,sizeof(err)),
+            "flood cleanup edit");
+        {
+            int cleaned=0;
+            for (tries=0;tries<30 && !cleaned;tries++) {
+                char *cur=NULL;
+                CHECK(collab_poll(1000)>=0,"cleanup poll");
+                cur=collab_doc_text(0);
+                if (cur && !strcmp(cur,"A\303\247\360\237\230\200BS"))
+                    cleaned=1;
+                free(cur);
+                if (cleaned) break;
+            }
+            CHECK(cleaned,"alice cleaned flood suffix");
+            for (tries=0;tries<30;tries++) {
+                uint8_t *bin=NULL;
+                size_t bin_len=0;
+                bin=raw_expect_binary(&bob,&bin_len,2000);
+                if (!bin) continue;
+                if (cp_parse_binary(bin,bin_len,&hdr,&payload,
+                        &payload_len)==CP_E_NONE && hdr.kind==1 &&
+                    hdr.slot==0 && hdr.member==1) {
+                    uint8_t *cplain=NULL;
+                    size_t cplainlen=0;
+                    char *cdeltas=NULL;
+                    CHECK(ccr_open_frame(bob_frame,TEST_ROOM,hdr.epoch,
+                        hdr.slot,hdr.kind,hdr.seq,alice_pk,payload,
+                        payload_len,&cplain,&cplainlen)==1,
+                        "cleanup seal verifies");
+                    CHECK(cd_apply_remote(shadow,cplain,cplainlen,&cdeltas,
+                        err,sizeof(err)),"shadow applies cleanup");
+                    free(cdeltas);
+                    free(cplain);
+                    free(bin);
+                    break;
+                }
+                free(bin);
+            }
+            {
+                char *cur=collab_doc_text(0);
+                char *sh=cd_text(shadow,err,sizeof(err));
+                CHECK(cur && sh && !strcmp(cur,sh) &&
+                    !strcmp(cur,"A\303\247\360\237\230\200BS"),
+                    "cleanup converged");
+                free(cur);
+                free(sh);
+            }
+        }
+        while (collab_doc_deltas(0,&drain)) free(drain);
+    }
     /* Solos override: owner switches soloing off, both branches play;
        back on, only the solo branch plays. */
     fprintf(stderr,"flow: solos off send\n");

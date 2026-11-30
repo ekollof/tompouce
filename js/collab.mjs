@@ -16,8 +16,13 @@
  */
 import * as Y from 'yjs';
 import * as awareness from 'y-protocols/awareness';
+import * as decoding from 'lib0/decoding';
+import { TextEncoder } from './text-encoding.mjs';
 
 const TEXT_KEY = 't';
+const AWARENESS_SLOT = 0xffff;
+const AWARENESS_STATE_MAX = 16 * 1024;
+const utf8 = new TextEncoder();
 const docs = new Map();
 const undos = new Map();
 const aware = new Map();
@@ -27,18 +32,161 @@ function docFor(id, create) {
   let entry = docs.get(id);
   if (!entry && create) {
     const doc = new Y.Doc();
-    const text = doc.getText(TEXT_KEY);
-    const pending = [];
-    text.observe((event) => {
-      pending.push(event.delta);
-    });
-    entry = { doc, text, pending };
+    if (id === AWARENESS_SLOT) {
+      entry = { doc };
+      aware.set(id, new awareness.Awareness(doc));
+    } else {
+      const text = doc.getText(TEXT_KEY);
+      const pending = [];
+      text.observe((event) => {
+        pending.push(event.delta);
+      });
+      entry = { doc, text, pending };
+      undos.set(id, new Y.UndoManager(text, { captureTimeout: 0 }));
+      aware.set(id, new awareness.Awareness(doc));
+      deltas.set(id, pending);
+    }
     docs.set(id, entry);
-    undos.set(id, new Y.UndoManager(text, { captureTimeout: 0 }));
-    aware.set(id, new awareness.Awareness(doc));
-    deltas.set(id, pending);
   }
   return entry || null;
+}
+
+function dropDoc(id) {
+  const entry = docs.get(id);
+  if (entry) {
+    undos.get(id)?.destroy();
+    entry.doc.destroy();
+  }
+  docs.delete(id);
+  undos.delete(id);
+  aware.delete(id);
+  deltas.delete(id);
+}
+
+function boundedJSON(value) {
+  const stack = [{ value, depth: 1 }];
+  let nodes = 0;
+  while (stack.length) {
+    const item = stack.pop();
+    if (++nodes > 256 || item.depth > 8) return false;
+    if (!item.value || typeof item.value !== 'object') continue;
+    const children = Array.isArray(item.value) ? item.value : Object.values(item.value);
+    for (const child of children) stack.push({ value: child, depth: item.depth + 1 });
+  }
+  return true;
+}
+
+function nickOK(value) {
+  if (typeof value !== 'string') return false;
+  const bytes = utf8.encode(value);
+  if (!bytes.length || bytes.length > 32) return false;
+  let cols = 0;
+  for (const ch of value) {
+    const point = ch.codePointAt(0);
+    if (point < 0x20 || (point >= 0x7f && point <= 0x9f) ||
+        point === 0x061c || point === 0x200e || point === 0x200f ||
+        (point >= 0x202a && point <= 0x202e) ||
+        (point >= 0x2066 && point <= 0x2069) || point === 0xfeff ||
+        (point >= 0xfff9 && point <= 0xfffb)) return false;
+    if ((point >= 0x0300 && point <= 0x036f) ||
+        (point >= 0x1ab0 && point <= 0x1aff) ||
+        (point >= 0x1dc0 && point <= 0x1dff) ||
+        (point >= 0x20d0 && point <= 0x20ff) ||
+        (point >= 0xfe20 && point <= 0xfe2f)) continue;
+    if ((point >= 0x1100 && point <= 0x115f) ||
+        (point >= 0x2e80 && point <= 0xa4cf) ||
+        (point >= 0xac00 && point <= 0xd7a3) ||
+        (point >= 0xf900 && point <= 0xfaff) ||
+        (point >= 0xfe10 && point <= 0xfe19) ||
+        (point >= 0xfe30 && point <= 0xfe6f) ||
+        (point >= 0xff00 && point <= 0xff60) ||
+        (point >= 0xffe0 && point <= 0xffe6) ||
+        (point >= 0x1f300 && point <= 0x1faff) ||
+        (point >= 0x20000 && point <= 0x3fffd)) cols += 2;
+    else cols += 1;
+    if (cols > 24) return false;
+  }
+  return true;
+}
+
+function awarenessStateOK(state) {
+  if (state === null) return true;
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return false;
+  const allowed = new Set(['nick', 'name', 'color', 'slot', 'anchor', 'head', 'cursor']);
+  if (Object.keys(state).some((key) => !allowed.has(key))) return false;
+  let encoded;
+  try { encoded = utf8.encode(JSON.stringify(state)); }
+  catch { return false; }
+  if (encoded.length > AWARENESS_STATE_MAX || !boundedJSON(state)) return false;
+  if (('nick' in state && !nickOK(state.nick)) ||
+      ('name' in state && !nickOK(state.name))) return false;
+  if ('color' in state) {
+    const color = state.color;
+    if (typeof color === 'string') {
+      const bytes = utf8.encode(color);
+      if (!bytes.length || bytes.length > 64 || /[\u0000-\u001f\u007f-\u009f]/.test(color)) return false;
+    } else if (!Number.isInteger(color) || color < 0 || color > 255) return false;
+  }
+  if ('slot' in state && (!Number.isInteger(state.slot) || state.slot < 0 || state.slot > 15)) return false;
+  if ('cursor' in state && (!Array.isArray(state.cursor) || state.cursor.length !== 2 ||
+      state.cursor.some((n) => !Number.isInteger(n) || n < 0 || n > 0x7fffffff))) return false;
+  for (const key of ['anchor', 'head']) {
+    if (key in state && state[key] !== null &&
+        (!state[key] || typeof state[key] !== 'object' || Array.isArray(state[key]))) return false;
+  }
+  return true;
+}
+
+function decodeAwareness(update) {
+  const bytes = update instanceof Uint8Array ? update : new Uint8Array(update);
+  const decoder = decoding.createDecoder(bytes);
+  const count = decoding.readVarUint(decoder);
+  if (count < 1 || count > 64) throw new Error('awareness record count');
+  const records = [];
+  for (let i = 0; i < count; i++) {
+    const clientID = decoding.readVarUint(decoder);
+    const clock = decoding.readVarUint(decoder);
+    const text = decoding.readVarString(decoder);
+    if (!Number.isSafeInteger(clientID) || clientID > 0xffffffff ||
+        !Number.isSafeInteger(clock) || utf8.encode(text).length > AWARENESS_STATE_MAX) {
+      throw new Error('awareness record bounds');
+    }
+    const state = JSON.parse(text);
+    if (!awarenessStateOK(state)) throw new Error('awareness state schema');
+    records.push({ clientID, state });
+  }
+  if (decoder.pos !== bytes.length) throw new Error('awareness trailing bytes');
+  return records;
+}
+
+function applyAwareness(id, update, expectedClient, single) {
+  const aw = aware.get(id) || (() => { docFor(id, true); return aware.get(id); })();
+  const records = decodeAwareness(update);
+  if (single && records.length !== 1) throw new Error('one awareness record required');
+  const record = records[0];
+  if (expectedClient !== null &&
+      (!Number.isInteger(expectedClient) || expectedClient < 0 || expectedClient > 0xffffffff)) {
+    throw new Error('awareness expected client');
+  }
+  if (expectedClient !== null && record.clientID !== expectedClient) {
+    throw new Error('awareness author mismatch');
+  }
+  if (record.clientID === aw.clientID) throw new Error('remote local awareness');
+  const res = { added: [], updated: [], removed: [] };
+  const handler = (changes) => {
+    res.added = Array.from(changes.added || []);
+    res.updated = Array.from(changes.updated || []);
+    res.removed = Array.from(changes.removed || []);
+  };
+  aw.on('change', handler);
+  try {
+    awareness.applyAwarenessUpdate(aw, update instanceof Uint8Array ? update : new Uint8Array(update), 'remote');
+  } finally {
+    aw.off('change', handler);
+  }
+  res.client = records.length === 1 ? record.clientID : 0;
+  res.active = records.length === 1 ? record.state !== null : false;
+  return res;
 }
 
 function takeDeltas(id) {
@@ -78,19 +226,13 @@ globalThis.__collab = {
   },
   /* Drop any state and start a fresh doc for slot id. */
   create(id) {
-    docs.delete(id);
-    undos.delete(id);
-    aware.delete(id);
-    deltas.delete(id);
+    dropDoc(id);
     docFor(id, true);
     return true;
   },
   /* Forget a slot doc (slot deleted). Missing docs are a no-op. */
   drop(id) {
-    docs.delete(id);
-    undos.delete(id);
-    aware.delete(id);
-    deltas.delete(id);
+    dropDoc(id);
     return true;
   },
   /* Replace [a,b) with text; returns the update bytes for this edit. */
@@ -167,22 +309,26 @@ globalThis.__collab = {
   },
   /* Awareness: set local presence; returns the awareness update bytes. */
   awarenessSet(id, state) {
+    if (!awarenessStateOK(state === undefined ? null : state)) {
+      throw new Error('awareness state schema');
+    }
     const aw = aware.get(id) || (() => { docFor(id, true); return aware.get(id); })();
     aw.setLocalState(state === undefined ? null : state);
     return awareness.encodeAwarenessUpdate(aw, [aw.clientID]);
   },
-  /* Awareness: apply a remote update; returns {added,updated,removed}. */
+  /* Awareness: fully validate before applying; returns change IDs. */
   awarenessApply(id, update) {
-    const aw = aware.get(id) || (() => { docFor(id, true); return aware.get(id); })();
-    const res = { added: [], updated: [], removed: [] };
-    const handler = (changes) => {
-      res.added = Array.from(changes.added || []);
-      res.updated = Array.from(changes.updated || []);
-      res.removed = Array.from(changes.removed || []);
-    };
-    aw.once('change', handler);
-    awareness.applyAwarenessUpdate(aw, update instanceof Uint8Array ? update : new Uint8Array(update), 'remote');
-    return res;
+    return applyAwareness(id, update, null, false);
+  },
+  /* Wire path: exactly one record, bound to the authenticated member. */
+  awarenessApplyChecked(id, update, expectedClient) {
+    return applyAwareness(id, update, expectedClient, true);
+  },
+  awarenessRemove(id, clientID) {
+    const aw = aware.get(id);
+    if (!aw || clientID === aw.clientID) return false;
+    awareness.removeAwarenessStates(aw, [clientID], 'member-left');
+    return true;
   },
   /* Awareness: current remote presence states as {clientID: state}. */
   awarenessStates(id) {

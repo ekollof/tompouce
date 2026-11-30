@@ -21,6 +21,7 @@
 #define CP_ROOM_ID_LEN 26
 #define CP_MEMBERS_MAX 16
 #define CP_SLOTS_MAX 16
+#define CP_AWARENESS_SLOT 0xffffu
 #define CP_ROOMS_MAX 256
 #define CP_WS_CLOSE_POLICY 1008
 #define CP_WS_CLOSE_OVERSIZE 1009
@@ -66,6 +67,10 @@ int cp_get_string(const void *obj, const char *key, const char **value,
 int cp_get_room_id(const void *obj, const char *key, const char **value);
 int cp_get_u32(const void *obj, const char *key, uint32_t *value);
 int cp_get_bool(const void *obj, const char *key, int *value);
+/* snapshot_req.upto member→sequence map; canonical nonzero decimal keys,
+   integer u32 values, at most cap distinct entries. */
+int cp_get_upto(const void *obj, const char *key, uint32_t *members,
+    uint32_t *seqs, size_t cap, size_t *count);
 int cp_get_double(const void *obj, const char *key, double *value);
 /* Cycle pair [numerator, denominator]; denominator must be one of
    1,2,4,8,16,32,64 and the numerator an integer in [0, 2^53). */

@@ -66,6 +66,9 @@ typedef struct {
     uint32_t seq;
     uint16_t epoch;
     uint8_t kind;
+    /* Runtime-only arrival order. Persistence reload assigns fresh order;
+       snapshot requests never survive a director restart. */
+    uint64_t serial;
 } DirectorStored;
 typedef struct {
     int used;
@@ -74,6 +77,16 @@ typedef struct {
     DirectorStored *log;
     unsigned log_start;
     unsigned log_count;
+    uint64_t next_log_serial;
+    int snapshot_req_pending;
+    uint32_t snapshot_req_member;
+    uint8_t snapshot_req_pk[32];
+    uint16_t snapshot_req_epoch;
+    uint64_t snapshot_req_us;
+    uint64_t snapshot_req_cutoff;
+    uint32_t snapshot_req_upto[DIRECTOR_MEMBERS_MAX+1];
+    uint32_t snapshot_req_tried;
+    int snapshot_req_fresh;
     /* Sealed slot name as sent, owner member id, room-wide mute. */
     char *name_enc;
     uint32_t owner;
@@ -180,10 +193,19 @@ double director_cycle_at(const DirectorRoom *room, uint64_t now_us);
    lead = max(250 ms, max member delay + 350 ms), capped at 1 s. */
 void director_activation_at(const DirectorRoom *room, uint64_t now_us,
     uint64_t *num, unsigned *den, uint64_t *act_us);
-/* Opaque store: replace snapshot (kind 3) or append to the log. */
+/* Opaque store: replace snapshot (kind 3) or append to the log. Returns
+   1 on success, 0 on invalid input/allocation failure, -1 when the log is
+   at its hard cap. Only kinds 1/4 enter the log. */
 int director_store_frame(DirectorRoom *room, unsigned slot, uint32_t member,
     uint32_t seq, uint16_t epoch, uint8_t kind, const uint8_t *payload,
     size_t len, int is_snapshot);
+int director_store_needs_snapshot(const DirectorRoom *room, unsigned slot);
+int director_store_begin_snapshot(DirectorRoom *room, unsigned slot,
+    uint32_t member, const uint8_t pk[32], uint16_t epoch, uint64_t now_us);
+/* Call after installing the responder's snapshot. Matching target, key
+   epoch and frozen arrival cutoff are required before any truncation. */
+int director_store_finish_snapshot(DirectorRoom *room, unsigned slot,
+    uint32_t member, const uint8_t pk[32], uint16_t epoch);
 /* Token buckets: 1 control and 64 binary tokens per second, burst 256
    control / 8192 binary. Callers pass the member bucket when authed, the
    session bucket before that. */

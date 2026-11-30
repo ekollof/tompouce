@@ -128,6 +128,11 @@ char *collab_doc_text(int slot);
    local step to undo/redo; sends the resulting update as kind=1 when online. */
 int collab_doc_undo(int slot, char *err, size_t errlen);
 int collab_doc_redo(int slot, char *err, size_t errlen);
+/* Room-wide ephemeral presence. State is a bounded JSON object with
+   nick/name, color, slot and anchor/head (or cursor), or "null" to clear.
+   Updates coalesce offline and are re-announced after reconnect. */
+int collab_awareness_set(const char *json_state, char *err, size_t errlen);
+char *collab_awareness_states(char *err, size_t errlen);
 /* 1 while a joined or resumable room session owns shared documents. */
 int collab_session_remembered(void);
 /* Editor-facing write check: current ACL while joined, last remembered ACL
@@ -301,6 +306,13 @@ static inline int collab_eval_send(int slot, const char *body, char *err,
 }
 static inline int collab_poll(int timeout_ms) {
     (void)timeout_ms; return 0;
+}
+static inline int collab_awareness_set(const char *json_state, char *err,
+    size_t errlen) {
+    (void)json_state; (void)err; (void)errlen; return 0;
+}
+static inline char *collab_awareness_states(char *err, size_t errlen) {
+    (void)err; (void)errlen; return NULL;
 }
 static inline uint64_t collab_last_eval_seq(void) { return 0; }
 static inline uint32_t collab_self_id(void) { return 0; }

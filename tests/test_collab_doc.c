@@ -63,6 +63,27 @@ static char *slurp(const char *path) {
     return text;
 }
 
+static size_t test_varuint(uint8_t *out, size_t at, uint32_t value) {
+    do {
+        uint8_t byte=(uint8_t)(value&0x7fu);
+        value>>=7;
+        if (value) byte|=0x80;
+        out[at++]=byte;
+    } while (value);
+    return at;
+}
+static size_t test_awareness_update(uint8_t *out, size_t cap,
+    uint32_t client, const char *state) {
+    size_t len=strlen(state), at=0;
+    assert(cap>=len+16);
+    at=test_varuint(out,at,1);
+    at=test_varuint(out,at,client);
+    at=test_varuint(out,at,1);
+    at=test_varuint(out,at,(uint32_t)len);
+    memcpy(out+at,state,len);
+    return at+len;
+}
+
 static void fail_exception(JSContext *ctx, const char *what) {
     JSValue error=JS_GetException(ctx);
     const char *message=JS_ToCString(ctx,error);
@@ -305,6 +326,88 @@ static void test_c_api(void) {
     assert(states && strstr(states,"\"ann\""));
     free(states);
     states=NULL;
+    /* Checked wire application binds one client id, rejects a different
+       author identity and validates the whole update before mutation. */
+    {
+        uint32_t client=0, other=0, expected=0;
+        uint8_t *other_update=NULL, high_update[64];
+        size_t other_len=0, high_len=0;
+        char *before=NULL;
+        assert(cd_slot_create(12,err,sizeof(err)));
+        assert(cd_awareness_client(12)!=cd_awareness_client(5));
+        assert(cd_awareness_set(12,"{\"nick\":\"mallory\"}",&other_update,
+            &other_len,err,sizeof(err)));
+        assert(cd_awareness_set(5,"{\"nick\":\"ann\"}",&update,&update_len,
+            err,sizeof(err)));
+        assert(cd_awareness_apply_checked(6,update,update_len,NULL,&client,
+            NULL,err,sizeof(err)));
+        assert(client!=0);
+        /* Trailing bytes are rejected before apply. */
+        {
+            uint8_t *bad=malloc(update_len+1);
+            assert(bad);
+            memcpy(bad,update,update_len);
+            bad[update_len]=0;
+            assert(!cd_awareness_apply_checked(6,bad,update_len+1,
+                &client,NULL,NULL,err,sizeof(err)));
+            free(bad);
+        }
+        assert(!cd_awareness_apply_checked(6,other_update,other_len,
+            &client,NULL,NULL,err,sizeof(err)));
+        assert(cd_awareness_states(6,&before,err,sizeof(err)));
+        assert(before && !strstr(before,"mallory"));
+        free(before);
+        before=NULL;
+        free(other_update);
+        other_update=NULL;
+        free(update);
+        update=NULL;
+        assert(cd_awareness_set(5,"null",&update,&update_len,err,
+            sizeof(err)));
+        assert(cd_awareness_apply_checked(6,update,update_len,&client,
+            &other,NULL,err,sizeof(err)));
+        assert(other==client);
+        free(update);
+        update=NULL;
+        assert(cd_awareness_states(6,&states,err,sizeof(err)));
+        assert(states && !strstr(states,"\"ann\""));
+        free(states);
+        states=NULL;
+        /* Client ids are full u32 values, not signed host integers. */
+        expected=0xfedcba98u;
+        high_len=test_awareness_update(high_update,sizeof(high_update),
+            expected,"{\"nick\":\"wide\"}");
+        assert(cd_awareness_apply_checked(6,high_update,high_len,NULL,
+            &other,NULL,err,sizeof(err)));
+        assert(other==expected);
+        other=expected;
+        assert(cd_awareness_apply_checked(6,high_update,high_len,&other,
+            &other,NULL,err,sizeof(err)));
+        assert(other==expected);
+        other=expected-1;
+        assert(!cd_awareness_apply_checked(6,high_update,high_len,&other,
+            NULL,NULL,err,sizeof(err)));
+    }
+    /* Room-wide presence uses its own doc and can be reset independently. */
+    assert(cd_awareness_reset(err,sizeof(err)));
+    assert(cd_awareness_set(CD_AWARENESS_SLOT,"{\"nick\":\"room\"}",
+        &update,&update_len,err,sizeof(err)));
+    assert(update && update_len>0);
+    free(update);
+    update=NULL;
+    assert(cd_awareness_states(CD_AWARENESS_SLOT,&states,err,sizeof(err)));
+    assert(states && strstr(states,"\"room\""));
+    free(states);
+    states=NULL;
+    assert(cd_awareness_reset(err,sizeof(err)));
+    assert(cd_awareness_states(CD_AWARENESS_SLOT,&states,err,sizeof(err)));
+    assert(states && !strstr(states,"\"room\""));
+    free(states);
+    states=NULL;
+    /* A malformed local state is rejected without replacing the old one. */
+    assert(!cd_awareness_set(CD_AWARENESS_SLOT,"{\"nick\":\"x\",\"bad\":1}",
+        &update,&update_len,err,sizeof(err)));
+    assert(!update && !update_len);
     /* An empty state vector means "diff the whole doc", which is what a
        reconnect uses when the director lost its opaque store. */
     assert(cd_slot_create(9,err,sizeof(err)));

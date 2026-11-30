@@ -17,6 +17,14 @@
     for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
     return true;
   }
+  function throws(fn, pattern, what) {
+    try { fn(); }
+    catch (error) {
+      if (pattern.test(String(error?.message || error))) return;
+      throw error;
+    }
+    throw new Error('collab sync FAILED: ' + what + ' (did not throw)');
+  }
   function assertText(id, want, what) {
     const got = C.text(id);
     if (got !== want) {
@@ -136,6 +144,75 @@
   const remotes2 = Object.keys(C.awarenessStates('q')).filter((k) => k !== self);
   assert(remotes2.length === 1 && C.awarenessStates('q')[remotes2[0]].cursor[0] === 0,
     'presence refreshes');
+  const annClient = C.awarenessClient('p');
+  const checked = C.awarenessApplyChecked('q', aup2, null);
+  assert(checked.client === annClient && checked.active, 'checked presence accepts first sighting');
+  assert(C.awarenessApplyChecked('q', aup2, annClient).client === annClient,
+    'checked presence binds full-width author');
+  throws(() => C.awarenessApplyChecked('q', aup2, annClient + 1),
+    /awareness author mismatch/, 'checked presence rejects another client');
+  const trailing = new Uint8Array(aup2.length + 1);
+  trailing.set(aup2);
+  throws(() => C.awarenessApplyChecked('q', trailing, annClient),
+    /awareness trailing bytes/, 'checked presence rejects trailing bytes');
+  throws(() => C.awarenessApplyChecked('q', aup2, -1),
+    /awareness expected client/, 'checked presence rejects signed sentinel');
+  function awarenessUpdate(records) {
+    const out = [];
+    const uint = (value) => {
+      do {
+        let byte = value & 0x7f;
+        value = Math.floor(value / 128);
+        if (value) byte |= 0x80;
+        out.push(byte);
+      } while (value);
+    };
+    uint(records.length);
+    for (const [clientID, state] of records) {
+      const text = JSON.stringify(state);
+      uint(clientID); uint(1); uint(text.length);
+      for (let i = 0; i < text.length; i++) out.push(text.charCodeAt(i));
+    }
+    return new Uint8Array(out);
+  }
+  const wideClient = 0xfedcba98;
+  const wideUpdate = awarenessUpdate([[wideClient, { name: 'wide' }]]);
+  assert(C.awarenessApplyChecked('q', wideUpdate, null).client === wideClient,
+    'checked presence accepts a u32 client above INT32_MAX');
+  throws(() => C.awarenessApplyChecked('q', wideUpdate, wideClient - 1),
+    /awareness author mismatch/, 'checked presence rejects high-id mismatch');
+  const beforeWide = JSON.stringify(C.awarenessStates('q'));
+  const multiUpdate = awarenessUpdate([
+    [wideClient, { name: 'changed' }], [wideClient + 1, { name: 'other' }],
+  ]);
+  throws(() => C.awarenessApplyChecked('q', multiUpdate, null),
+    /one awareness record required/, 'checked presence requires exactly one record');
+  assert(JSON.stringify(C.awarenessStates('q')) === beforeWide,
+    'multi-record rejection does not mutate presence');
+  const invalidState = awarenessUpdate([[wideClient + 2, { bad: 1 }]]);
+  throws(() => C.awarenessApplyChecked('q', invalidState, null),
+    /awareness state schema/, 'checked presence rejects unknown state fields');
+  assert(JSON.stringify(C.awarenessStates('q')) === beforeWide,
+    'schema rejection does not mutate presence');
+  const tooMany = awarenessUpdate(Array.from({ length: 65 },
+    (_, i) => [wideClient + i, { name: 'n' + i }]));
+  throws(() => C.awarenessApplyChecked('q', tooMany, null),
+    /awareness record count/, 'checked presence bounds record count');
+  const tooWide = awarenessUpdate([[0x100000000, { name: 'wide' }]]);
+  throws(() => C.awarenessApplyChecked('q', tooWide, null),
+    /awareness record bounds/, 'checked presence bounds client id');
+  const localUpdate = awarenessUpdate([[C.awarenessClient('q'), { name: 'self' }]]);
+  throws(() => C.awarenessApplyChecked('q', localUpdate, null),
+    /remote local awareness/, 'checked presence rejects local client injection');
+  assert(JSON.stringify(C.awarenessStates('q')) === beforeWide,
+    'rejected presence never mutates state');
+  C.create(0xffff);
+  C.awarenessSet(0xffff, { nick: 'room', color: 3, slot: 0 });
+  assert(Object.values(C.awarenessStates(0xffff)).some((s) => s.nick === 'room'),
+    'room-wide awareness doc');
+  C.create(0xffff);
+  assert(!Object.values(C.awarenessStates(0xffff)).some((s) => s.nick === 'room'),
+    'room-wide awareness reset');
 
   /* 8. Slot lifecycle. */
   C.open('a');

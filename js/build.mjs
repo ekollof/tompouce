@@ -25,6 +25,19 @@ const result = await build({
 });
 await writeFile('dist/runtime.js', result.outputFiles[0].contents);
 await writeFile('dist/completions.h', await completionHeader(result.outputFiles[0].text));
+/* Jam Mode shared-document bundle (docs/multiplayer.md §9, §18). Built
+   the same way as the query bundle and committed next to it. The banner
+   shims WebCrypto randomness for QuickJS, which has no `crypto` global;
+   lib0 reads it at import time (client ids only, never key material). */
+const collabPrelude = 'if(typeof globalThis.crypto==="undefined"){globalThis.crypto={getRandomValues:function(a){for(var i=0;i<a.length;i++)a[i]=(Math.random()*4294967296)>>>0;return a}};}' +
+  'if(typeof globalThis.setInterval==="undefined"){var __cid=1;globalThis.setInterval=function(){return __cid++};globalThis.clearInterval=function(){}}';
+const collab = await build({
+  entryPoints: ['collab.mjs'], bundle: true, format: 'iife', platform: 'browser',
+  target: 'es2022', minify: true, write: false, legalComments: 'inline',
+  define: { 'process.env.NODE_ENV': '"production"' },
+  banner: { js: collabPrelude },
+});
+await writeFile('dist/collab.js', collab.outputFiles[0].contents);
 await import('./reference.mjs');
 
 const lock = JSON.parse(await readFile('package-lock.json', 'utf8'));

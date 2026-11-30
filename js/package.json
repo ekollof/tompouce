@@ -3,14 +3,21 @@
   "license": "AGPL-3.0-or-later",
   "private": true,
   "type": "module",
-  "scripts": {"build": "node build.mjs"},
+  "scripts": {
+    "build": "node build.mjs"
+  },
   "dependencies": {
     "@kabelsalat/core": "0.4.0",
     "@kabelsalat/lib": "0.4.1",
     "@strudel/core": "1.2.6",
     "@strudel/mini": "1.2.6",
     "@strudel/tonal": "1.2.6",
-    "@strudel/transpiler": "1.2.6"
+    "@strudel/transpiler": "1.2.6",
+    "lib0": "0.2.120",
+    "y-protocols": "1.0.7",
+    "yjs": "13.6.33"
   },
-  "devDependencies": {"esbuild": "0.25.12"}
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
 }

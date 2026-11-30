@@ -166,6 +166,13 @@ int collab_room_cycle_now(double *c);
 double collab_room_cps_now(void);
 int collab_room_epoch_changed(void);
 void collab_room_epoch_ack(void);
+/* Manual output-latency trim in ms, persisted per backend in collab.json
+   (§8.5 L_user, bounded to ±500). Total output latency in microseconds:
+   measured backend latency or the 20 ms default when unknown, plus trim. */
+int collab_latency_trim_ms(void);
+int collab_latency_set_trim(int ms, char *err, size_t errlen);
+void collab_latency_reload(void);
+double collab_latency_total_us(void);
 /* Status-line clock segment (§12.3): "…" while syncing/unfitted, "⚠"
    past 25 ms epsilon or 200 ppm drift, else "⇄" plus ±epsilon.
    Returns 0 when not joined. */
@@ -382,6 +389,12 @@ static inline int collab_room_cycle_now(double *c) {
 static inline double collab_room_cps_now(void) { return 0.5; }
 static inline int collab_room_epoch_changed(void) { return 0; }
 static inline void collab_room_epoch_ack(void) {}
+static inline int collab_latency_trim_ms(void) { return 0; }
+static inline int collab_latency_set_trim(int ms, char *err, size_t errlen) {
+    (void)ms; (void)err; (void)errlen; return 0;
+}
+static inline void collab_latency_reload(void) {}
+static inline double collab_latency_total_us(void) { return 20000.0; }
 static inline int collab_clock_status(char *buf, size_t cap) {
     (void)buf; (void)cap; return 0;
 }

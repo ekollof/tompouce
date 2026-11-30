@@ -41,6 +41,7 @@ if(WITH_COLLAB)
     tompouce_test(collab_room)
     tompouce_test(collab_crypto)
     tompouce_test(collab_flow)
+    tompouce_test(collab_latency)
     tompouce_test(collab_link)
     target_compile_definitions(test_collab_link PRIVATE
         "TOMPOUCE_BIN=\"$<TARGET_FILE:tompouce>\"")

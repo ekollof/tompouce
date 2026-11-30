@@ -905,7 +905,7 @@ static int schedule_live_javascript(double now) {
         if (!track->collab_clock && trusted && cps>0) {
             double c_now=0.0, anchor=0.0, a_at=0.0;
             if (collab_room_cycle_now(&c_now) &&
-                collab_audio_time_for_cycle(floor(c_now),0.0,&a_at)) {
+                collab_audio_time_for_cycle(floor(c_now),collab_latency_total_us(),&a_at)) {
                 anchor=floor(c_now);
                 seconds=1.0/cps;
                 anchor_cycle=anchor;
@@ -919,13 +919,13 @@ static int schedule_live_javascript(double now) {
             double a_target=0.0, slew=0.0, e_ms=0.0;
             int epoch_changed=collab_room_epoch_changed();
             int dec=CC_CORRECT_NONE;
-            if (collab_audio_time_for_cycle(begin,0.0,&a_target)) {
+            if (collab_audio_time_for_cycle(begin,collab_latency_total_us(),&a_target)) {
                 e_ms=(phase-a_target)*1000.0;
                 dec=collab_correct_window(e_ms,epoch_changed,&slew);
             }
             if (dec==CC_CORRECT_REANCHOR) {
                 double anchor=floor(begin)+1.0, at=0.0;
-                if (collab_audio_time_for_cycle(anchor,0.0,&at)) {
+                if (collab_audio_time_for_cycle(anchor,collab_latency_total_us(),&at)) {
                     double rcps=collab_room_cps_now();
                     if (rcps>0) seconds=1.0/rcps;
                     anchor_cycle=anchor;

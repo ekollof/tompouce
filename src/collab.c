@@ -8,6 +8,7 @@
 #include "javascript.h"
 #include "track.h"
 #include "audio.h"
+#include "audio_output.h"
 #include <cjson/cJSON.h>
 #include <ctype.h>
 #include <errno.h>
@@ -860,6 +861,166 @@ static void collab_consent_load(void) {
 }
 void collab_consent_reload(void) {
     collab_consent_load();
+}
+/* --- output-latency trim (§8.5 L_user): manual per-backend milliseconds,
+   persisted in collab.json under "latency_trim". Bounded to ±500 ms. */
+#define COLLAB_TRIM_MIN_MS (-500)
+#define COLLAB_TRIM_MAX_MS 500
+#define COLLAB_TRIM_BACKENDS 8
+typedef struct {
+    char backend[32];
+    int ms;
+    int used;
+} CollabTrim;
+static CollabTrim collab_trims[COLLAB_TRIM_BACKENDS];
+static int collab_trim_loaded=0;
+/* Total-latency cache generation: bumped by set_trim so a trim change
+   takes effect on the next query instead of waiting out the 1 s TTL. */
+static unsigned collab_latency_gen=0;
+static const char *collab_trim_backend(void) {
+    const char *name=audio_output_name();
+    return name&&*name?name:"default";
+}
+static int collab_trim_slot(const char *backend) {
+    int i, free_at=-1;
+    for (i=0;i<COLLAB_TRIM_BACKENDS;i++) {
+        if (collab_trims[i].used && !strcmp(collab_trims[i].backend,
+                backend)) return i;
+        if (!collab_trims[i].used && free_at<0) free_at=i;
+    }
+    return free_at;
+}
+static void collab_trim_load(void) {
+    char path[1100], *text=NULL;
+    cJSON *root=NULL, *obj=NULL, *entry=NULL;
+    int i;
+    for (i=0;i<COLLAB_TRIM_BACKENDS;i++) {
+        collab_trims[i].used=0;
+        collab_trims[i].ms=0;
+        collab_trims[i].backend[0]=0;
+    }
+    collab_trim_loaded=1;
+    if (!collab_json_path(path,sizeof(path))) return;
+    text=collab_read_file(path,NULL);
+    if (!text) return;
+    root=cJSON_Parse(text);
+    free(text);
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        return;
+    }
+    obj=cJSON_GetObjectItemCaseSensitive(root,"latency_trim");
+    if (cJSON_IsObject(obj)) {
+        cJSON_ArrayForEach(entry,obj) {
+            const char *name=entry->string;
+            double v;
+            int at;
+            if (!name || !*name ||
+                strlen(name)>=sizeof(collab_trims[0].backend) ||
+                !cJSON_IsNumber(entry)) continue;
+            v=entry->valuedouble;
+            if (!isfinite(v) || v<COLLAB_TRIM_MIN_MS ||
+                v>COLLAB_TRIM_MAX_MS || floor(v)!=v) continue;
+            at=collab_trim_slot(name);
+            if (at<0) continue;
+            snprintf(collab_trims[at].backend,
+                sizeof(collab_trims[at].backend),"%s",name);
+            collab_trims[at].ms=(int)v;
+            collab_trims[at].used=1;
+        }
+    }
+    cJSON_Delete(root);
+}
+void collab_latency_reload(void) {
+    collab_trim_load();
+    collab_latency_gen++;
+}
+int collab_latency_trim_ms(void) {
+    const char *backend;
+    int i;
+    if (!collab_trim_loaded) collab_trim_load();
+    backend=collab_trim_backend();
+    for (i=0;i<COLLAB_TRIM_BACKENDS;i++)
+        if (collab_trims[i].used &&
+            !strcmp(collab_trims[i].backend,backend))
+            return collab_trims[i].ms;
+    return 0;
+}
+int collab_latency_set_trim(int ms, char *err, size_t errlen) {
+    cJSON *root=NULL, *obj=NULL, *item=NULL;
+    char backend[32];
+    int at, old_ms=0, old_used=0;
+    if (ms<COLLAB_TRIM_MIN_MS || ms>COLLAB_TRIM_MAX_MS) {
+        collab_fail(err,errlen,"collab: trim must be -500..500 ms");
+        return 0;
+    }
+    if (!collab_trim_loaded) collab_trim_load();
+    snprintf(backend,sizeof(backend),"%s",collab_trim_backend());
+    at=collab_trim_slot(backend);
+    if (at<0) {
+        collab_fail(err,errlen,"collab: trim table full");
+        return 0;
+    }
+    old_ms=collab_trims[at].ms;
+    old_used=collab_trims[at].used;
+    snprintf(collab_trims[at].backend,sizeof(collab_trims[at].backend),"%s",
+        backend);
+    collab_trims[at].ms=ms;
+    collab_trims[at].used=1;
+    root=collab_json_load();
+    if (!root) {
+        collab_fail(err,errlen,"collab: cannot load collab.json");
+        goto fail;
+    }
+    obj=cJSON_GetObjectItemCaseSensitive(root,"latency_trim");
+    if (!cJSON_IsObject(obj)) {
+        obj=cJSON_CreateObject();
+        if (!obj) {
+            cJSON_Delete(root);
+            collab_fail(err,errlen,"collab: out of memory");
+            goto fail;
+        }
+        cJSON_AddItemToObject(root,"latency_trim",obj);
+    }
+    cJSON_DeleteItemFromObject(obj,backend);
+    item=cJSON_CreateNumber((double)ms);
+    if (!item) {
+        cJSON_Delete(root);
+        collab_fail(err,errlen,"collab: out of memory");
+        goto fail;
+    }
+    cJSON_AddItemToObject(obj,backend,item);
+    if (!collab_json_write(root)) {
+        collab_fail(err,errlen,"collab: cannot write collab.json");
+        goto fail;
+    }
+    collab_latency_gen++;
+    return 1;
+fail:
+    collab_trims[at].ms=old_ms;
+    collab_trims[at].used=old_used;
+    return 0;
+}
+/* Total output latency in microseconds (§8.5): measured backend latency
+   or the 20 ms default when unknown, plus the manual per-backend trim.
+   Cached for 1 s: backend queries can block (Pulse round trip), and the
+   generator asks every iteration. Trim changes bump the generation and
+   take effect on the next query. */
+double collab_latency_total_us(void) {
+    static double cached_total=20000.0;
+    static double cached_at=-1.0;
+    static unsigned cached_gen=0;
+    double now=now_seconds();
+    if (cached_at>=0.0 && now-cached_at<1.0 &&
+        cached_gen==collab_latency_gen) return cached_total;
+    {
+        double out=audio_output_latency_seconds();
+        if (!isfinite(out) || out<0) out=0.020;
+        cached_total=out*1000000.0+(double)collab_latency_trim_ms()*1000.0;
+    }
+    cached_at=now;
+    cached_gen=collab_latency_gen;
+    return cached_total;
 }
 int collab_join_host_allowed(const char *host) {
     int i;

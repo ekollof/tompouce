@@ -4897,7 +4897,7 @@ static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
     if (!sub) {
-        log_console("usage: /collab status|join <link>|host|leave|reconnect|allow|deny|tempo|solos|grant|invite|join-invite|slot|quantum|lock");
+        log_console("usage: /collab status|join <link>|host|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock");
         return;
     }
     if (!strcmp(sub,"status")) {
@@ -4999,6 +4999,34 @@ static void collab_command(char *save) {
             snprintf(status_msg,sizeof(status_msg),"tempo %.3g requested",
                 cps);
         else log_console("tempo failed: %s",err[0]?err:"no reason");
+        return;
+    }
+    if (!strcmp(sub,"latency")) {
+        char *arg=strtok_r(NULL," \t",&save);
+        char *end=NULL;
+        long ms;
+        if (!arg) {
+            log_console("Jam: output latency %.1fms (backend %.1fms + trim %+dms)",
+                collab_latency_total_us()/1000.0,
+                collab_latency_total_us()/1000.0-
+                (double)collab_latency_trim_ms(),
+                collab_latency_trim_ms());
+            return;
+        }
+        if (strtok_r(NULL," \t",&save)) {
+            log_console("usage: /collab latency [ms -500..500]");
+            return;
+        }
+        errno=0;
+        ms=strtol(arg,&end,10);
+        if (end==arg || *end || errno || ms<-500 || ms>500) {
+            log_console("usage: /collab latency [ms -500..500]");
+            return;
+        }
+        if (collab_latency_set_trim((int)ms,err,sizeof(err)))
+            snprintf(status_msg,sizeof(status_msg),"latency trim %+ldms",
+                ms);
+        else log_console("latency failed: %s",err[0]?err:"no reason");
         return;
     }
     if (!strcmp(sub,"solos")) {
@@ -5307,7 +5335,7 @@ static void collab_command(char *save) {
         else log_console("lock failed: %s",err[0]?err:"no reason");
         return;
     }
-    log_console("usage: /collab status|join <link>|host|leave|reconnect|allow|deny|tempo|solos|grant|invite|join-invite|slot|quantum|lock");
+    log_console("usage: /collab status|join <link>|host|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock");
 }
 #endif
 

@@ -33,6 +33,12 @@ int audio_output_queue_depth(void);
 int audio_output_adjust_latency(int direction);
 /* Human-readable current latency/queue setting, e.g. "OpenAL 256x2 11.6ms". */
 const char *audio_output_latency_label(void);
+/* Measured output latency in seconds, or NaN when unknown (§8.5 L_out).
+   OpenAL reports its exact buffer math; JACK/ALSA read the PortAudio
+   stream info; PulseAudio queries the server under its mainloop lock;
+   PipeWire reads the graph delay under its thread loop. Inactive,
+   unmeasured or negative readings are NaN: the caller falls back. */
+double audio_output_latency_seconds(void);
 /* Compact queue setting for F4, e.g. "256x2 11.6ms" or "native". */
 const char *audio_output_queue_label(void);
 

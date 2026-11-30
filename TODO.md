@@ -1419,14 +1419,26 @@ green, docs updated. Milestones map to brief §19 phases.
       unit-tested; generator (m,a) sampling, S(c)->m(S)->a(m) mapping,
       anchor alignment and per-window correction (dead band, capped slew,
       re-anchor incl. tempo epochs) wired with `test_collab_flow`
-      alignment and tempo re-anchor round-trips; status UI,
-      `L_out`/`L_user`, tempo `next`-epoch scheduling, `ping_req` and
-      soak still pending).
+      alignment and tempo re-anchor round-trips; status UI wired;
+      tempo `next`-epoch scheduling, `ping_req` and soak still pending).
 - [x] Status-line `±ε` and the F4 block: `collab_clock_status()` segment
       (`…` syncing/unfitted, `⚠` past 25 ms epsilon or 200 ppm drift, else
       `⇄` plus ±epsilon) in the Jam status text, clock/audio lines in
       `/collab status`, and a Jam clock line in the F4 state pane.
       `test_collab_flow` asserts the live `⇄` segment.
+- [x] `L_out` + `L_user` plumbing (§8.5): new
+      `audio_output_latency_seconds()` (OpenAL exact buffer math,
+      JACK/ALSA via `Pa_GetStreamInfo`, PulseAudio via server query under
+      the mainloop lock, PipeWire graph delay under its thread loop; NaN
+      when inactive/unmeasured/negative), ±500 ms per-backend trim in
+      `collab.json` with `/collab latency [ms]` management, and
+      `collab_latency_total_us()` (measured or 20 ms default, plus trim,
+      1 s cache with prompt trim invalidation); the generator schedules
+      against `a_sch` with the real total. `test_audio_output` covers
+      NaN-when-idle plus the PortAudio accept/negative/closed matrix via
+      fakes; new `test_collab_latency` covers trim bounds/persistence/
+      reload/total math; `test_collab_flow` covers a +50 ms trim round-trip
+      end to end.
 - [ ] Director-sent `ping_req`/`pong` round (replaces untrusted client-`t0`
       sampling), min-filter smoothing, 1 s lead cap retained.
 - [ ] Acceptance: `test_collab_clock`, netem matrix (§17.3), 30-minute soak

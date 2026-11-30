@@ -1136,6 +1136,20 @@ int main(void) {
             CHECK(fabs((a1-a1late)-0.02)<1e-6,"latency compensation exact");
             fprintf(stderr,"flow: a_sch(1e6) %.3f audio-sec\n",a1);
         }
+        /* Output-latency trim: shifts the fallback total by exactly the
+           trim and restores cleanly (no backend here: 20 ms default). */
+        {
+            double base=collab_latency_total_us();
+            char err[128]="";
+            CHECK(collab_latency_set_trim(50,err,sizeof(err)),"trim set");
+            CHECK(collab_latency_trim_ms()==50,"trim reads back");
+            CHECK(fabs(collab_latency_total_us()-(base+50000.0))<1.0,
+                "trim shifts total by 50 ms");
+            CHECK(collab_latency_set_trim(0,err,sizeof(err)),"trim reset");
+            CHECK(collab_latency_trim_ms()==0,"trim cleared");
+            CHECK(fabs(collab_latency_total_us()-base)<1.0,
+                "total restored");
+        }
         /* Anchor alignment under a real-time clock: reset the audio
            history (manual ticks are not a consistent clock), then pace
            the generator with the wall clock so (m,a) stay consistent.

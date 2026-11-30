@@ -10,6 +10,7 @@
 #define Pa_AbortStream fake_pa_abort
 #define Pa_CloseStream fake_pa_close
 #define Pa_IsStreamActive fake_pa_active
+#define Pa_GetStreamInfo fake_pa_stream_info
 #define Pa_GetErrorText fake_pa_error
 #include "../src/audio_output.c"
 #include <assert.h>
@@ -59,6 +60,11 @@ PaError fake_pa_start(PaStream *stream) { assert(stream); return start_error; }
 PaError fake_pa_abort(PaStream *stream) { assert(stream); return paNoError; }
 PaError fake_pa_close(PaStream *stream) { assert(stream); closed_count++; return paNoError; }
 PaError fake_pa_active(PaStream *stream) { return stream ? 1 : 0; }
+static PaStreamInfo fake_info;
+const PaStreamInfo *fake_pa_stream_info(PaStream *stream) {
+    assert(stream==&stream_cookie);
+    return &fake_info;
+}
 const char *fake_pa_error(PaError error) { (void)error; return "test failure"; }
 
 static int attempts[4], closes[4], succeeded=-1;
@@ -86,6 +92,8 @@ static void sine_render(float *out, unsigned long frames) {
 
 int main(void) {
     test_named_targets();
+    /* No backend selected yet: measured latency is unknown. */
+    assert(!isfinite(audio_output_latency_seconds()));
     size_t n=sizeof(output_drivers)/sizeof(*output_drivers);
 #ifdef HAVE_OPENAL
     assert(!strcmp(output_drivers[n-2].name,"ALSA") && !strcmp(output_drivers[n-1].name,"OpenAL"));
@@ -114,7 +122,16 @@ int main(void) {
     channels=2; open_error=paDeviceUnavailable; assert(!alsa_open()); portaudio_close();
     open_error=0; start_error=paDeviceUnavailable; before=closed_count;
     assert(!jack_open()); portaudio_close(); assert(closed_count==before+1 && last_host==paJACK);
-    start_error=0; assert(alsa_open() && opened_rate==SR && last_host==paALSA); portaudio_close();
+    start_error=0; assert(alsa_open() && opened_rate==SR && last_host==paALSA);
+    /* JACK/ALSA report the PortAudio stream latency; negative or missing
+       info and a closed stream read as unknown. */
+    fake_info.outputLatency=0.25;
+    assert(audio_output_latency_seconds()==0.25);
+    fake_info.outputLatency=-1.0;
+    assert(!isfinite(audio_output_latency_seconds()));
+    fake_info.outputLatency=0.25;
+    portaudio_close();
+    assert(!isfinite(audio_output_latency_seconds()));
     assert(initialized_count==terminated_count+1); /* One initialization failed. */
 #ifdef HAVE_SAMPLERATE
     format_error=paInvalidSampleRate;

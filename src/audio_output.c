@@ -8,6 +8,8 @@
 #include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
+#include <math.h>
 #include <errno.h>
 #ifdef TOMPOUCE_RENDER_PROFILE
 #include <time.h>
@@ -942,6 +944,52 @@ const char *audio_output_queue_label(void) {
     }
 #endif
     return "native";
+}
+double audio_output_latency_seconds(void) {
+#ifdef HAVE_OPENAL
+    if (selected && !strcmp(selected->name,"OpenAL")) {
+        if (!openal_active()) return NAN;
+        return (double)openal_frames*(double)openal_buffer_count/SR;
+    }
+#endif
+    if (selected && !strcmp(selected->name,"PulseAudio")) {
+#ifdef HAVE_PULSE
+        if (native_pulse.stream && native_pulse.loop &&
+            atomic_load(&native_pulse.active)) {
+            pa_usec_t usec=0;
+            int negative=0, rc;
+            pa_threaded_mainloop_lock(native_pulse.loop);
+            rc=pa_stream_get_latency(native_pulse.stream,&usec,&negative);
+            pa_threaded_mainloop_unlock(native_pulse.loop);
+            if (rc==0 && !negative) return (double)usec/1000000.0;
+        }
+#endif
+        return NAN;
+    }
+    if (selected && !strcmp(selected->name,"PipeWire")) {
+#ifdef HAVE_PIPEWIRE
+        if (native_pw.stream && native_pw.loop &&
+            atomic_load(&native_pw.active)) {
+            struct pw_time time;
+            int rc;
+            memset(&time,0,sizeof(time));
+            pw_thread_loop_lock(native_pw.loop);
+            rc=pw_stream_get_time_n(native_pw.stream,&time,sizeof(time));
+            pw_thread_loop_unlock(native_pw.loop);
+            if (rc>=0 && time.rate.num>0 && time.delay>=0)
+                return (double)time.delay*(double)time.rate.denom/
+                    (double)time.rate.num;
+        }
+#endif
+        return NAN;
+    }
+    if (pa_output && portaudio_active()) {
+        const PaStreamInfo *info=Pa_GetStreamInfo(pa_output);
+        if (info && isfinite(info->outputLatency) &&
+            info->outputLatency>=0)
+            return info->outputLatency;
+    }
+    return NAN;
 }
 
 int audio_output_start(AudioOutputRender render, unsigned long frames) {

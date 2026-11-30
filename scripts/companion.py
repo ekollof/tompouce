@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import secrets
 import socket
+import stat
 import subprocess
 import shutil
 import sys
@@ -22,6 +23,8 @@ def main():
     parser.add_argument("--open", action="store_true", help="open a Chromium tab")
     parser.add_argument("--hydra", action="store_true", help="serve the bounded audio visualizer only")
     parser.add_argument("--parent-pid", type=int, help="exit if the launching engine exits")
+    parser.add_argument("--room-assets", help="root for /assets/<room>/ files "
+                        "(default: <XDG_CONFIG_HOME or ~/.config>/tompouce/room-assets)")
     parser.add_argument("--mcp-token-stdin", action="store_true", help="read the engine capability from a private stdin pipe")
     args = parser.parse_args()
     if not 1 <= args.mcp_port <= 65535 or not 0 <= args.port <= 65535:
@@ -34,6 +37,18 @@ def main():
     token = secrets.token_urlsafe(32)
     style_nonce = secrets.token_urlsafe(24)
     assets = Path(__file__).resolve().parent.parent / "web"
+    config_home = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    room_assets = Path(args.room_assets or (Path(config_home) / "tompouce" / "room-assets")).resolve()
+    # Unveil-style boundary: only these extensions may leave the room
+    # directory, and never as executable/HTML content.
+    asset_types = {".wav": "audio/wav", ".mp3": "audio/mpeg",
+                   ".flac": "audio/flac", ".ogg": "audio/ogg",
+                   ".png": "image/png", ".jpg": "image/jpeg",
+                   ".jpeg": "image/jpeg", ".webp": "image/webp",
+                   ".gif": "image/gif", ".json": "application/json"}
+    room_re = re.compile(r"^[a-z2-7]{26}$")
+    file_re = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+    asset_max = 8 * 1024 * 1024
     tools = {"music_get_status", "music_get_code", "music_get_console", "music_debug",
              "music_health", "music_play", "music_stop", "music_evaluate",
              "music_set_bpm", "music_set_code"}
@@ -88,9 +103,47 @@ def main():
         def host_ok(self):
             return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
 
+        def room_asset(self, path):
+            """Serve one file under /assets/<room>/, confined to the
+            room directory. No traversal, symlinks, hidden names or
+            executable types; 404 for anything else."""
+            raw = path.partition("?")[0]
+            if not raw.startswith("/assets/"):
+                return None
+            parts = raw[len("/assets/"):].split("/")
+            if len(parts) != 2 or not room_re.fullmatch(parts[0]):
+                return False, None, None
+            name = parts[1]
+            if (".." in name or name.startswith(".") or
+                    not file_re.fullmatch(name) or
+                    Path(name).suffix.lower() not in asset_types):
+                return False, None, None
+            try:
+                room_dir = room_assets / parts[0]
+                if room_dir.is_symlink() or not room_dir.is_dir():
+                    return False, None, None
+                room_dir = room_dir.resolve()
+                if room_dir.parent != room_assets:
+                    return False, None, None
+                asset = room_dir / name
+                info = asset.lstat()
+                if not stat.S_ISREG(info.st_mode) or info.st_size > asset_max:
+                    return False, None, None
+                return True, asset.read_bytes(), asset_types[Path(name).suffix.lower()]
+            except (OSError, ValueError):
+                return False, None, None
+
         def do_GET(self):
             if not self.host_ok():
                 self.send(403, b'{"error":"host refused"}')
+                return
+            served = self.room_asset(self.path)
+            if served is not None:
+                allowed, content, kind = served
+                if not allowed:
+                    self.send(404, b'{}')
+                else:
+                    self.send(200, content, kind, "room-asset")
                 return
             files = {"/": ("index.html", "text/html; charset=utf-8"),
                      "/companion.js": ("companion.js", "text/javascript"),

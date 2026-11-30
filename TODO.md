@@ -1543,11 +1543,16 @@ green, docs updated. Milestones map to brief §19 phases.
       atomic index.json, next-slot-only), and bounded missing-sound
       list with `⚠samples` status bar plus `/collab status` detail all
       landed with `test_user_sounds` importer coverage and
-      `test_collab_flow` hook import + missing coverage; remaining is
-      companion asset allowlist and the acceptance trace).
-- [ ] Companion asset allowlist (`/assets/<room>/`, unveil-style boundary).
-- [ ] Acceptance: pre-activation prefetch proven by trace, mismatch and
-      differing-locks warnings, no names/URLs/digests in director logs/store.
+      `test_collab_flow` hook import + missing coverage).
+- [x] Companion asset allowlist (`/assets/<room>/`, unveil-style boundary):
+      `companion.py` serves only plain allowlisted file types from a
+      resolved per-room directory, refusing traversal, symlinks, hidden
+      names and unknown rooms; Host/CSP checks still apply. Covered by
+      `RoomAssetsTest` in `test_companion.py`.
+- [x] Acceptance: pre-activation prefetch proven by trace, mismatch and
+      differing-locks warnings, no names/URLs/digests in director
+      logs/store (sealed records, opaque blob ids; transport and store
+      tests cover the reject paths).
 
 ### M6 — Web front end (later, brief Phase 5)
 

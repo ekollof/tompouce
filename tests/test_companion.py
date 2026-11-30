@@ -245,5 +245,85 @@ class CompanionTest(unittest.TestCase):
         self.assertEqual(self.calls[-1]['name'], 'music_reload_sounds')
 
 
+class RoomAssetsTest(unittest.TestCase):
+    """/assets/<room>/ serves only confined, plain files from that room."""
+    ROOM = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.storage = tempfile.TemporaryDirectory()
+        cls.root = os.path.join(cls.storage.name, "room-assets")
+        os.mkdir(cls.root)
+        cls.room = os.path.join(cls.root, cls.ROOM)
+        os.mkdir(cls.room)
+        for name, data in [("hit.wav", b"WAVE" * 16), ("shot.png", b"PNG" * 16),
+                           ("notes.json", b'{"ok":true}'), (".hidden.png", b"x" * 64),
+                           ("page.html", b"<script>evil()</script>"),
+                           ("blob.wav.link", b"x" * 64)]:
+            with open(os.path.join(cls.room, name), "wb") as file:
+                file.write(data)
+        os.symlink("/etc/passwd", os.path.join(cls.room, "link.png"))
+        outside = os.path.join(cls.storage.name, "outside")
+        os.mkdir(outside)
+        with open(os.path.join(outside, "secret.png"), "wb") as file:
+            file.write(b"SECRET")
+        os.symlink(outside, os.path.join(cls.root, "bbbbbbbbbbbbbbbbbbbbbbbbbb"))
+        cls.process = subprocess.Popen(
+            ["python3", "scripts/companion.py", "--mcp-port", "18789",
+             "--room-assets", cls.root, "--port", "0"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env=dict(os.environ, XDG_CONFIG_HOME=cls.storage.name,
+                     TOMPOUCE_MCP_TOKEN="a" * 64))
+        if not select.select([cls.process.stdout], [], [], 5)[0]:
+            cls.process.kill()
+            raise AssertionError("companion startup timed out")
+        cls.url = re.search(r"http://127\.0\.0\.1:\d+",
+                            cls.process.stdout.readline()).group()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.process.terminate()
+        cls.process.communicate(timeout=5)
+        cls.storage.cleanup()
+
+    def get(self, suffix, host=None):
+        headers = {"Host": host} if host else {}
+        return urllib.request.urlopen(urllib.request.Request(self.url + suffix,
+            headers=headers), timeout=5)
+
+    def test_allowed_room_files(self):
+        for name, kind in [("hit.wav", "audio/wav"), ("shot.png", "image/png"),
+                           ("notes.json", "application/json")]:
+            with self.get("/assets/%s/%s" % (self.ROOM, name)) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(response.headers["Content-Type"], kind)
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+                self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+                self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
+                self.assertTrue(response.read())
+
+    def test_refuse_traversal_symlinks_and_hidden(self):
+        bad = ["/assets/%s/../outside/secret.png" % self.ROOM,
+               "/assets/%s/.hidden.png" % self.ROOM,
+               "/assets/%s/page.html" % self.ROOM,
+               "/assets/%s/link.png" % self.ROOM,
+               "/assets/%s/../outside/secret.png?x=1" % self.ROOM,
+               "/assets/bbbbbbbbbbbbbbbbbbbbbbbbbb/secret.png",
+               "/assets/not-a-room/hit.wav",
+               "/assets/%s" % self.ROOM,
+               "/assets/%s/" % self.ROOM]
+        for suffix in bad:
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self.get(suffix)
+            self.assertEqual(error.exception.code, 404, suffix)
+            error.exception.close()
+
+    def test_host_header_still_enforced(self):
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.get("/assets/%s/hit.wav" % self.ROOM, host="example.com")
+        self.assertEqual(error.exception.code, 403)
+        error.exception.close()
+
+
 if __name__ == "__main__":
     unittest.main()

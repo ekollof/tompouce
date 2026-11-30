@@ -41,6 +41,18 @@ def invite_link():
     ), b64(key)
 
 
+def owner_link():
+    seed = bytes(range(0x30, 0x50))
+    seed_b64 = b64(seed)
+    opk = bytes.fromhex("8bb04e1c1b83dddf311f5bcddf7c50ede3c0802f47ec796e2a131cf41298d9f3")
+    key = bytes(range(0x80, 0xA0))
+    room = "b" * 25 + "4"
+    return (
+        f"tompouce://join/127.0.0.1:1/o/{room}"
+        f"#v=1&s={seed_b64}&k={b64(key)}&e=0"
+    ), (seed_b64, b64(key))
+
+
 def wait_for(master, process, output, needles, state, timeout=8):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -65,6 +77,7 @@ def wait_for(master, process, output, needles, state, timeout=8):
 
 def main():
     link, secret = invite_link()
+    owner, owner_secrets = owner_link()
     with tempfile.TemporaryDirectory(prefix="tompouce-link-tui-") as root:
         master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 120, 0, 0))
@@ -95,8 +108,18 @@ def main():
                     b"y/Enter = yes",
                 ], state)
                 assert secret.encode() not in screen_text(bytes(output))
+                assert all(value.encode() not in screen_text(bytes(output))
+                           for value in owner_secrets)
                 os.write(master, b"n")
                 wait_for(master, process, output, [b"Jam join cancelled"], state)
+            os.write(master, f"\x1bOQ/join {owner}\r".encode())
+            wait_for(master, process, output, [
+                b"host=127.0.0.1:1", b"role=owner", b"y/Enter = yes",
+            ], state)
+            assert all(value.encode() not in screen_text(bytes(output))
+                       for value in owner_secrets)
+            os.write(master, b"n")
+            wait_for(master, process, output, [b"Jam join cancelled"], state)
             os.write(master, b"\x11")
             deadline = time.monotonic() + 8
             while process.poll() is None and time.monotonic() < deadline:
@@ -108,6 +131,8 @@ def main():
                         pass
             assert process.poll() == 0, f"tompouce did not exit cleanly: {process.poll()}"
             assert secret.encode() not in screen_text(bytes(output))
+            assert all(value.encode() not in screen_text(bytes(output))
+                       for value in owner_secrets)
         finally:
             if process.poll() is None:
                 process.send_signal(signal.SIGTERM)

@@ -173,9 +173,14 @@ int collab_invite_create(int role, unsigned max_uses, unsigned long ttl_s,
 int collab_join_invite(const char *room_id, const uint8_t room_key[32],
     const char *invite_id, const uint8_t isk[64],
     const uint8_t *pinned_opk, char *err, size_t errlen);
-/* Parsed invite-link join: derives wss://host[:port]/v1, connects, redeems
-   the invite and pins opk. Owner links are parsed but not joined yet. */
+/* Parsed invite/owner-link join: derives wss://host[:port]/v1, connects and
+   pins opk. Invites redeem normally; owner links authenticate with the
+   supplied seed and persist it to the room's 0600 owner-key file. */
 int collab_join_link(const CollabLink *link, const char *nick_override,
+    char *err, size_t errlen);
+/* As collab_join_link with explicit private-CA/mTLS material for wss://. */
+int collab_join_link_tls(const CollabLink *link, const char *nick_override,
+    const char *ca_file, const char *client_cert, const char *client_key,
     char *err, size_t errlen);
 /* join_handler policy from collab.json. An empty allowlist permits any host;
    confirmation may be bypassed only when confirm=false and the exact host is

@@ -4,6 +4,7 @@
 #include "collab.h"
 #include "collab_proto.h"
 #include <arpa/inet.h>
+#include <sodium.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <signal.h>
@@ -11,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -25,7 +27,8 @@ static char server_ext[1024];
 static char client_key[1024], client_csr[1024], client_cert[1024];
 static char client_ext[1024];
 static char rogue_key[1024], rogue_csr[1024], rogue_cert[1024];
-static char rogue_ext[1024];
+static char rogue_ext[1024], admission_path[1024];
+#define OWNER_ROOM "bbbbbbbbbbbbbbbbbbbbbbbbb4"
 static const char *binary;
 static void check(int ok, const char *what, int line) {
     if (!ok) {
@@ -43,7 +46,8 @@ static void test_cleanup(void) {
         "ca.key","ca.pem","server.key","server.csr","server.pem",
         "server.ext","client.key","client.csr","client.pem","client.ext",
         "rogue.key","rogue.csr","rogue.pem","rogue.ext","openssl.log",
-        "tompouce/collab.json",NULL
+        "admission.key","tompouce/collab.json",
+        "tompouce/collab/rooms/" OWNER_ROOM ".json",NULL
     };
     const char **name;
     if (test_child>0) {
@@ -59,6 +63,10 @@ static void test_cleanup(void) {
     }
     {
         char path[1024];
+        fixture_path("tompouce/collab/rooms",path,sizeof(path));
+        rmdir(path);
+        fixture_path("tompouce/collab",path,sizeof(path));
+        rmdir(path);
         fixture_path("tompouce",path,sizeof(path));
         rmdir(path);
     }
@@ -154,6 +162,7 @@ static void make_fixture(void) {
     fixture_path("rogue.csr",rogue_csr,sizeof(rogue_csr));
     fixture_path("rogue.pem",rogue_cert,sizeof(rogue_cert));
     fixture_path("rogue.ext",rogue_ext,sizeof(rogue_ext));
+    fixture_path("admission.key",admission_path,sizeof(admission_path));
     write_ext(server_ext,1);
     write_ext(client_ext,0);
     write_ext(rogue_ext,0);
@@ -210,19 +219,32 @@ static void stop_director(void) {
     CHECK(waitpid(test_child,NULL,0)==test_child,"director stop");
     test_child=-1;
 }
-static void start_director(int port, int require_client_cert) {
+static void start_director(int port, int require_client_cert,
+    const char *admission_key) {
     char addr[64];
+    char *args[12];
+    int n=0;
     pid_t pid=fork();
     CHECK(pid>=0,"director fork");
     if (pid==0) {
         snprintf(addr,sizeof(addr),"127.0.0.1:%d",port);
-        if (require_client_cert)
-            execl(binary,"tompouce-director","--listen",addr,"--cert",
-                server_cert,"--key",server_key,"--client-ca",ca_cert,
-                (char *)NULL);
-        else
-            execl(binary,"tompouce-director","--listen",addr,"--cert",
-                server_cert,"--key",server_key,(char *)NULL);
+        args[n++]="tompouce-director";
+        args[n++]="--listen";
+        args[n++]=addr;
+        args[n++]="--cert";
+        args[n++]=server_cert;
+        args[n++]="--key";
+        args[n++]=server_key;
+        if (require_client_cert) {
+            args[n++]="--client-ca";
+            args[n++]=ca_cert;
+        }
+        if (admission_key) {
+            args[n++]="--admission-key-file";
+            args[n++]=(char *)admission_key;
+        }
+        args[n]=NULL;
+        execv(binary,args);
         _exit(127);
     }
     test_child=pid;
@@ -279,7 +301,7 @@ int main(void) {
     make_fixture();
 
     /* The client trusts the private CA and verifies the localhost SAN. */
-    start_director(port,0);
+    start_director(port,0,NULL);
     config_url(&cfg,"localhost",port);
     CHECK(collab_connect(&cfg,err,sizeof(err)),err);
     CHECK(collab_state()==COLLAB_CONNECTED,"TLS connected");
@@ -301,7 +323,7 @@ int main(void) {
 
     /* Optional mTLS: no certificate and an untrusted certificate fail;
        a client certificate from the configured CA succeeds. */
-    start_director(port,1);
+    start_director(port,1,NULL);
     config_url(&cfg,"localhost",port);
     CHECK(!collab_connect(&cfg,err,sizeof(err)),"mTLS client cert required");
     collab_disconnect();
@@ -317,6 +339,90 @@ int main(void) {
     CHECK(!collab_connect(&cfg,err,sizeof(err)),"untrusted client cert refused");
     collab_disconnect();
     stop_director();
+
+    /* Owner-link restore: the seed authenticates an owner session, is saved
+       atomically as a 0600 room key, survives explicit leave, and remains
+       available for admission fallback after a director restart. */
+    {
+        static const uint8_t room_key[32]={
+            0x6d,0x6d,0x6d,0x6d,0x6d,0x6d,0x6d,0x6d,
+            0x6d,0x6d,0x6d,0x6d,0x6d,0x6d,0x6d,0x6d,
+            0x6d,0x6d,0x6d,0x6d,0x6d,0x6d,0x6d,0x6d,
+            0x6d,0x6d,0x6d,0x6d,0x6d,0x6d,0x6d,0x6d
+        };
+        uint8_t admission[32], seed[32], owner_sk[64], owner_pk[32];
+        uint8_t stored_sk[64], stored_pk[32];
+        char link_text[CL_LINK_MAX+1], owner_file[1100];
+        char invite_id[27], invite_isk[88];
+        CollabLink link, parsed;
+        struct stat st;
+        size_t i;
+        int fd;
+        CHECK(crypto_kdf_derive_from_key(admission,sizeof(admission),0,
+            "tpcadm01",room_key)==0,"owner admission kdf");
+        fd=open(admission_path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+        CHECK(fd>=0,"owner admission file");
+        CHECK(fchmod(fd,0600)==0,"owner admission mode");
+        CHECK(write(fd,admission,sizeof(admission))==sizeof(admission),
+            "owner admission write");
+        close(fd);
+        for (i=0;i<sizeof(seed);i++) seed[i]=(uint8_t)(0x30+i);
+        CHECK(crypto_sign_seed_keypair(owner_pk,owner_sk,seed)==0,
+            "owner link keypair");
+        memset(&link,0,sizeof(link));
+        link.kind=COLLAB_LINK_OWNER;
+        snprintf(link.host,sizeof(link.host),"localhost");
+        link.port=(unsigned)port;
+        snprintf(link.room,sizeof(link.room),"%s",OWNER_ROOM);
+        memcpy(link.opk,owner_pk,sizeof(owner_pk));
+        memcpy(link.room_key,room_key,sizeof(room_key));
+        memcpy(link.owner_seed,seed,sizeof(seed));
+        link.epoch=0;
+        CHECK(cl_build_link(&link,1,link_text,sizeof(link_text))>0,
+            "build owner link");
+        CHECK(cl_parse_link(link_text,&parsed,err,sizeof(err)),
+            "parse owner link");
+        start_director(port,0,admission_path);
+        CHECK(collab_join_link_tls(&parsed,NULL,ca_cert,NULL,NULL,err,
+            sizeof(err)),err);
+        CHECK(collab_joined() && collab_synced(),"owner link joined");
+        CHECK(collab_member_verified(collab_self_id()),"owner self verified");
+        if (!collab_invite_create(1,1,60,invite_id,invite_isk,err,
+                sizeof(err))) {
+            fprintf(stderr,"owner invite failed: %s\n",err);
+            CHECK(0,"restored owner can invite");
+        }
+        snprintf(owner_file,sizeof(owner_file),
+            "%s/tompouce/collab/rooms/%s.json",fixture_dir,OWNER_ROOM);
+        CHECK(stat(owner_file,&st)==0 && S_ISREG(st.st_mode) &&
+            (st.st_mode&0777)==0600,"owner key file mode");
+        CHECK(collab_owner_keypair(OWNER_ROOM,stored_sk,stored_pk,err,
+            sizeof(err)),"owner key file read");
+        CHECK(!memcmp(stored_sk,owner_sk,64) &&
+            !memcmp(stored_pk,owner_pk,32),"owner key file contents");
+        CHECK(collab_leave_room(),"owner leave");
+        CHECK(collab_join_link_tls(&parsed,NULL,ca_cert,NULL,NULL,err,
+            sizeof(err)),err);
+        CHECK(collab_joined() && collab_synced(),"owner link restores again");
+        stop_director();
+        start_director(port,0,admission_path);
+        CHECK(collab_reconnect(err,sizeof(err)),err);
+        CHECK(collab_joined() && collab_synced(),
+            "owner admission fallback after restart");
+        CHECK(collab_invite_create(1,1,60,invite_id,invite_isk,err,
+            sizeof(err)),"fallback owner can invite");
+        collab_leave_room();
+        stop_director();
+        sodium_memzero(admission,sizeof(admission));
+        sodium_memzero(seed,sizeof(seed));
+        sodium_memzero(owner_sk,sizeof(owner_sk));
+        sodium_memzero(owner_pk,sizeof(owner_pk));
+        sodium_memzero(stored_sk,sizeof(stored_sk));
+        sodium_memzero(stored_pk,sizeof(stored_pk));
+        sodium_memzero(invite_isk,sizeof(invite_isk));
+        cl_link_clear(&link);
+        cl_link_clear(&parsed);
+    }
     puts("director tls ok");
     return 0;
 }

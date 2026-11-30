@@ -9,10 +9,10 @@
 
 Status: **work in progress; Jam mode is not close to working.** The standalone
 director, room/eval flow, identity and role gates, persistence, rate limits and
-the shared-document host/wire path, native director TLS and invite-link joins
-exist. Editor capture/remote-delta UI integration, owner-link restore, the clock
-filter, awareness, the web front end and later milestones remain; `TODO.md` is
-the implementation tracker. This remains a design brief: nothing here exists
+the shared-document host/wire path, native director TLS and invite/owner-link
+joins exist. Editor capture/remote-delta UI integration, the clock filter,
+awareness, the web front end and later milestones remain; `TODO.md` is the
+implementation tracker. This remains a design brief: nothing here exists
 unless it is cited as an existing file or function.
 Target repo: `github.com/ekollof/tompouce`. This brief was written against
 `master` at `090c3f3` ("Compressor structural latency…").
@@ -736,8 +736,9 @@ them in `docs/collab.md` and on `/about`):
    parameters, `host` against an optional allowlist) and shows a confirmation
    prompt with the host, room id and owner fingerprint before doing anything
    (§12.1). V1 invite links do not carry the role; the prompt says it is
-   verified after admission. Owner links parse and show `role=owner`, but
-   restoring the owner key into a session is still outstanding. The URL never
+   verified after admission. Owner links show `role=owner`, authenticate the
+   session with the supplied seed and save it to the room's 0600 owner-key
+   file; a conflicting saved key is refused before connecting. The URL never
    reaches a shell.
 2. **Copy a command.** The page copies the `https://` link itself, and the
    user pastes it into `:join <link>` or `/collab join <link>`. This works in
@@ -2728,7 +2729,7 @@ Follow the existing harness conventions:
 |---|---|
 | `tests/test_collab_proto.c` | Every message type round-trips. Rejects: oversize, depth > 8, wrong types, unknown `t`, bad b64, non-canonical rationals (denominators outside 1–64 powers of two), header `len` mismatches, `slot > 15`, plaintext `body` in an E2E room, a frame with `flags` bit0 set. Added to the **`test-security`** target. |
 | `tests/test_collab_crypto.c` | Shared vectors (`tests/vectors/collab-crypto.json`, also checked by a Node test of the web code): per-room key derivation, seal/open and signature, certificate chain (valid, wrong `opk`, wrong role, expired field tampering), kick and rekey signatures, `crypto_box_seal` envelopes, Argon2id-wrapped invite (right passphrase, wrong passphrase, hostile KDF params refused), decoy shape. Tampering with any AD field must fail. Added to `test-security`. |
-| `tests/test_collab_link.c` | Link and code parsing: fragment charset and length caps, `tompouce://` and `https://` forms, owner links, unknown versions, duplicate or missing parameters, `host` allowlist, garbage and NUL bytes. Round-trip build/parse. Added to `test-security`. |
+| `tests/test_collab_link.c` | Link and code parsing: fragment charset and length caps, `tompouce://` and `https://` forms, owner links, unknown versions, duplicate or missing parameters, `host` allowlist, garbage and NUL bytes. Round-trip build/parse, owner-key conflict/mismatch preflight and CLI consent. Added to `test-security`. |
 | `tests/test_collab_clock.c` | Synthetic ping streams with a known offset (±10 s), drift (±200 ppm), symmetric and asymmetric jitter, outliers and a step. Asserts estimate error ≤ `δ_min/2 + 0.5 ms` after 30 s, drift error ≤ 5 ppm, the correct slew and re-anchor decisions, and exact rational quantization. |
 | `tests/test_collab_doc.c` | Three replicas, 10k random edits including multi-byte UTF-8, delivered in random order with duplicates. They converge to identical text. Byte↔UTF-16 conversion. Undo affects only local-origin edits. A malicious update (random bytes, huge length fields) causes an exception or quarantine, never a crash, and stays within memory and deadline. |
 | `tests/test_javascript.c` (extend) | `__compileSlots`: scope isolation (`const x` in two slots), per-slot exceptions and last-good substitution, namespaced branch ids, `locationsBase` mapping, `setcpm` reporting without applying. The remote profile denies `local:`, prebakes, manifests, MIDI-in and Csound with catchable errors, with no side effects (no file opened; check with a fixture directory and `inotify` or mtime), and forces QuickJS. Seeded `Math.random` is reproducible. |
@@ -2822,8 +2823,10 @@ key material. Exercise `join_handler` defaults, allowlists and the rule that
 confirmation cannot be disabled with an empty allowlist. The CLI test declines
 without network work and accepts into a loopback connection attempt.
 `test_collab_link_tui.py` drives `/join`, `:join` and `/collab join <link>`
-through a real PTY, verifies consent details and checks that the room key is
-not displayed in the prompt.
+through a real PTY, verifies invite/owner consent details and checks that room
+and owner secrets are not displayed in the prompt. `test_director_tls` also
+joins a real TLS room from an owner link, verifies the 0600 owner-key file,
+restores after leave and re-admits after a director restart.
 
 ### 17.3 Latency and jitter (netem)
 

@@ -33,14 +33,15 @@ finished. Working today:
 - rooms, owner-signed invites, roles/ACLs, reconnect and opaque persistence;
 - shared-document typing updates and reconnect diffs on the wire;
 - native director TLS with certificate verification;
-- invite-link joins (`--join`, `:join`, `/join`) with a consent prompt;
+- invite/owner-link joins (`--join`, `:join`, `/join`) with a consent prompt;
+- owner-key restore from `/o/<room>` links, saved as a 0600 room file;
 - the sandboxed `/hydra` visualizer (the page that evals room code runs in
   a tokenless iframe);
 - the Bakery front door and guides.
 
-Still being built: editor UI integration for shared documents, owner-link
-restore, awareness/snapshot compaction, clock synchronization, the web
-invitation pages, and the Flok bridge. The full design
+Still being built: editor UI integration for shared documents,
+awareness/snapshot compaction, clock synchronization, the web invitation
+pages, and the Flok bridge. The full design
 brief is [`docs/multiplayer.md`](https://github.com/ekollof/tompouce/blob/master/docs/multiplayer.md);
 `TODO.md` in the repo tracks what is actively being worked on.
 
@@ -61,10 +62,10 @@ In another terminal, connect a client and check the handshake:
 ./build/tompouce --collab ws://127.0.0.1:7420/v1 --collab-nick your-name
 ```
 
-`--join LINK` validates an invite link, shows the host, room and owner
-fingerprint, asks for consent, then connects and joins. `:join LINK` and
-`/join LINK` do the same in the TUI. The OS-level `tompouce://` handler is
-not registered yet.
+`--join LINK` validates an invite or owner link, shows the host, room and owner
+fingerprint, asks for consent, then connects and joins. Owner links also save
+the owner key as a mode-0600 room file. `:join LINK` and `/join LINK` do the
+same in the TUI. The OS-level `tompouce://` handler is not registered yet.
 
 ## Giving feedback
 

@@ -9,6 +9,7 @@
 #include "audio.h"
 #include <cjson/cJSON.h>
 #include <ctype.h>
+#include <errno.h>
 #include <math.h>
 #include <sodium.h>
 #include <stdio.h>
@@ -1392,8 +1393,9 @@ static int collab_have_invite=0;
 /* Last joined session (§10.4): survives transport drops so a fresh
    handshake can resume instead of re-admitting. Written on join success
    (and refreshed on every auth_ok token rotation); cleared only by
-   explicit leave. Nothing here is secret except the room key and invite
-   secret, which already live in memory while joined. */
+   explicit leave. Nothing here is secret except the room key, invite
+   secret and restored owner seed, which already live in memory while
+   joined. */
 static struct {
     int valid;
     char url[256];
@@ -1403,6 +1405,8 @@ static struct {
     int via_invite;
     uint8_t invite_id[16];
     uint8_t isk[CCR_SK_BYTES];
+    uint8_t owner_seed[CCR_SEED_BYTES];
+    int have_owner_seed;
     uint8_t resume[32];
     int have_resume;
 } collab_last;
@@ -1681,6 +1685,7 @@ static int collab_owner_read(const char *room_id, uint8_t osk[64],
     char path[1100], *text=NULL;
     cJSON *root=NULL, *osk_item, *opk_item;
     size_t b64len=0, outlen=0;
+    uint8_t derived_pk[CCR_PK_BYTES];
     int ok=0;
     if (!ccr_room_ok(room_id)) return 0;
     if (!collab_owner_path(room_id,path,sizeof(path))) return 0;
@@ -1698,26 +1703,133 @@ static int collab_owner_read(const char *room_id, uint8_t osk[64],
             b64len=strlen(opk_item->valuestring);
             if (b64len && cp_b64_decode(opk_item->valuestring,opk,32,
                     &outlen) &&
-                outlen==32) {
+                outlen==32 &&
+                crypto_sign_ed25519_sk_to_pk(derived_pk,osk)==0 &&
+                sodium_memcmp(derived_pk,opk,sizeof(derived_pk))==0) {
                 ok=1;
             }
         }
     }
     cJSON_Delete(root);
+    sodium_memzero(derived_pk,sizeof(derived_pk));
     if (!ok) {
         if (osk) sodium_memzero(osk,64);
         if (opk) sodium_memzero(opk,32);
     }
     return ok;
 }
-int collab_owner_keypair(const char *room_id, uint8_t osk[64],
-    uint8_t opk[32], char *err, size_t errlen) {
-    uint8_t fresh_sk[64], fresh_pk[32];
+static int collab_owner_store(const char *room_id, const uint8_t osk[64],
+    const uint8_t opk[32], char *err, size_t errlen) {
+    uint8_t derived_pk[CCR_PK_BYTES];
     cJSON *root=NULL;
     char *osk_b64=NULL, *opk_b64=NULL, *text=NULL;
     char path[1100], tmp[1120];
+    size_t text_len=0;
     int fd, ok=0;
     FILE *file=NULL;
+    if (!room_id || !osk || !opk || !ccr_room_ok(room_id)) {
+        collab_fail(err,errlen,"collab: bad owner key");
+        return 0;
+    }
+    if (crypto_sign_ed25519_sk_to_pk(derived_pk,osk)!=0 ||
+        sodium_memcmp(derived_pk,opk,sizeof(derived_pk))!=0) {
+        collab_fail(err,errlen,"collab: owner key does not match public key");
+        return 0;
+    }
+    sodium_memzero(derived_pk,sizeof(derived_pk));
+    osk_b64=collab_b64enc(osk,64);
+    opk_b64=collab_b64enc(opk,CCR_PK_BYTES);
+    if (!osk_b64 || !opk_b64) {
+        collab_fail(err,errlen,"collab: out of memory");
+        goto done;
+    }
+    root=cJSON_CreateObject();
+    if (!root || !cJSON_AddStringToObject(root,"osk",osk_b64) ||
+        !cJSON_AddStringToObject(root,"opk",opk_b64)) {
+        collab_fail(err,errlen,"collab: out of memory");
+        goto done;
+    }
+    text=cJSON_Print(root);
+    if (!text) {
+        collab_fail(err,errlen,"collab: out of memory");
+        goto done;
+    }
+    text_len=strlen(text);
+    if (!collab_owner_path(room_id,path,sizeof(path))) {
+        collab_fail(err,errlen,"collab: no config directory");
+        goto done;
+    }
+    {
+        char dir[1024];
+        size_t n=strlen(path);
+        while (n>0 && path[n-1]!='/') n--;
+        if (n==0 || n>=sizeof(dir)) {
+            collab_fail(err,errlen,"collab: bad owner path");
+            goto done;
+        }
+        memcpy(dir,path,n);
+        dir[n]=0;
+        if (snprintf(tmp,sizeof(tmp),"%s/.owner-XXXXXX",dir)>=
+            (int)sizeof(tmp)) {
+            collab_fail(err,errlen,"collab: path too long");
+            goto done;
+        }
+    }
+    fd=mkstemp(tmp);
+    if (fd<0 || fchmod(fd,0600)!=0) {
+        if (fd>=0) {
+            close(fd);
+            unlink(tmp);
+        }
+        collab_fail(err,errlen,"collab: cannot write owner key");
+        goto done;
+    }
+    file=fdopen(fd,"w");
+    if (!file) {
+        close(fd);
+        unlink(tmp);
+        collab_fail(err,errlen,"collab: cannot write owner key");
+        goto done;
+    }
+    if (fwrite(text,1,text_len,file)!=text_len || fputc('\n',file)==EOF) {
+        fclose(file);
+        file=NULL;
+        unlink(tmp);
+        collab_fail(err,errlen,"collab: cannot write owner key");
+        goto done;
+    }
+    if (fclose(file)!=0) {
+        file=NULL;
+        unlink(tmp);
+        collab_fail(err,errlen,"collab: cannot write owner key");
+        goto done;
+    }
+    file=NULL;
+    if (rename(tmp,path)!=0) {
+        unlink(tmp);
+        collab_fail(err,errlen,"collab: cannot write owner key");
+        goto done;
+    }
+    ok=1;
+done:
+    if (file) fclose(file);
+    if (text) {
+        sodium_memzero(text,text_len);
+        free(text);
+    }
+    if (osk_b64) {
+        sodium_memzero(osk_b64,strlen(osk_b64));
+        free(osk_b64);
+    }
+    free(opk_b64);
+    cJSON_Delete(root);
+    sodium_memzero(derived_pk,sizeof(derived_pk));
+    return ok;
+}
+int collab_owner_keypair(const char *room_id, uint8_t osk[64],
+    uint8_t opk[32], char *err, size_t errlen) {
+    uint8_t fresh_sk[64], fresh_pk[32];
+    int ok;
     if (!room_id || !osk || !opk) return 0;
     if (!ccr_room_ok(room_id)) {
         collab_fail(err,errlen,"collab: bad room id");
@@ -1728,91 +1840,13 @@ int collab_owner_keypair(const char *room_id, uint8_t osk[64],
         collab_fail(err,errlen,"collab: no randomness for owner key");
         return 0;
     }
-    osk_b64=collab_b64enc(fresh_sk,sizeof(fresh_sk));
-    opk_b64=collab_b64enc(fresh_pk,sizeof(fresh_pk));
-    if (!osk_b64 || !opk_b64) {
-        free(osk_b64);
-        free(opk_b64);
-        sodium_memzero(fresh_sk,sizeof(fresh_sk));
-        collab_fail(err,errlen,"collab: out of memory");
-        return 0;
+    ok=collab_owner_store(room_id,fresh_sk,fresh_pk,err,errlen);
+    if (ok) {
+        memcpy(osk,fresh_sk,sizeof(fresh_sk));
+        memcpy(opk,fresh_pk,sizeof(fresh_pk));
     }
-    root=cJSON_CreateObject();
-    if (!root || !cJSON_AddStringToObject(root,"osk",osk_b64) ||
-        !cJSON_AddStringToObject(root,"opk",opk_b64)) {
-        cJSON_Delete(root);
-        free(osk_b64);
-        free(opk_b64);
-        sodium_memzero(fresh_sk,sizeof(fresh_sk));
-        collab_fail(err,errlen,"collab: out of memory");
-        return 0;
-    }
-    free(osk_b64);
-    free(opk_b64);
-    text=cJSON_Print(root);
-    cJSON_Delete(root);
-    if (!text) {
-        sodium_memzero(fresh_sk,sizeof(fresh_sk));
-        collab_fail(err,errlen,"collab: out of memory");
-        return 0;
-    }
-    if (!collab_owner_path(room_id,path,sizeof(path))) {
-        free(text);
-        sodium_memzero(fresh_sk,sizeof(fresh_sk));
-        collab_fail(err,errlen,"collab: no config directory");
-        return 0;
-    }
-    {
-        /* mkstemp needs its own template in the same directory. */
-        char dir[1024];
-        size_t n=strlen(path);
-        while (n>0 && path[n-1]!='/') n--;
-        if (n==0 || n>=sizeof(dir)) {
-            free(text);
-            sodium_memzero(fresh_sk,sizeof(fresh_sk));
-            collab_fail(err,errlen,"collab: bad owner path");
-            return 0;
-        }
-        memcpy(dir,path,n);
-        dir[n]=0;
-        if (snprintf(tmp,sizeof(tmp),"%s/.owner-XXXXXX",dir)>=
-            (int)sizeof(tmp)) {
-            free(text);
-            sodium_memzero(fresh_sk,sizeof(fresh_sk));
-            collab_fail(err,errlen,"collab: path too long");
-            return 0;
-        }
-    }
-    fd=mkstemp(tmp);
-    if (fd<0 || fchmod(fd,0600)!=0) {
-        if (fd>=0) {
-            close(fd);
-            unlink(tmp);
-        }
-        free(text);
-        sodium_memzero(fresh_sk,sizeof(fresh_sk));
-        collab_fail(err,errlen,"collab: cannot write owner key");
-        return 0;
-    }
-    file=fdopen(fd,"w");
-    if (!file ||
-        fwrite(text,1,strlen(text),file)!=strlen(text) ||
-        fputc('\n',file)==EOF || fclose(file)!=0 ||
-        rename(tmp,path)!=0) {
-        if (file) fclose(file);
-        else close(fd);
-        unlink(tmp);
-        free(text);
-        sodium_memzero(fresh_sk,sizeof(fresh_sk));
-        collab_fail(err,errlen,"collab: cannot write owner key");
-        return 0;
-    }
-    free(text);
-    memcpy(osk,fresh_sk,sizeof(fresh_sk));
-    memcpy(opk,fresh_pk,sizeof(fresh_pk));
     sodium_memzero(fresh_sk,sizeof(fresh_sk));
     sodium_memzero(fresh_pk,sizeof(fresh_pk));
-    ok=1;
     return ok;
 }
 
@@ -2958,7 +2992,8 @@ static char *collab_sealed_profile(void) {
 static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
     int as_owner, int use_invite, const uint8_t *invite_id,
     const uint8_t *isk, const uint8_t *pinned_opk, int use_resume,
-    const uint8_t *resume_token, char *err, size_t errlen) {
+    const uint8_t *resume_token, const uint8_t *owner_seed,
+    char *err, size_t errlen) {
     uint8_t master[CCR_SEED_BYTES];
     uint8_t pk[CCR_PK_BYTES], sk[CCR_SK_BYTES];
     cJSON *join=NULL, *joined=NULL;
@@ -3022,21 +3057,28 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         }
         memcpy(collab_invite_msk,isk,CCR_SK_BYTES);
         collab_have_invite=1;
-        if (pinned_opk) {
-            memcpy(collab_pinned_opk,pinned_opk,CCR_PK_BYTES);
-            collab_pin_strength=2;
+    }
+    if (pinned_opk) {
+        memcpy(collab_pinned_opk,pinned_opk,CCR_PK_BYTES);
+        collab_pin_strength=2;
+    }
+    if (owner_seed) {
+        if (!as_owner || crypto_sign_seed_keypair(pk,sk,owner_seed)!=0) {
+            collab_fail(err,errlen,"collab: bad owner seed");
+            return 0;
         }
-    }
-    if (!ccr_identity_load_or_create(master,NULL,0)) {
-        collab_fail(err,errlen,"collab: no identity seed");
-        return 0;
-    }
-    if (!ccr_room_keypair(master,room_id,pk,sk)) {
+    } else {
+        if (!ccr_identity_load_or_create(master,NULL,0)) {
+            collab_fail(err,errlen,"collab: no identity seed");
+            return 0;
+        }
+        if (!ccr_room_keypair(master,room_id,pk,sk)) {
+            sodium_memzero(master,sizeof(master));
+            collab_fail(err,errlen,"collab: no member key");
+            return 0;
+        }
         sodium_memzero(master,sizeof(master));
-        collab_fail(err,errlen,"collab: no member key");
-        return 0;
     }
-    sodium_memzero(master,sizeof(master));
     memcpy(collab_self_pk,pk,sizeof(pk));
     memcpy(collab_self_sk,sk,sizeof(sk));
     sodium_memzero(sk,sizeof(sk));
@@ -3329,6 +3371,13 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
     snprintf(collab_last.url,sizeof(collab_last.url),"%s",collab_url);
     snprintf(collab_last.room_id,sizeof(collab_last.room_id),"%s",room_id);
     memcpy(collab_last.room_key,room_key,CCR_KEY_BYTES);
+    if (owner_seed) {
+        memcpy(collab_last.owner_seed,owner_seed,CCR_SEED_BYTES);
+        collab_last.have_owner_seed=1;
+    } else if (!use_resume) {
+        sodium_memzero(collab_last.owner_seed,sizeof(collab_last.owner_seed));
+        collab_last.have_owner_seed=0;
+    }
     /* A resume re-admits the original membership: keep its admission
        material, only the token rotates. */
     if (!use_resume) {
@@ -3355,7 +3404,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
 int collab_join_room(const char *room_id, const uint8_t room_key[32],
     int as_owner, char *err, size_t errlen) {
     return collab_join_inner(room_id,room_key,as_owner,0,NULL,NULL,NULL,0,
-        NULL,err,errlen);
+        NULL,NULL,err,errlen);
 }
 int collab_join_invite(const char *room_id, const uint8_t room_key[32],
     const char *invite_id, const uint8_t isk[64],
@@ -3372,14 +3421,19 @@ int collab_join_invite(const char *room_id, const uint8_t room_key[32],
         return 0;
     }
     return collab_join_inner(room_id,room_key,0,1,decoded,isk,pinned_opk,0,
-        NULL,err,errlen);
+        NULL,NULL,err,errlen);
 }
-int collab_join_link(const CollabLink *link, const char *nick_override,
+int collab_join_link_tls(const CollabLink *link, const char *nick_override,
+    const char *ca_file, const char *client_cert, const char *client_key,
     char *err, size_t errlen) {
     CollabConfig cfg;
-    char invite_id[27], url[512];
-    if (!link || link->kind!=COLLAB_LINK_INVITE) {
-        collab_fail(err,errlen,"collab: not an invite link");
+    char url[512], owner_path[1100];
+    uint8_t owner_sk[CCR_SK_BYTES], owner_pk[CCR_PK_BYTES];
+    uint8_t existing_sk[CCR_SK_BYTES], existing_pk[CCR_PK_BYTES];
+    int owner, owner_file_present=0, joined=0;
+    if (!link || (link->kind!=COLLAB_LINK_INVITE &&
+            link->kind!=COLLAB_LINK_OWNER)) {
+        collab_fail(err,errlen,"collab: not an invite or owner link");
         return 0;
     }
     if (nick_override &&
@@ -3388,37 +3442,97 @@ int collab_join_link(const CollabLink *link, const char *nick_override,
         collab_fail(err,errlen,"collab: nickname override too long");
         return 0;
     }
+    if ((ca_file && strnlen(ca_file,sizeof(cfg.ca_file))==sizeof(cfg.ca_file)) ||
+        (client_cert && strnlen(client_cert,sizeof(cfg.client_cert))==
+            sizeof(cfg.client_cert)) ||
+        (client_key && strnlen(client_key,sizeof(cfg.client_key))==
+            sizeof(cfg.client_key)) ||
+        (!!(client_cert && *client_cert)!=!!(client_key && *client_key))) {
+        collab_fail(err,errlen,"collab: bad TLS configuration");
+        return 0;
+    }
     if (strnlen(link->host,sizeof(link->host))==sizeof(link->host) ||
         strnlen(link->room,sizeof(link->room))==sizeof(link->room) ||
         !link->port || link->port>65535 || !ccr_room_ok(link->room)) {
         collab_fail(err,errlen,"collab: bad parsed link");
         return 0;
     }
+    owner=link->kind==COLLAB_LINK_OWNER;
+    if (owner) {
+        if (crypto_sign_seed_keypair(owner_pk,owner_sk,link->owner_seed)!=0 ||
+            sodium_memcmp(owner_pk,link->opk,sizeof(owner_pk))!=0) {
+            collab_fail(err,errlen,"collab: owner seed does not match link");
+            goto fail;
+        }
+        if (!collab_owner_path(link->room,owner_path,sizeof(owner_path))) {
+            collab_fail(err,errlen,"collab: no owner-key directory");
+            goto fail;
+        }
+        owner_file_present=access(owner_path,F_OK)==0;
+        if (!owner_file_present && errno!=ENOENT) {
+            collab_fail(err,errlen,"collab: cannot inspect saved owner key");
+            goto fail;
+        }
+        if (owner_file_present) {
+            if (!collab_owner_read(link->room,existing_sk,existing_pk)) {
+                collab_fail(err,errlen,"collab: existing owner key is unreadable");
+                goto fail;
+            }
+            if (sodium_memcmp(existing_pk,link->opk,sizeof(existing_pk))!=0) {
+                collab_fail(err,errlen,"collab: owner key conflicts with saved key");
+                goto fail;
+            }
+        }
+    }
     if (strchr(link->host,':'))
         snprintf(url,sizeof(url),"wss://[%s]:%u/v1",link->host,link->port);
     else
         snprintf(url,sizeof(url),"wss://%s:%u/v1",link->host,link->port);
-    if (cp_b32_encode(link->invite_id,sizeof(link->invite_id),invite_id,
-            sizeof(invite_id))!=26) {
-        collab_fail(err,errlen,"collab: bad invite id");
-        return 0;
-    }
     memset(&cfg,0,sizeof(cfg));
     snprintf(cfg.url,sizeof(cfg.url),"%s",url);
     if (nick_override)
         snprintf(cfg.nick_override,sizeof(cfg.nick_override),"%s",nick_override);
-    if (!collab_connect(&cfg,err,errlen)) return 0;
-    if (!collab_join_invite(link->room,link->room_key,invite_id,link->isk,
-            link->opk,err,errlen)) {
-        collab_disconnect();
-        return 0;
+    if (ca_file) snprintf(cfg.ca_file,sizeof(cfg.ca_file),"%s",ca_file);
+    if (client_cert)
+        snprintf(cfg.client_cert,sizeof(cfg.client_cert),"%s",client_cert);
+    if (client_key)
+        snprintf(cfg.client_key,sizeof(cfg.client_key),"%s",client_key);
+    if (!collab_connect(&cfg,err,errlen)) goto fail;
+    if (owner) {
+        joined=collab_join_inner(link->room,link->room_key,1,0,NULL,NULL,
+            link->opk,0,NULL,link->owner_seed,err,errlen);
+    } else {
+        joined=collab_join_inner(link->room,link->room_key,0,1,
+            link->invite_id,link->isk,link->opk,0,NULL,NULL,err,errlen);
     }
+    if (!joined) goto disconnect;
     if (collab_key_epoch()!=link->epoch) {
-        collab_fail(err,errlen,"collab: invite key epoch is stale");
+        collab_fail(err,errlen,"collab: link key epoch is stale");
         collab_leave_room();
-        return 0;
+        goto fail;
     }
+    if (owner && !owner_file_present &&
+        !collab_owner_store(link->room,owner_sk,link->opk,err,errlen)) {
+        collab_leave_room();
+        goto fail;
+    }
+    sodium_memzero(owner_sk,sizeof(owner_sk));
+    sodium_memzero(owner_pk,sizeof(owner_pk));
+    sodium_memzero(existing_sk,sizeof(existing_sk));
+    sodium_memzero(existing_pk,sizeof(existing_pk));
     return 1;
+disconnect:
+    collab_disconnect();
+fail:
+    sodium_memzero(owner_sk,sizeof(owner_sk));
+    sodium_memzero(owner_pk,sizeof(owner_pk));
+    sodium_memzero(existing_sk,sizeof(existing_sk));
+    sodium_memzero(existing_pk,sizeof(existing_pk));
+    return 0;
+}
+int collab_join_link(const CollabLink *link, const char *nick_override,
+    char *err, size_t errlen) {
+    return collab_join_link_tls(link,nick_override,NULL,NULL,NULL,err,errlen);
 }
 /* Reconnect after a transport drop (§10.4): resume the remembered session
    with the rotated token, falling back to the original admission when the
@@ -3431,7 +3545,8 @@ int collab_reconnect(char *err, size_t errlen) {
     uint8_t room_key[CCR_KEY_BYTES];
     uint8_t resume[32];
     uint8_t invite_id[16], isk[CCR_SK_BYTES];
-    int as_owner, via_invite, have_resume;
+    uint8_t owner_seed[CCR_SEED_BYTES];
+    int as_owner, via_invite, have_resume, have_owner_seed;
     CollabConfig cfg;
     if (!collab_last.valid) {
         collab_fail(err,errlen,"collab: no session to resume (join first)");
@@ -3446,6 +3561,8 @@ int collab_reconnect(char *err, size_t errlen) {
     memcpy(resume,collab_last.resume,sizeof(resume));
     memcpy(invite_id,collab_last.invite_id,sizeof(invite_id));
     memcpy(isk,collab_last.isk,sizeof(isk));
+    have_owner_seed=collab_last.have_owner_seed;
+    memcpy(owner_seed,collab_last.owner_seed,sizeof(owner_seed));
     if (!url[0] || !ccr_room_ok(room_id)) {
         collab_fail(err,errlen,"collab: no session to resume (join first)");
         goto fail;
@@ -3458,10 +3575,11 @@ int collab_reconnect(char *err, size_t errlen) {
     snprintf(cfg.client_key,sizeof(cfg.client_key),"%s",collab_tls_client_key);
     if (!collab_connect(&cfg,err,errlen)) goto fail;
     if (have_resume && collab_join_inner(room_id,room_key,0,0,NULL,NULL,
-            NULL,1,resume,err,errlen)) {
+            NULL,1,resume,NULL,err,errlen)) {
         sodium_memzero(room_key,sizeof(room_key));
         sodium_memzero(resume,sizeof(resume));
         sodium_memzero(isk,sizeof(isk));
+        sodium_memzero(owner_seed,sizeof(owner_seed));
         return 1;
     }
     /* Resume failed (or no token): re-handshake, then re-admit the
@@ -3472,24 +3590,27 @@ int collab_reconnect(char *err, size_t errlen) {
     if (!collab_connect(&cfg,err,errlen)) goto fail;
     if (via_invite) {
         int ok=collab_join_inner(room_id,room_key,0,1,invite_id,isk,NULL,
-            0,NULL,err,errlen);
+            0,NULL,NULL,err,errlen);
         sodium_memzero(room_key,sizeof(room_key));
         sodium_memzero(resume,sizeof(resume));
         sodium_memzero(isk,sizeof(isk));
+        sodium_memzero(owner_seed,sizeof(owner_seed));
         return ok;
     }
     {
         int ok=collab_join_inner(room_id,room_key,as_owner,0,NULL,NULL,
-            NULL,0,NULL,err,errlen);
+            NULL,0,NULL,have_owner_seed?owner_seed:NULL,err,errlen);
         sodium_memzero(room_key,sizeof(room_key));
         sodium_memzero(resume,sizeof(resume));
         sodium_memzero(isk,sizeof(isk));
+        sodium_memzero(owner_seed,sizeof(owner_seed));
         return ok;
     }
 fail:
     sodium_memzero(room_key,sizeof(room_key));
     sodium_memzero(resume,sizeof(resume));
     sodium_memzero(isk,sizeof(isk));
+    sodium_memzero(owner_seed,sizeof(owner_seed));
     return 0;
 }
 int collab_eval_send(int slot, const char *body, char *err, size_t errlen) {

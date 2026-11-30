@@ -258,6 +258,45 @@ int main(void) {
         "\"allowed_hosts\":[]}}");
     collab_consent_reload();
 
+    /* Owner-link preflight never replaces a different saved owner key and
+       rejects a seed/public-key mismatch before touching the network. */
+    {
+        const char *owner_room="aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        uint8_t saved_sk[64], saved_pk[32], seed[32], pk[32];
+        CollabLink owner_link;
+        CHECK(collab_owner_keypair(owner_room,saved_sk,saved_pk,err,
+            sizeof(err)),"create saved owner key");
+        fixture_link(&owner_link);
+        owner_link.kind=COLLAB_LINK_OWNER;
+        snprintf(owner_link.room,sizeof(owner_link.room),"%s",owner_room);
+        memset(seed,0x5a,sizeof(seed));
+        CHECK(crypto_sign_seed_keypair(pk,owner_link.isk,seed)==0,
+            "owner link keypair");
+        memcpy(owner_link.owner_seed,seed,sizeof(seed));
+        memcpy(owner_link.opk,pk,sizeof(pk));
+        CHECK(!collab_join_link(&owner_link,NULL,err,sizeof(err)),
+            "conflicting owner link refused");
+        CHECK(strstr(err,"conflicts")!=NULL,"owner conflict text");
+        {
+            uint8_t check_sk[64], check_pk[32];
+            CHECK(collab_owner_keypair(owner_room,check_sk,check_pk,err,
+                sizeof(err)),"saved owner key readable");
+            CHECK(!memcmp(check_sk,saved_sk,64) &&
+                !memcmp(check_pk,saved_pk,32),"saved owner key unchanged");
+            sodium_memzero(check_sk,sizeof(check_sk));
+            sodium_memzero(check_pk,sizeof(check_pk));
+        }
+        owner_link.opk[0]^=1;
+        CHECK(!collab_join_link(&owner_link,NULL,err,sizeof(err)),
+            "owner seed mismatch refused");
+        CHECK(strstr(err,"does not match")!=NULL,"owner mismatch text");
+        cl_link_clear(&owner_link);
+        sodium_memzero(saved_sk,sizeof(saved_sk));
+        sodium_memzero(saved_pk,sizeof(saved_pk));
+        sodium_memzero(seed,sizeof(seed));
+        sodium_memzero(pk,sizeof(pk));
+    }
+
     /* Real CLI prompt: decline does no network work; yes proceeds to the
        loopback connection attempt. No secret is printed in either case. */
     fixture_link(&link);
@@ -278,6 +317,13 @@ int main(void) {
     cl_link_clear(&link);
     snprintf(path,sizeof(path),"%s/tompouce/collab.json",dir);
     unlink(path);
+    snprintf(path,sizeof(path),
+        "%s/tompouce/collab/rooms/aaaaaaaaaaaaaaaaaaaaaaaaaa.json",dir);
+    unlink(path);
+    snprintf(path,sizeof(path),"%s/tompouce/collab/rooms",dir);
+    rmdir(path);
+    snprintf(path,sizeof(path),"%s/tompouce/collab",dir);
+    rmdir(path);
     snprintf(path,sizeof(path),"%s/tompouce",dir);
     rmdir(path);
     rmdir(dir);

@@ -128,6 +128,44 @@ static void ensure_store(void) {
 
 unsigned user_sounds_revision(void) { ensure_store(); pthread_mutex_lock(&lock); unsigned r = revision; pthread_mutex_unlock(&lock); return r; }
 
+int user_sounds_slot_count(const char *name) {
+    int n = -1;
+    if (!name) return -1;
+    ensure_store(); pthread_mutex_lock(&lock);
+    for (int i = 0; i < count; i++) if (!strcasecmp(sounds[i].name,name)) {
+        n = sounds[i].count;
+        break;
+    }
+    pthread_mutex_unlock(&lock); return n;
+}
+
+int user_sounds_slot_file(const char *name, int idx, char *path,
+    size_t cap) {
+    char file[72] = "";
+    if (!name) return -2;
+    if (!path || !cap) return -1;
+    path[0] = 0;
+    ensure_store();
+    pthread_mutex_lock(&lock);
+    for (int i = 0; i < count; i++) if (!strcasecmp(sounds[i].name,name)) {
+        if (idx >= 0 && idx < sounds[i].count)
+            snprintf(file,sizeof(file),"%s",sounds[i].files[idx]);
+        break;
+    }
+    pthread_mutex_unlock(&lock);
+    if (!*file) return -2;
+    char root[1200], assets[1300], full[1400]; struct stat st;
+    if (!store_path(root,sizeof(root))) return -1;
+    snprintf(assets,sizeof(assets),"%s/assets",root);
+    if (lstat(assets,&st) || !S_ISDIR(st.st_mode)) return -1;
+    if (snprintf(full,sizeof(full),"%s/%s",assets,file) >= (int)sizeof(full)) return -1;
+    /* Symlinks never resolve: the manifest identity must be a store file. */
+    if (lstat(full,&st) || !S_ISREG(st.st_mode)) return -1;
+    if (strlen(full)+1 > cap) return -1;
+    snprintf(path,cap,"%s",full);
+    return 1;
+}
+
 int user_sounds_list(UserSoundInfo *out, int capacity) {
     ensure_store(); pthread_mutex_lock(&lock);
     for (int i = 0; out && i < count && i < capacity; i++) {

@@ -1515,7 +1515,11 @@ green, docs updated. Milestones map to brief §19 phases.
       prefetch counters, entry list) landed with `test_collab_flow`
       match/flip/clear lifecycle coverage).
 - [ ] Optional user-sound sharing through the director blob store as
-      ciphertext, self-hosted only (D6).
+      ciphertext, self-hosted only (D6). (doing: `user_sounds_slot_count()`
+      plus `user_sounds_slot_file()` per-slot resolution landed with
+      hermetic `user_sounds` coverage against a fixture store; next is the
+      sealed sha256→blob map, the opt-in ciphertext store with the 16
+      MiB/2 MiB caps, and peer fetch with the missing-sound fallback).
 - [ ] Companion asset allowlist (`/assets/<room>/`, unveil-style boundary).
 - [ ] Acceptance: pre-activation prefetch proven by trace, mismatch and
       differing-locks warnings, no names/URLs/digests in director logs/store.

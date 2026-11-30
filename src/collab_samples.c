@@ -252,3 +252,212 @@ void cs_bank_digest_hex(const uint8_t in[32], char out[65]) {
     }
     out[64]=0;
 }
+/* ---- sealed sample manifest (§11.2) ---- */
+#define CS_MANIFEST_MAX_BYTES (1024u*1024u)
+#define CS_MANIFEST_MAX_SIZE ((uint64_t)0xffffffffffffull)
+static int entry_name_ok(const char *name) {
+    size_t i, n;
+    if (!name || !(n=strlen(name)) || n>=CS_MANIFEST_NAME_MAX) return 0;
+    for (i=0;i<n;i++) {
+        unsigned char c=(unsigned char)name[i];
+        if (c<0x20 || c==0x7f) return 0;
+    }
+    return 1;
+}
+static int hex_val(char c) {
+    if (c>='0' && c<='9') return c-'0';
+    if (c>='a' && c<='f') return c-'a'+10;
+    if (c>='A' && c<='F') return c-'A'+10;
+    return -1;
+}
+static int entry_cmp(const void *a, const void *b) {
+    const CsManifestEntry *x=a, *y=b;
+    int r=strcmp(x->name,y->name);
+    if (r) return r<0?-1:1;
+    if (x->idx!=y->idx) return x->idx<y->idx?-1:1;
+    r=strcmp(x->url,y->url);
+    if (r) return r<0?-1:1;
+    r=memcmp(x->sha256,y->sha256,sizeof(x->sha256));
+    if (r) return r<0?-1:1;
+    if (x->size!=y->size) return x->size<y->size?-1:1;
+    return 0;
+}
+static void canon_u64(CanonBuf *b, uint64_t v) {
+    char num[24];
+    snprintf(num,sizeof(num),"%llu",(unsigned long long)v);
+    canon_add(b,num);
+}
+static void canon_hex(CanonBuf *b, const uint8_t in[32]) {
+    static const char digits[]="0123456789abcdef";
+    unsigned i;
+    canon_reserve(b,64);
+    if (!b->ok) return;
+    for (i=0;i<32;i++) {
+        b->text[b->len+2*i]=digits[in[i]>>4];
+        b->text[b->len+2*i+1]=digits[in[i]&15];
+    }
+    b->len+=64;
+    b->text[b->len]=0;
+}
+char *cs_manifest_build(const CsManifestEntry *entries, size_t n) {
+    CsManifestEntry *sorted=NULL;
+    CanonBuf b={0,0,0,1};
+    size_t i;
+    if (n>CS_MANIFEST_MAX_ENTRIES || (!entries && n)) return NULL;
+    if (n) {
+        sorted=malloc(n*sizeof(*sorted));
+        if (!sorted) return NULL;
+        for (i=0;i<n;i++) {
+            if (!entry_name_ok(entries[i].name) ||
+                entries[i].idx<-1000000 || entries[i].idx>1000000 ||
+                !entries[i].url[0] ||
+                strlen(entries[i].url)>=CS_MANIFEST_URL_MAX ||
+                entries[i].size>CS_MANIFEST_MAX_SIZE) {
+                free(sorted);
+                return NULL;
+            }
+            sorted[i]=entries[i];
+        }
+        qsort(sorted,n,sizeof(*sorted),entry_cmp);
+    }
+    canon_add(&b,"{\"v\":1,\"entries\":[");
+    for (i=0;i<n && b.ok;i++) {
+        if (i) canon_add(&b,",");
+        canon_add(&b,"{\"name\":");
+        canon_string(&b,sorted[i].name);
+        canon_add(&b,",\"idx\":");
+        {
+            char num[16];
+            snprintf(num,sizeof(num),"%d",sorted[i].idx);
+            canon_add(&b,num);
+        }
+        canon_add(&b,",\"url\":");
+        canon_string(&b,sorted[i].url);
+        canon_add(&b,",\"sha256\":\"");
+        canon_hex(&b,sorted[i].sha256);
+        canon_add(&b,"\",\"size\":");
+        canon_u64(&b,sorted[i].size);
+        canon_add(&b,"}");
+    }
+    free(sorted);
+    canon_add(&b,"]}");
+    if (!b.ok) {
+        free(b.text);
+        return NULL;
+    }
+    return b.text;
+}
+static int parse_sha256(const cJSON *item, uint8_t out[32]) {
+    size_t k;
+    if (!cJSON_IsString(item) || !item->valuestring) return 0;
+    if (strlen(item->valuestring)!=64) return 0;
+    for (k=0;k<32;k++) {
+        int hi=hex_val(item->valuestring[2*k]);
+        int lo=hex_val(item->valuestring[2*k+1]);
+        if (hi<0 || lo<0) return 0;
+        out[k]=(uint8_t)((hi<<4)|lo);
+    }
+    return 1;
+}
+int cs_manifest_parse(const char *json, size_t len, CsManifestEntry *out,
+    size_t cap) {
+    cJSON *root=NULL, *entries=NULL, *item=NULL;
+    size_t n=0, idx=0;
+    int count=0;
+    if (!json || !len || len>CS_MANIFEST_MAX_BYTES || !out || !cap)
+        return -1;
+    root=cJSON_ParseWithLength(json,len);
+    if (!root || !cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        return -1;
+    }
+    {
+        const cJSON *v=cJSON_GetObjectItemCaseSensitive(root,"v");
+        if (!cJSON_IsNumber(v) || v->valuedouble!=1.0) {
+            cJSON_Delete(root);
+            return -1;
+        }
+    }
+    entries=cJSON_GetObjectItemCaseSensitive(root,"entries");
+    if (!cJSON_IsArray(entries)) {
+        cJSON_Delete(root);
+        return -1;
+    }
+    n=(size_t)cJSON_GetArraySize(entries);
+    if (n>CS_MANIFEST_MAX_ENTRIES || n>cap) {
+        cJSON_Delete(root);
+        return -1;
+    }
+    cJSON_ArrayForEach(item,entries) {
+        const cJSON *name, *id, *url, *sha, *size;
+        CsManifestEntry *e;
+        if (idx>=cap) {
+            cJSON_Delete(root);
+            return -1;
+        }
+        e=&out[idx];
+        name=cJSON_GetObjectItemCaseSensitive(item,"name");
+        id=cJSON_GetObjectItemCaseSensitive(item,"idx");
+        url=cJSON_GetObjectItemCaseSensitive(item,"url");
+        sha=cJSON_GetObjectItemCaseSensitive(item,"sha256");
+        size=cJSON_GetObjectItemCaseSensitive(item,"size");
+        if (!cJSON_IsObject(item) || !cJSON_IsString(name) ||
+            !entry_name_ok(name->valuestring) || !cJSON_IsNumber(id) ||
+            id->valuedouble!=(double)(int)id->valuedouble ||
+            id->valuedouble<-1000000.0 || id->valuedouble>1000000.0 ||
+            !cJSON_IsString(url) || !url->valuestring[0] ||
+            strlen(url->valuestring)>=CS_MANIFEST_URL_MAX ||
+            !parse_sha256(sha,e->sha256) || !cJSON_IsNumber(size) ||
+            !isfinite(size->valuedouble) || size->valuedouble<0.0 ||
+            size->valuedouble>4503599627370495.0 ||
+            size->valuedouble!=floor(size->valuedouble)) {
+            cJSON_Delete(root);
+            return -1;
+        }
+        memcpy(e->name,name->valuestring,strlen(name->valuestring)+1);
+        e->idx=(int)id->valuedouble;
+        memcpy(e->url,url->valuestring,strlen(url->valuestring)+1);
+        e->size=(uint64_t)size->valuedouble;
+        idx++;
+    }
+    count=(int)idx;
+    cJSON_Delete(root);
+    return count;
+}
+int cs_manifest_hash_file(const char *path, uint8_t out[32],
+    uint64_t *size_out) {
+    FILE *file=NULL;
+    uint64_t total=0;
+    crypto_hash_sha256_state st;
+    if (size_out) *size_out=0;
+    if (!path || !*path || !out) return 0;
+    file=fopen(path,"rb");
+    if (!file) return 0;
+    crypto_hash_sha256_init(&st);
+    for (;;) {
+        unsigned char chunk[16384];
+        size_t got=fread(chunk,1,sizeof(chunk),file);
+        if (got) {
+            total+= (uint64_t)got;
+            crypto_hash_sha256_update(&st,chunk,got);
+        }
+        if (got<sizeof(chunk)) break;
+    }
+    if (ferror(file)) {
+        fclose(file);
+        return 0;
+    }
+    fclose(file);
+    crypto_hash_sha256_final(&st,out);
+    if (size_out) *size_out=total;
+    return 1;
+}
+int cs_manifest_check(const CsManifestEntry *entry, const char *path) {
+    uint8_t digest[32];
+    uint64_t size=0;
+    if (!entry) return -1;
+    if (!cs_manifest_hash_file(path,digest,&size)) return -1;
+    if (size!=entry->size || memcmp(digest,entry->sha256,sizeof(digest)))
+        return 0;
+    return 1;
+}

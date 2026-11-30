@@ -127,6 +127,160 @@ int main(void) {
         assert(fclose(f)==0);
         assert(cs_bank_digest(extra,gm,d2)==0 && "deep nesting rejected");
     }
+    /* Sealed manifest: build/parse round-trips, ordering, strictness. */
+    {
+        CsManifestEntry in[3], out[4];
+        char *json;
+        int n;
+        memset(in,0,sizeof(in));
+        strcpy(in[0].name,"bd");
+        in[0].idx=3;
+        strcpy(in[0].url,"https://example.invalid/bd3.wav");
+        memset(in[0].sha256,0x11,sizeof(in[0].sha256));
+        in[0].size=1234;
+        strcpy(in[1].name,"bd");
+        in[1].idx=1;
+        strcpy(in[1].url,"https://example.invalid/bd1.wav");
+        memset(in[1].sha256,0x22,sizeof(in[1].sha256));
+        in[1].size=4321;
+        strcpy(in[2].name,"sd");
+        in[2].idx=0;
+        strcpy(in[2].url,"https://example.invalid/sd0.wav");
+        memset(in[2].sha256,0x33,sizeof(in[2].sha256));
+        in[2].size=99;
+        json=cs_manifest_build(in,3);
+        assert(json!=NULL);
+        /* Sorted by (name, idx): bd:1 before bd:3 before sd:0. */
+        assert(strstr(json,"\"name\":\"bd\",\"idx\":1")!=NULL);
+        assert(strstr(json,"\"name\":\"bd\",\"idx\":1")<
+            strstr(json,"\"name\":\"bd\",\"idx\":3"));
+        assert(strstr(json,"\"name\":\"bd\",\"idx\":3")<
+            strstr(json,"\"name\":\"sd\""));
+        n=cs_manifest_parse(json,strlen(json),out,4);
+        assert(n==3);
+        assert(!strcmp(out[0].name,"bd") && out[0].idx==1 &&
+            !strcmp(out[0].url,"https://example.invalid/bd1.wav") &&
+            out[0].size==4321 && out[0].sha256[0]==0x22);
+        assert(!strcmp(out[2].name,"sd") && out[2].idx==0);
+        /* Identical entries rebuild to identical bytes. */
+        {
+            char *json2=cs_manifest_build(out,3);
+            assert(json2!=NULL && !strcmp(json,json2));
+            free(json2);
+        }
+        free(json);
+        /* Empty manifest round-trips. */
+        json=cs_manifest_build(NULL,0);
+        assert(json!=NULL && !strcmp(json,"{\"v\":1,\"entries\":[]}"));
+        assert(cs_manifest_parse(json,strlen(json),out,4)==0);
+        free(json);
+        /* Strict parse rejects: wrong version, missing fields, bad hex,
+           bad numbers, oversize array, truncated input. */
+        assert(cs_manifest_parse(
+            "{\"v\":2,\"entries\":[]}",20,out,4)==-1);
+        assert(cs_manifest_parse(
+            "{\"v\":1}",9,out,4)==-1);
+        assert(cs_manifest_parse(
+            "{\"v\":1,\"entries\":[{\"name\":\"\"}]}",30,out,4)==-1);
+        assert(cs_manifest_parse(
+            "{\"v\":1,\"entries\":[{\"name\":\"bd\",\"idx\":1,"
+            "\"url\":\"u\",\"sha256\":\"zz\",\"size\":1}]}",
+            80,out,4)==-1);
+        assert(cs_manifest_parse(
+            "{\"v\":1,\"entries\":[{\"name\":\"bd\",\"idx\":1.5,"
+            "\"url\":\"u\",\"sha256\":\""
+            "1111111111111111111111111111111111111111111111111111111111111111"
+            "\",\"size\":1}]}",200,out,4)==-1);
+        /* Over the entry cap and past the output cap both fail. */
+        {
+            static char big[4*1024*1024];
+            size_t at=0;
+            strcpy(big,"{\"v\":1,\"entries\":[");
+            at=strlen(big);
+            while (at+80<sizeof(big)-4) {
+                int w=snprintf(big+at,sizeof(big)-at,
+                    "%s{\"name\":\"n\",\"idx\":0,\"url\":\"u\",\"sha256\":\""
+                    "0000000000000000000000000000000000000000000000000000000000000000"
+                    "\",\"size\":1}",
+                    at>22?",":"");
+                if (w<=0) break;
+                at+=(size_t)w;
+            }
+            strcpy(big+at,"]}");
+            assert(cs_manifest_parse(big,strlen(big),out,4)==-1);
+        }
+        {
+            /* 300 small entries stay under the byte cap but break the
+               256-entry cap. */
+            static char many[64*1024];
+            size_t at=0;
+            int k, first=1;
+            strcpy(many,"{\"v\":1,\"entries\":[");
+            at=strlen(many);
+            for (k=0;k<300;k++) {
+                int w=snprintf(many+at,sizeof(many)-at,
+                    "%s{\"name\":\"n%d\",\"idx\":%d,\"url\":\"u\",\"sha256\":\""
+                    "0000000000000000000000000000000000000000000000000000000000000000"
+                    "\",\"size\":1}",
+                    first?"":",",k,k);
+                first=0;
+                if (w<=0 || (size_t)w>=sizeof(many)-at) break;
+                at+=(size_t)w;
+            }
+            strcat(many,"]}");
+            assert(k==300);
+            assert(cs_manifest_parse(many,strlen(many),out,300)==-1);
+        }
+        printf("sample manifest build/parse ok\n");
+    }
+    /* Per-file hashing and match/mismatch/missing verdicts. */
+    {
+        CsManifestEntry e;
+        uint8_t digest[32];
+        uint64_t size=0;
+        char fpath[256], gpath[256];
+        FILE *f;
+        int r;
+        assert((size_t)snprintf(fpath,sizeof(fpath),"%s/blob.bin",dir)<
+            sizeof(fpath));
+        assert((size_t)snprintf(gpath,sizeof(gpath),"%s/blob2.bin",dir)<
+            sizeof(gpath));
+        f=fopen(fpath,"wb");
+        assert(f!=NULL);
+        assert(fwrite("wave-bytes-0123456789",1,20,f)==20);
+        assert(fclose(f)==0);
+        assert(cs_manifest_hash_file(fpath,digest,&size)==1);
+        assert(size==20);
+        memset(&e,0,sizeof(e));
+        strcpy(e.name,"bd");
+        e.idx=0;
+        strcpy(e.url,"https://example.invalid/bd0.wav");
+        memcpy(e.sha256,digest,sizeof(digest));
+        e.size=20;
+        assert(cs_manifest_check(&e,fpath)==1 && "identical file matches");
+        f=fopen(fpath,"r+b");
+        assert(f!=NULL);
+        assert(fseek(f,0,SEEK_SET)==0);
+        assert(fputc('W',f)=='W');
+        assert(fclose(f)==0);
+        assert(cs_manifest_check(&e,fpath)==0 && "one byte flips");
+        e.size=21;
+        f=fopen(gpath,"wb");
+        assert(f!=NULL);
+        assert(fwrite("wave-bytes-0123456789!",1,21,f)==21);
+        assert(fclose(f)==0);
+        assert(cs_manifest_hash_file(gpath,digest,&size)==1);
+        memcpy(e.sha256,digest,sizeof(digest));
+        assert(cs_manifest_check(&e,gpath)==1 && "size tracked too");
+        assert(cs_manifest_check(&e,"/nonexistent/blob.bin")==-1);
+        assert(cs_manifest_check(NULL,fpath)==-1);
+        assert(cs_manifest_hash_file("/nonexistent/blob.bin",digest,&size)
+            ==0);
+        r=remove(fpath);
+        assert(r==0);
+        assert(remove(gpath)==0);
+        printf("sample manifest verify ok\n");
+    }
     remove(banks);
     remove(gm);
     remove(extra);

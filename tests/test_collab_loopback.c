@@ -7,6 +7,7 @@
 #include <assert.h>
 #include <cjson/cJSON.h>
 #include <curl/curl.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -18,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -30,8 +32,32 @@ typedef struct {
     uint8_t sk[64];
     char *resume;
 } TestClient;
+#include <sys/stat.h>
 static pid_t test_child=-1;
 static char test_keypath[64]="";
+static char test_statedir[64]="";
+static void test_statedir_cleanup(void) {
+    /* Best effort: remove the files we may have created, then the dir. */
+    DIR *dir;
+    struct dirent *entry;
+    if (!test_statedir[0]) return;
+    dir=opendir(test_statedir);
+    if (dir) {
+        while ((entry=readdir(dir))!=NULL) {
+            char path[128];
+            size_t n=strlen(entry->d_name);
+            if (!strcmp(entry->d_name,".") || !strcmp(entry->d_name,".."))
+                continue;
+            if (n>=sizeof(path)-sizeof(test_statedir)-2) continue;
+            snprintf(path,sizeof(path),"%s/%s",test_statedir,
+                entry->d_name);
+            unlink(path);
+        }
+        closedir(dir);
+        rmdir(test_statedir);
+    }
+    test_statedir[0]=0;
+}
 static void test_cleanup(void) {
     if (test_child>0) {
         kill(test_child,15);
@@ -42,6 +68,7 @@ static void test_cleanup(void) {
         unlink(test_keypath);
         test_keypath[0]=0;
     }
+    test_statedir_cleanup();
 }
 static void check(int ok, const char *what, int line) {
     if (!ok) {
@@ -243,6 +270,101 @@ static void send_json(CURL *handle, cJSON *obj) {
     CHECK(ok,"send");
     cJSON_Delete(obj);
 }
+
+/* Wait until a director answers on url (for respawns after a kill). */
+static void wait_ready(const char *url) {
+    int tries, up=0;
+    for (tries=0;tries<50 && !up;tries++) {
+        CURL *probe=curl_easy_init();
+        struct curl_slist *hdrs=NULL;
+        if (!probe) break;
+        if (tries>0) usleep(100000);
+        hdrs=curl_slist_append(hdrs,
+            "Sec-WebSocket-Protocol: tompouce.collab.v1");
+        curl_easy_setopt(probe,CURLOPT_URL,url);
+        curl_easy_setopt(probe,CURLOPT_CONNECT_ONLY,2L);
+        curl_easy_setopt(probe,CURLOPT_HTTPHEADER,hdrs);
+        curl_easy_setopt(probe,CURLOPT_TIMEOUT_MS,200L);
+        if (curl_easy_perform(probe)==CURLE_OK) up=1;
+        curl_slist_free_all(hdrs);
+        curl_easy_cleanup(probe);
+    }
+    CHECK(up,"director ready");
+}
+/* Reconnect after a director restart wiped the member table: fresh
+   hello/auth/join re-proving admission (resume is dead with the
+   members). as_owner adds owner:true. The socket gets kernel timeouts
+   like the initial handshake. Returns the joined frame. */
+static cJSON *client_rejoin(CURL **handle, const char *url,
+    const uint8_t *pk, const uint8_t *sk, int as_owner,
+    const uint8_t admission[32]) {
+    cJSON *hello, *welcome, *auth, *join, *msg;
+    const char *ch;
+    uint8_t challenge[32], sig[64], proof[32];
+    char pk_b64[64], sig_b64[128], proof_b64[64];
+    size_t chlen=0;
+    curl_socket_t sock=CURL_SOCKET_BAD;
+    struct timeval timeout;
+    *handle=ws_open(url);
+    CHECK(*handle!=NULL,"rejoin connect");
+    CHECK(curl_easy_getinfo(*handle,CURLINFO_ACTIVESOCKET,&sock)==CURLE_OK,
+        "activesocket");
+    CHECK(sock!=CURL_SOCKET_BAD,"socket");
+    timeout.tv_sec=10;
+    timeout.tv_usec=0;
+    CHECK(setsockopt(sock,SOL_SOCKET,SO_RCVTIMEO,&timeout,
+        sizeof(timeout))==0,"rcvtimeo");
+    CHECK(setsockopt(sock,SOL_SOCKET,SO_SNDTIMEO,&timeout,
+        sizeof(timeout))==0,"sndtimeo");
+    {
+        cJSON *proto=cJSON_CreateArray(), *caps=cJSON_CreateArray();
+        hello=cJSON_CreateObject();
+        cJSON_AddStringToObject(hello,"t","hello");
+        cJSON_AddItemToArray(proto,cJSON_CreateNumber(1));
+        cJSON_AddItemToObject(hello,"proto",proto);
+        cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
+        cJSON_AddItemToObject(hello,"caps",caps);
+        send_json(*handle,hello);
+    }
+    welcome=expect_type(*handle,"welcome");
+    ch=require_string(welcome,"challenge");
+    CHECK(cp_b64_decode(ch,challenge,sizeof(challenge),&chlen) &&
+        chlen==32,"rejoin challenge");
+    cJSON_Delete(welcome);
+    {
+        uint8_t m[18+32+26+32], amsg[32+26+32];
+        memcpy(m,"tompouce-collab-v1",18);
+        memcpy(m+18,challenge,32);
+        memcpy(m+18+32,TEST_ROOM,26);
+        memcpy(m+18+32+26,pk,32);
+        CHECK(crypto_sign_detached(sig,NULL,m,sizeof(m),sk)==0,
+            "rejoin sign");
+        memcpy(amsg,challenge,32);
+        memcpy(amsg+32,TEST_ROOM,26);
+        memcpy(amsg+32+26,pk,32);
+        CHECK(crypto_generichash(proof,sizeof(proof),amsg,sizeof(amsg),
+            admission,32)==0,"rejoin proof");
+        b64e(pk,32,pk_b64,sizeof(pk_b64));
+        b64e(sig,64,sig_b64,sizeof(sig_b64));
+        b64e(proof,32,proof_b64,sizeof(proof_b64));
+        auth=cJSON_CreateObject();
+        cJSON_AddStringToObject(auth,"t","auth");
+        cJSON_AddStringToObject(auth,"room",TEST_ROOM);
+        cJSON_AddStringToObject(auth,"pk",pk_b64);
+        cJSON_AddStringToObject(auth,"sig",sig_b64);
+        cJSON_AddStringToObject(auth,"proof",proof_b64);
+        if (as_owner) cJSON_AddTrueToObject(auth,"owner");
+        send_json(*handle,auth);
+    }
+    msg=expect_type(*handle,"auth_ok");
+    cJSON_Delete(msg);
+    join=cJSON_CreateObject();
+    cJSON_AddStringToObject(join,"t","join");
+    cJSON_AddStringToObject(join,"room",TEST_ROOM);
+    send_json(*handle,join);
+    msg=expect_type(*handle,"joined");
+    return msg;
+}
 /* Sealed binary frame signed by sk for author pk, section 14.5 AD. The
    director verifies this without decrypting anything. */
 static size_t build_signed_frame(const uint8_t *pk, const uint8_t *sk,
@@ -413,6 +535,22 @@ int main(void) {
         "tpcadm01",room_key)==0,"kdf");
     CHECK(write(keyfd,admission_key,sizeof(admission_key))==sizeof(admission_key),"key");
     close(keyfd);
+    /* Opaque store: the director persists rooms under --state-dir.
+       Pre-seed a corrupt file: it must be skipped, never fatal. */
+    snprintf(test_statedir,sizeof(test_statedir),
+        "/tmp/tompouce-collab-state-XXXXXX");
+    CHECK(mkdtemp(test_statedir)!=NULL,"mkdtemp");
+    {
+        char gp[192], junk[]="{corrupt";
+        FILE *gf;
+        snprintf(gp,sizeof(gp),"%s/%s.json",test_statedir,
+            "bbbbbbbbbbbbbbbbbbbbbbbbbb");
+        gf=fopen(gp,"w");
+        CHECK(gf!=NULL,"garbage seed");
+        CHECK(fwrite(junk,1,sizeof(junk)-1,gf)==sizeof(junk)-1,
+            "garbage write");
+        fclose(gf);
+    }
     for (attempt=0;attempt<20;attempt++) {
         pid_t pid;
         CURL *probe;
@@ -439,7 +577,8 @@ int main(void) {
             static char addr[64];
             snprintf(addr,sizeof(addr),"127.0.0.1:%d",17429+attempt);
             execl(binary,"tompouce-director","--listen",addr,
-                "--admission-key-file",keypath,(char *)NULL);
+                "--admission-key-file",keypath,
+                "--state-dir",test_statedir,(char *)NULL);
             _exit(127);
         }
         snprintf(url,sizeof(url),"ws://127.0.0.1:%d/v1",port);
@@ -1938,6 +2077,519 @@ int main(void) {
             }
             client_close(&carol);
         }
+    }
+    /* Opaque store (§10, --state-dir): the room survives a director
+       restart. Mutate, wait out the 1 Hz flush, crash (SIGKILL: no clean
+       shutdown), respawn, and verify the room, ACLs, last_evals, invites
+       and policy all come back; a single-use invite stays redeemable.
+       Then mutate again, SIGTERM at once (proving the shutdown flush),
+       and verify that too. */
+    {
+        uint8_t isk[64], ipk[32], iid[16], osig[64], icert[90];
+        uint8_t room_bytes[16];
+        char iid_b32[27], ipk_b64[64], osig_b64[128];
+        size_t outlen=0;
+        char statepath[192], key_b64[64], key_raw[32];
+        struct stat st;
+        /* Bob evals the shared slot: refreshes last_eval. */
+        {
+            cJSON *req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","eval_req");
+            cJSON_AddNumberToObject(req,"slot",1);
+            cJSON_AddStringToObject(req,"enc","e30");
+            send_json(bob.handle,req);
+            msg=expect_type(alice.handle,"eval");
+            cJSON_Delete(msg);
+            msg=expect_type(bob.handle,"eval");
+            cJSON_Delete(msg);
+        }
+        /* Alice stores a snapshot plus a log frame on slot 1. */
+        {
+            uint8_t ct[4]={'s','n','a','p'};
+            send_signed_frame(alice.handle,alice.pk,alice.sk,3,1,1,41,
+                0,ct,sizeof(ct));
+            usleep(200000);
+            ct[0]='l'; ct[1]='o'; ct[2]='g'; ct[3]='1';
+            send_signed_frame(alice.handle,alice.pk,alice.sk,1,1,1,42,
+                0,ct,sizeof(ct));
+            usleep(200000);
+        }
+        /* Policy: quantum [1,4], smaller cap, solos off. */
+        {
+            cJSON *req=cJSON_CreateObject(), *quantum=cJSON_CreateArray();
+            cJSON_AddStringToObject(req,"t","room_update");
+            cJSON_AddItemToArray(quantum,cJSON_CreateNumber(1));
+            cJSON_AddItemToArray(quantum,cJSON_CreateNumber(4));
+            cJSON_AddItemToObject(req,"quantum",quantum);
+            cJSON_AddNumberToObject(req,"max_members",8);
+            cJSON_AddTrueToObject(req,"solos_off");
+            send_json(alice.handle,req);
+            msg=expect_type(alice.handle,"room_updated");
+            cJSON_Delete(msg);
+            msg=expect_type(bob.handle,"room_updated");
+            cJSON_Delete(msg);
+        }
+        /* A fresh single-use editor invite, confirmed via the list. */
+        CHECK(crypto_sign_keypair(ipk,isk)==0,"store invite keypair");
+        randombytes_buf(iid,sizeof(iid));
+        CHECK(cp_b32_decode(TEST_ROOM,room_bytes,sizeof(room_bytes),
+            &outlen) && outlen==sizeof(room_bytes),"store room b32");
+        memcpy(icert,"tpc-invite-v1",13);
+        memcpy(icert+13,room_bytes,16);
+        memcpy(icert+13+16,iid,16);
+        memcpy(icert+13+16+16,ipk,32);
+        icert[13+16+16+32]=1;
+        icert[13+16+16+32+1]=0;
+        icert[13+16+16+32+2]=0;
+        {
+            uint64_t exp=(uint64_t)time(NULL)+3600u;
+            int k;
+            for (k=0;k<8;k++)
+                icert[13+16+16+32+3+k]=(uint8_t)(exp>>(56-8*k));
+            icert[13+16+16+32+3+8]=0;
+            icert[13+16+16+32+3+8+1]=1;
+        }
+        CHECK(crypto_sign_detached(osig,NULL,icert,sizeof(icert),
+            alice.sk)==0,"store invite sign");
+        CHECK(cp_b32_encode(iid,sizeof(iid),iid_b32,sizeof(iid_b32))==26,
+            "store invite b32");
+        b64e(ipk,32,ipk_b64,sizeof(ipk_b64));
+        b64e(osig,64,osig_b64,sizeof(osig_b64));
+        {
+            cJSON *create=cJSON_CreateObject();
+            cJSON_AddStringToObject(create,"t","invite_create");
+            cJSON_AddStringToObject(create,"invite_id",iid_b32);
+            cJSON_AddStringToObject(create,"ipk",ipk_b64);
+            cJSON_AddNumberToObject(create,"role",1);
+            cJSON_AddNumberToObject(create,"epoch",0);
+            cJSON_AddNumberToObject(create,"expires",
+                (double)((uint64_t)time(NULL)+3600u));
+            cJSON_AddNumberToObject(create,"max_uses",1);
+            cJSON_AddStringToObject(create,"osig",osig_b64);
+            send_json(alice.handle,create);
+        }
+        {
+            cJSON *list=cJSON_CreateObject(), *got;
+            const cJSON *invs, *e=NULL;
+            int found=0;
+            cJSON_AddStringToObject(list,"t","invite_list");
+            send_json(alice.handle,list);
+            got=expect_type(alice.handle,"invites");
+            invs=cJSON_GetObjectItemCaseSensitive(got,"invites");
+            CHECK(cJSON_IsArray(invs),"invites array");
+            cJSON_ArrayForEach(e,invs) {
+                if (cJSON_IsObject(e) &&
+                    !strcmp(require_string(e,"id"),iid_b32)) {
+                    const cJSON *uses=cJSON_GetObjectItemCaseSensitive(e,
+                        "uses");
+                    CHECK(cJSON_IsNumber(uses) && uses->valuedouble==0,
+                        "uses preserved at 0");
+                    found=1;
+                    break;
+                }
+            }
+            CHECK(found,"store invite listed");
+            cJSON_Delete(got);
+        }
+        /* Let the 1 Hz sweep flush, then crash (no clean shutdown).
+           Poll the file itself so the test does not depend on sweep
+           phase: the invite id must be on disk before the kill. */
+        {
+            char fpath[192];
+            int tries, flushed=0;
+            snprintf(fpath,sizeof(fpath),"%s/%s.json",test_statedir,
+                TEST_ROOM);
+            for (tries=0;tries<150 && !flushed;tries++) {
+                FILE *f=fopen(fpath,"rb");
+                if (f) {
+                    long n=0;
+                    char *buf=NULL;
+                    if (fseek(f,0,SEEK_END)==0 &&
+                        (n=ftell(f))>0 && n<4*1024*1024 &&
+                        fseek(f,0,SEEK_SET)==0) {
+                        buf=malloc((size_t)n+1);
+                        if (buf && fread(buf,1,(size_t)n,f)==(size_t)n) {
+                            buf[n]=0;
+                            if (strstr(buf,iid_b32)) flushed=1;
+                        }
+                        free(buf);
+                    }
+                    fclose(f);
+                }
+                if (!flushed) usleep(100000);
+            }
+            if (!flushed) {
+                struct stat st;
+                fprintf(stderr,"invite not flushed: file %s: %s\n",
+                    fpath, stat(fpath,&st)==0 ? "present (stale?)" :
+                    "missing");
+                if (kill(test_child,0)!=0)
+                    fprintf(stderr,"invite not flushed: director gone\n");
+            }
+            CHECK(flushed,"invite flushed before crash");
+        }
+        CHECK(test_child>0,"director child");
+        kill(test_child,SIGKILL);
+        waitpid(test_child,NULL,0);
+        test_child=-1;
+        {
+            pid_t pid=fork();
+            CHECK(pid>=0,"respawn fork");
+            if (pid==0) {
+                char addr[64];
+                snprintf(addr,sizeof(addr),"127.0.0.1:%d",port);
+                execl(binary,"tompouce-director","--listen",addr,
+                    "--admission-key-file",keypath,
+                    "--state-dir",test_statedir,(char *)NULL);
+                _exit(127);
+            }
+            test_child=pid;
+        }
+        wait_ready(url);
+        /* The store file exists, is locked down, and never holds the
+           room key (only sealed blobs and public keys). */
+        snprintf(statepath,sizeof(statepath),"%s/%s.json",test_statedir,
+            TEST_ROOM);
+        CHECK(stat(statepath,&st)==0,"state file exists");
+        CHECK((st.st_mode&0777)==0600,"state file 0600");
+        {
+            FILE *f=fopen(statepath,"rb");
+            char *text;
+            long n;
+            CHECK(f!=NULL,"state readable");
+            CHECK(fseek(f,0,SEEK_END)==0,"state seek");
+            n=ftell(f);
+            CHECK(n>100 && n<64*1024*1024,"state sane size");
+            CHECK(fseek(f,0,SEEK_SET)==0,"state rewind");
+            text=malloc((size_t)n+1);
+            CHECK(text!=NULL,"oom");
+            CHECK(fread(text,1,(size_t)n,f)==(size_t)n,"state read");
+            fclose(f);
+            text[n]=0;
+            memset(key_raw,0x5a,sizeof(key_raw));
+            {
+                /* The raw room key must appear nowhere in the file. */
+                size_t k;
+                int found=0;
+                for (k=0;k+sizeof(key_raw)<=(size_t)n;k++) {
+                    if (!memcmp(text+k,key_raw,sizeof(key_raw))) {
+                        found=1;
+                        break;
+                    }
+                }
+                CHECK(!found,"no raw room key");
+            }
+            b64e((uint8_t *)key_raw,sizeof(key_raw),key_b64,
+                sizeof(key_b64));
+            CHECK(strstr(text,key_b64)==NULL,"no b64 room key");
+            free(text);
+        }
+        /* Both connections died with the process. Alice reclaims her
+           room as owner; the opk is unchanged so pins still match. */
+        curl_easy_cleanup(alice.handle);
+        alice.handle=NULL;
+        curl_easy_cleanup(bob.handle);
+        bob.handle=NULL;
+        msg=client_rejoin(&alice.handle,url,alice.pk,alice.sk,1,
+            admission_key);
+        {
+            const cJSON *room=cJSON_GetObjectItemCaseSensitive(msg,"room");
+            const cJSON *opk=cJSON_IsObject(room)?
+                cJSON_GetObjectItemCaseSensitive(room,"opk"):NULL;
+            const cJSON *you=cJSON_GetObjectItemCaseSensitive(msg,"you");
+            const cJSON *member=cJSON_IsObject(you)?
+                cJSON_GetObjectItemCaseSensitive(you,"member"):NULL;
+            const cJSON *slots=cJSON_GetObjectItemCaseSensitive(msg,
+                "slots");
+            const cJSON *e=NULL;
+            char opk_b64[64];
+            int saw1=0, saw2=0, saw3=0;
+            b64e(alice.pk,32,opk_b64,sizeof(opk_b64));
+            CHECK(cJSON_IsString(opk) && !strcmp(opk->valuestring,
+                opk_b64),"opk survives restart");
+            CHECK(cJSON_IsNumber(member) && member->valuedouble==1,
+                "owner is member 1");
+            CHECK(cJSON_IsArray(slots),"slots replayed");
+            cJSON_ArrayForEach(e,slots) {
+                const cJSON *slot, *owner, *acl, *wlist, *last, *author,
+                    *name;
+                if (!cJSON_IsObject(e)) continue;
+                slot=cJSON_GetObjectItemCaseSensitive(e,"slot");
+                if (!cJSON_IsNumber(slot)) continue;
+                if (slot->valuedouble==1) {
+                    saw1=1;
+                    owner=cJSON_GetObjectItemCaseSensitive(e,"owner");
+                    CHECK(cJSON_IsNumber(owner) &&
+                        owner->valuedouble==1,"slot 1 owner kept");
+                    acl=cJSON_GetObjectItemCaseSensitive(e,"acl");
+                    wlist=cJSON_IsObject(acl)?
+                        cJSON_GetObjectItemCaseSensitive(acl,"write"):NULL;
+                    CHECK(cJSON_IsArray(wlist) &&
+                        cJSON_GetArraySize(wlist)==1 &&
+                        cJSON_GetArrayItem(wlist,0)->valuedouble==2,
+                        "slot 1 share kept");
+                    last=cJSON_GetObjectItemCaseSensitive(e,"last_eval");
+                    author=cJSON_IsObject(last)?
+                        cJSON_GetObjectItemCaseSensitive(last,"author"):
+                        NULL;
+                    CHECK(cJSON_IsNumber(author) &&
+                        author->valuedouble==2,"slot 1 last author kept");
+                }
+                if (slot->valuedouble==2) {
+                    owner=cJSON_GetObjectItemCaseSensitive(e,"owner");
+                    name=cJSON_GetObjectItemCaseSensitive(e,"slot_name");
+                    CHECK(cJSON_IsNumber(owner) &&
+                        owner->valuedouble==2,"slot 2 owner kept");
+                    CHECK(!cJSON_IsString(name),"slot 2 still unnamed");
+                    saw2=1;
+                }
+                if (slot->valuedouble==3) saw3=1;
+            }
+            if (!(saw1 && saw2 && saw3)) {
+                char *dump=cJSON_PrintUnformatted(msg);
+                fprintf(stderr,"joined after restart: %s\n",
+                    dump?dump:"null");
+                free(dump);
+            }
+            CHECK(saw1 && saw2 && saw3,"all slots replayed");
+            {
+                const cJSON *room2=cJSON_GetObjectItemCaseSensitive(msg,
+                    "room");
+                const cJSON *quantum=cJSON_IsObject(room2)?
+                    cJSON_GetObjectItemCaseSensitive(room2,"quantum"):NULL;
+                const cJSON *maxm=cJSON_IsObject(room2)?
+                    cJSON_GetObjectItemCaseSensitive(room2,"max_members"):
+                    NULL;
+                const cJSON *solos=cJSON_IsObject(room2)?
+                    cJSON_GetObjectItemCaseSensitive(room2,"solos_off"):
+                    NULL;
+                const cJSON *locked=cJSON_IsObject(room2)?
+                    cJSON_GetObjectItemCaseSensitive(room2,"locked"):NULL;
+                CHECK(cJSON_IsArray(quantum) &&
+                    cJSON_GetArraySize(quantum)==2 &&
+                    cJSON_GetArrayItem(quantum,0)->valuedouble==1 &&
+                    cJSON_GetArrayItem(quantum,1)->valuedouble==4,
+                    "quantum kept");
+                CHECK(cJSON_IsNumber(maxm) && maxm->valuedouble==8,
+                    "max_members kept");
+                CHECK(cJSON_IsTrue(solos),"solos_off kept");
+                CHECK(!cJSON_IsTrue(locked),"unlocked kept");
+            }
+        }
+        cJSON_Delete(msg);
+        /* Binary replay streams the stored snapshot and log first. */
+        {
+            int is_binary=0, found_snap=0, found_log=0, guard=0;
+            uint8_t *payload=NULL;
+            size_t length=0;
+            while (guard++<30 && (!found_snap || !found_log)) {
+                CHECK(ws_recv(alice.handle,&is_binary,&payload,&length,
+                    10000),"replay recv");
+                if (is_binary && length>=20) {
+                    unsigned slot=((unsigned)payload[2]<<8)|payload[3];
+                    if (slot==1 && payload[1]==3) found_snap=1;
+                    if (slot==1 && payload[1]==1) found_log=1;
+                } else if (!is_binary && payload) {
+                    cJSON *frame=cJSON_ParseWithLength(
+                        (const char *)payload,length);
+                    const cJSON *t=frame?
+                        cJSON_GetObjectItemCaseSensitive(frame,"t"):NULL;
+                    if (cJSON_IsString(t) &&
+                        !strcmp(t->valuestring,"synced")) {
+                        cJSON_Delete(frame);
+                        free(payload);
+                        payload=NULL;
+                        break;
+                    }
+                    cJSON_Delete(frame);
+                }
+                free(payload);
+                payload=NULL;
+            }
+            CHECK(found_snap,"snapshot replayed");
+            CHECK(found_log,"log tail replayed");
+            msg=expect_type(alice.handle,"synced");
+            cJSON_Delete(msg);
+        }
+        /* The persisted invite list round-trips (uses still 0). */
+        {
+            cJSON *list=cJSON_CreateObject(), *got;
+            const cJSON *invs, *e;
+            int found=0;
+            cJSON_AddStringToObject(list,"t","invite_list");
+            send_json(alice.handle,list);
+            got=expect_type(alice.handle,"invites");
+            invs=cJSON_GetObjectItemCaseSensitive(got,"invites");
+            CHECK(cJSON_IsArray(invs),"invites array post-restart");
+            cJSON_ArrayForEach(e,invs) {
+                const cJSON *uses;
+                if (!cJSON_IsObject(e) ||
+                    strcmp(require_string(e,"id"),iid_b32))
+                    continue;
+                uses=cJSON_GetObjectItemCaseSensitive(e,"uses");
+                CHECK(cJSON_IsNumber(uses) && uses->valuedouble==0,
+                    "uses preserved at 0");
+                found=1;
+                break;
+            }
+            if (!found) {
+                char *dump=cJSON_PrintUnformatted(got);
+                fprintf(stderr,"invites post-restart: %s\n",
+                    dump?dump:"null");
+                free(dump);
+            }
+            CHECK(found,"invite survives restart");
+            cJSON_Delete(got);
+        }
+        /* The pre-crash invite still redeems exactly once. */
+        {
+            TestClient gary;
+            uint8_t msig[64], mad[13+16+16+32];
+            char msig_b64[128];
+            cJSON *hello, *welcome, *auth, *join;
+            const char *ch;
+            size_t chlen=0;
+            memset(&gary,0,sizeof(gary));
+            gary.handle=ws_open(url);
+            CHECK(gary.handle!=NULL,"gary connect");
+            crypto_sign_keypair(gary.pk,gary.sk);
+            hello=cJSON_CreateObject();
+            {
+                cJSON *proto=cJSON_CreateArray(), *caps=cJSON_CreateArray();
+                cJSON_AddStringToObject(hello,"t","hello");
+                cJSON_AddItemToArray(proto,cJSON_CreateNumber(1));
+                cJSON_AddItemToObject(hello,"proto",proto);
+                cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
+                cJSON_AddItemToObject(hello,"caps",caps);
+                send_json(gary.handle,hello);
+            }
+            welcome=expect_type(gary.handle,"welcome");
+            ch=require_string(welcome,"challenge");
+            CHECK(cp_b64_decode(ch,challenge,sizeof(challenge),&chlen) &&
+                chlen==32,"gary challenge");
+            cJSON_Delete(welcome);
+            {
+                uint8_t m[18+32+26+32];
+                cJSON *invite;
+                memcpy(m,"tompouce-collab-v1",18);
+                memcpy(m+18,challenge,32);
+                memcpy(m+18+32,TEST_ROOM,26);
+                memcpy(m+18+32+26,gary.pk,32);
+                CHECK(crypto_sign_detached(sig,NULL,m,sizeof(m),
+                    gary.sk)==0,"gary sign");
+                memcpy(mad,"tpc-member-v1",13);
+                memcpy(mad+13,room_bytes,16);
+                memcpy(mad+13+16,iid,16);
+                memcpy(mad+13+16+16,gary.pk,32);
+                CHECK(crypto_sign_detached(msig,NULL,mad,sizeof(mad),
+                    isk)==0,"gary msig");
+                b64e(gary.pk,32,pk_b64,sizeof(pk_b64));
+                b64e(sig,64,sig_b64,sizeof(sig_b64));
+                b64e(msig,64,msig_b64,sizeof(msig_b64));
+                auth=cJSON_CreateObject();
+                cJSON_AddStringToObject(auth,"t","auth");
+                cJSON_AddStringToObject(auth,"room",TEST_ROOM);
+                cJSON_AddStringToObject(auth,"pk",pk_b64);
+                cJSON_AddStringToObject(auth,"sig",sig_b64);
+                invite=cJSON_CreateObject();
+                cJSON_AddStringToObject(invite,"id",iid_b32);
+                cJSON_AddStringToObject(invite,"ipk",ipk_b64);
+                cJSON_AddStringToObject(invite,"msig",msig_b64);
+                cJSON_AddItemToObject(auth,"invite",invite);
+                send_json(gary.handle,auth);
+            }
+            msg=expect_type(gary.handle,"auth_ok");
+            cJSON_Delete(msg);
+            join=cJSON_CreateObject();
+            cJSON_AddStringToObject(join,"t","join");
+            cJSON_AddStringToObject(join,"room",TEST_ROOM);
+            send_json(gary.handle,join);
+            msg=expect_type(gary.handle,"joined");
+            cJSON_Delete(msg);
+            msg=expect_type(gary.handle,"synced");
+            cJSON_Delete(msg);
+            {
+                cJSON *leave=cJSON_CreateObject();
+                cJSON_AddStringToObject(leave,"t","leave");
+                send_json(gary.handle,leave);
+            }
+            client_close(&gary);
+        }
+        /* Bob rejoins the restored room. */
+        msg=client_rejoin(&bob.handle,url,bob.pk,bob.sk,0,admission_key);
+        {
+            const cJSON *you=cJSON_GetObjectItemCaseSensitive(msg,"you");
+            const cJSON *member=cJSON_IsObject(you)?
+                cJSON_GetObjectItemCaseSensitive(you,"member"):NULL;
+            CHECK(cJSON_IsNumber(member) && member->valuedouble==2,
+                "bob is member 2");
+        }
+        cJSON_Delete(msg);
+        msg=expect_type(bob.handle,"synced");
+        cJSON_Delete(msg);
+        msg=expect_type(alice.handle,"member_joined");
+        cJSON_Delete(msg);
+        /* Clean shutdown flushes even sub-second mutations: rename a slot,
+           wait only for the broadcast echo, then SIGTERM at once. */
+        {
+            cJSON *update=cJSON_CreateObject();
+            cJSON_AddStringToObject(update,"t","slot_update");
+            cJSON_AddNumberToObject(update,"slot",2);
+            cJSON_AddStringToObject(update,"slot_name","e30");
+            send_json(alice.handle,update);
+            msg=expect_type(alice.handle,"slot_updated");
+            cJSON_Delete(msg);
+            msg=expect_type(bob.handle,"slot_updated");
+            cJSON_Delete(msg);
+        }
+        kill(test_child,SIGTERM);
+        waitpid(test_child,NULL,0);
+        test_child=-1;
+        {
+            pid_t pid=fork();
+            CHECK(pid>=0,"respawn fork 2");
+            if (pid==0) {
+                char addr[64];
+                snprintf(addr,sizeof(addr),"127.0.0.1:%d",port);
+                execl(binary,"tompouce-director","--listen",addr,
+                    "--admission-key-file",keypath,
+                    "--state-dir",test_statedir,(char *)NULL);
+                _exit(127);
+            }
+            test_child=pid;
+        }
+        wait_ready(url);
+        curl_easy_cleanup(alice.handle);
+        alice.handle=NULL;
+        curl_easy_cleanup(bob.handle);
+        bob.handle=NULL;
+        msg=client_rejoin(&alice.handle,url,alice.pk,alice.sk,1,
+            admission_key);
+        {
+            const cJSON *slots=cJSON_GetObjectItemCaseSensitive(msg,
+                "slots");
+            const cJSON *e=NULL;
+            int named=0;
+            CHECK(cJSON_IsArray(slots),"slots replayed again");
+            cJSON_ArrayForEach(e,slots) {
+                const cJSON *slot, *name;
+                if (!cJSON_IsObject(e)) continue;
+                slot=cJSON_GetObjectItemCaseSensitive(e,"slot");
+                name=cJSON_GetObjectItemCaseSensitive(e,"slot_name");
+                if (cJSON_IsNumber(slot) && slot->valuedouble==2 &&
+                    cJSON_IsString(name) && !strcmp(name->valuestring,
+                        "e30"))
+                    named=1;
+            }
+            CHECK(named,"shutdown flush kept the rename");
+        }
+        cJSON_Delete(msg);
+        msg=expect_type(alice.handle,"synced");
+        cJSON_Delete(msg);
+        msg=client_rejoin(&bob.handle,url,bob.pk,bob.sk,0,admission_key);
+        cJSON_Delete(msg);
+        msg=expect_type(bob.handle,"synced");
+        cJSON_Delete(msg);
     }
     /* Bob leaves; Alice sees member_left. */
     {

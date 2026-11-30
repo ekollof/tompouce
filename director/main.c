@@ -2,6 +2,7 @@
    Speaks tompouce.collab.v1 over WebSocket; see docs/multiplayer.md. */
 #include "collab_proto.h"
 #include "session.h"
+#include "store.h"
 #include <libwebsockets.h>
 #include <signal.h>
 #include <stdio.h>
@@ -12,6 +13,24 @@
 #define DIRECTOR_SOURCE "https://github.com/ekollof/tompouce"
 static volatile int stop_service=0;
 static DirectorConfig config;
+static struct lws_context *service_context=NULL;
+static lws_sorted_usec_list_t sweep_sul;
+/* Periodic housekeeping (section 18.5 sweeps, hello timeouts, scheduled
+   tempo activation, state-dir flush). Runs on the event-loop thread via
+   an lws timer: lws_service() sleeps until an event is queued and does
+   not honor its timeout parameter, so a wall-clock check in main() would
+   stall whenever the room goes quiet. */
+static void sweep_cb(lws_sorted_usec_list_t *sul) {
+    uint64_t now;
+    (void)sul;
+    if (stop_service || !service_context) return;
+    now=director_now_us();
+    director_session_sweep(now,&config);
+    director_store_sweep();
+    /* Re-arm with a relative delay (this lws treats the sul time as
+       relative to now). */
+    lws_sul_schedule(service_context,0,&sweep_sul,sweep_cb,1000000u);
+}
 static void on_signal(int signum) {
     (void)signum;
     stop_service=1;
@@ -34,12 +53,15 @@ static int read_admission_key(const char *path, uint8_t *key) {
 static void usage(const char *program) {
     fprintf(stderr,
         "usage: %s [--listen [HOST:]PORT] [--admission-key-file PATH]\n"
-        "       [--allow-plaintext] [--version]\n"
+        "       [--state-dir DIR] [--allow-plaintext] [--version]\n"
         "\n"
         "  --listen            bind address, default 127.0.0.1:7420\n"
         "  --admission-key-file  32-byte admission key for LAN bootstrap\n"
         "                      (crypto_kdf of the room key, context \"tpcadm01\";\n"
         "                      the director never sees the room key itself)\n"
+        "  --state-dir DIR     persist rooms (opaque sealed blobs only)\n"
+        "                      to DIR/<room>.json, mode 0600, flushed every\n"
+        "                      second and on clean shutdown\n"
         "  --allow-plaintext   accept binary frames with the plaintext bit\n"
         "  --version           print the version and exit\n",
         program);
@@ -96,7 +118,6 @@ int main(int argc, char **argv) {
     struct lws_context *context;
     const char *listen_host="127.0.0.1";
     int listen_port=DIRECTOR_DEFAULT_PORT;
-    uint64_t last_sweep=0;
     int i;
     memset(&config,0,sizeof(config));
     config.server_name="tompouce-director";
@@ -118,6 +139,10 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i],"--admission-key-file") && i+1<argc) {
             if (!read_admission_key(argv[++i],config.admission_key)) return 1;
             config.has_admission_key=1;
+            continue;
+        }
+        if (!strcmp(argv[i],"--state-dir") && i+1<argc) {
+            if (!director_store_set_dir(argv[++i])) return 1;
             continue;
         }
         if (!strcmp(argv[i],"--listen") && i+1<argc) {
@@ -165,15 +190,14 @@ int main(int argc, char **argv) {
     }
     fprintf(stderr,"tompouce-director: listening on %s:%d\n",
         listen_host?listen_host:"*",listen_port);
+    director_store_load_all();
+    service_context=context;
+    lws_sul_schedule(context,0,&sweep_sul,sweep_cb,1000000u);
     while (!stop_service) {
-        uint64_t now;
         lws_service(context,50);
-        now=director_now_us();
-        if (now-last_sweep>1000000u) {
-            last_sweep=now;
-            director_session_sweep(now,&config);
-        }
     }
+    director_store_flush_all();
+    service_context=NULL;
     lws_context_destroy(context);
     return 0;
 }

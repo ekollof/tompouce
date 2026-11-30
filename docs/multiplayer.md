@@ -962,7 +962,7 @@ client (through libcurl) before a WebSocket exists.
 |---|---|---|
 | `welcome` | `proto:1`, `caps:[…]`, `challenge` (32 B), `server:{name, version, source}`, `limits:{…}`, `now_us` | `source` is the AGPL source URL. |
 | `auth_ok` | `member_pk`, `resume` (32 B, valid 10 min, for reconnect) | |
-| `joined` | `room:{quantum, locked, solos_off?, e2e:true, epoch, opk}`, `you:{member, role, color_idx}`, `members:[{member, pk, role, color_idx, profile, cert?}]`, `slots:[{slot, slot_name, owner, acl, muted, last_eval?}]`, `clock:{…}`, `pending_rekey?:{epoch, sealed}` | `cert` is `{id, ipk, role, epoch, expires, max_uses, osig, msig}`: the chain a client verifies against `opk` (§14.2). The owner has no `cert`. `last_eval` is the latest `eval` per slot (`{eval_seq, at_cycle, q, author, enc}`, slot implied), sealed, so a late joiner can build the composite at once (§10.3). If this member missed a rotation, `pending_rekey` carries its sealed key envelope. After `joined`, the director streams stored snapshots and logs as binary frames, then sends `synced`. |
+| `joined` | `room:{quantum, locked, max_members, solos_off?, e2e:true, epoch, opk}`, `you:{member, role, color_idx}`, `members:[{member, pk, role, color_idx, profile, cert?}]`, `slots:[{slot, slot_name, owner, acl, muted, last_eval?}]`, `clock:{…}`, `pending_rekey?:{epoch, sealed}` | `cert` is `{id, ipk, role, epoch, expires, max_uses, osig, msig}`: the chain a client verifies against `opk` (§14.2). The owner has no `cert`. `last_eval` is the latest `eval` per slot (`{eval_seq, at_cycle, q, author, enc}`, slot implied), sealed, so a late joiner can build the composite at once (§10.3). If this member missed a rotation, `pending_rekey` carries its sealed key envelope. After `joined`, the director streams stored snapshots and logs as binary frames, then sends `synced`. |
 | `synced` | `slots:[ids]` | Marks the end of the initial store replay. |
 | `pong` | `t0` (echo), `t1` (server receive µs), `t2` (server send µs) | |
 | `clock` | `epoch:{c:[n,d], t_us, cps}`, `next?:{c:[n,d], t_us, cps}`, `running:bool`, `seq`, `max_delay_ms?` | Broadcast on every epoch change. `next` announces a scheduled tempo change ahead of its activation. `max_delay_ms` is the director-measured maximum one-way delay over connected members; clients use it for the `lead` computation (§8.7) instead of guessing other members' delays. |
@@ -1573,7 +1573,14 @@ with mode 0600, using write-to-temp then `rename()`. **They are always
 ciphertext** (sealed, signed frames, §14.5). The director cannot compact or
 merge them, so it only replaces a snapshot with a newer sealed one. After a
 key rotation the old-epoch blobs are deleted once a snapshot under the new
-epoch arrives (§14.6).
+epoch arrives (§14.6). One file per room (`<id>.json`: policy, clock epoch
+as `(c_e, cps)`, slots with ACLs/mutes/names/snapshots/logs/last-evals,
+invites, tempo grants) is flushed on mutation at the 1 Hz sweep and on
+clean shutdown; corrupt files are skipped with a warning, never fatal.
+Members and resume tokens are session state and are **not** persisted, so
+after a restart every client re-authenticates (full re-auth and replay,
+§15); the room cycle continues roughly where it was because a fresh `T_e`
+is stamped at load.
 
 ## 10. State machines
 

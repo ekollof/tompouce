@@ -1,5 +1,6 @@
 #include "session.h"
 #include "collab_proto.h"
+#include "store.h"
 #include <cjson/cJSON.h>
 #include <libwebsockets.h>
 #include <math.h>
@@ -629,6 +630,7 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
             memcpy(member->cert_msig,msig,sizeof(member->cert_msig));
             member->has_cert=1;
             inv->uses++;
+            room->dirty=1;
             auth_success(s,room,member,msg);
             return;
         }
@@ -842,6 +844,8 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
     cJSON_AddNumberToObject(you,"color_idx",
         (double)(s->member->id%8));
     cJSON_AddItemToObject(out,"you",you);
+    cJSON_AddNumberToObject(robj,"max_members",
+        (double)room->max_members);
     for (i=0;i<DIRECTOR_MEMBERS_MAX;i++) {
         DirectorMember *m=&room->members[i];
         cJSON *entry;
@@ -1127,6 +1131,7 @@ static void handle_eval_req(DirectorSession *s, const CpMsg *msg) {
             state->has_last=1;
             state->used=1;
             if (!state->owner) state->owner=s->member->id;
+            s->room->dirty=1;
         }
     }
     recent_evals[recent_pos%DIRECTOR_RECENT_EVALS].room=s->room;
@@ -1229,6 +1234,7 @@ static void handle_tempo_grant(DirectorSession *s, const CpMsg *msg) {
     s->room->tempo_grant_n=(int)n;
     for (i=0;i<(int)n;i++)
         memcpy(s->room->tempo_grant_pks[i],pks[i],32);
+    s->room->dirty=1;
     if (msg->has_id) send_ack(s,msg->id);
 }
 /* --- tempo_req / transport_req (owner or grantee) --- */
@@ -1271,6 +1277,7 @@ static void handle_tempo_req(DirectorSession *s, const CpMsg *msg) {
     s->room->next_den=den;
     s->room->next_us=act_us;
     s->room->next_cps=cps;
+    s->room->dirty=1;
     broadcast_clock(s->room);
     if (msg->has_id) send_ack(s,msg->id);
 }
@@ -1300,6 +1307,7 @@ static void handle_transport_req(DirectorSession *s, const CpMsg *msg) {
             msg->id);
         return;
     }
+    s->room->dirty=1;
     broadcast_clock(s->room);
     if (msg->has_id) send_ack(s,msg->id);
 }
@@ -1477,6 +1485,7 @@ static void handle_slot_create(DirectorSession *s, const CpMsg *msg) {
             state->acl[0]=state->owner;
             state->acl_n=1;
         }
+        s->room->dirty=1;
     }
     {
         cJSON *out=cJSON_CreateObject();
@@ -1551,6 +1560,7 @@ static void handle_slot_update(DirectorSession *s, const CpMsg *msg) {
             state->muted=cJSON_IsTrue(muted);
         }
     }
+    s->room->dirty=1;
     {
         cJSON *out=cJSON_CreateObject();
         char *text;
@@ -1592,6 +1602,7 @@ static void handle_slot_delete(DirectorSession *s, const CpMsg *msg) {
         }
         memset(state,0,sizeof(*state));
     }
+    s->room->dirty=1;
     {
         cJSON *out=cJSON_CreateObject();
         char *text;
@@ -1688,6 +1699,7 @@ static void handle_room_update(DirectorSession *s, const CpMsg *msg) {
             s->room->solos_off=cJSON_IsTrue(off);
         }
     }
+    s->room->dirty=1;
     {
         cJSON *out=cJSON_CreateObject(), *robj=cJSON_CreateObject();
         char *text;
@@ -1730,7 +1742,12 @@ static void handle_room_delete(DirectorSession *s, const CpMsg *msg) {
             close_with(peer,1000,"room deleted");
         }
     }
-    director_room_destroy(room);
+    {
+        char id[27];
+        memcpy(id,room->id,sizeof(id));
+        director_room_destroy(room);
+        director_store_drop(id);
+    }
 }
 /* --- invites (owner managed, section 14.2) --- */
 static int invite_room_bytes(const char *room_id, uint8_t out[16]) {
@@ -1850,6 +1867,7 @@ static void handle_invite_create(DirectorSession *s, const CpMsg *msg) {
             entry->uses=0;
             entry->revoked=0;
             memcpy(entry->osig,osig,sizeof(entry->osig));
+            s->room->dirty=1;
         }
     }
     if (msg->has_id) send_ack(s,msg->id);
@@ -1915,6 +1933,7 @@ static void handle_invite_revoke(DirectorSession *s, const CpMsg *msg) {
         if (s->room->invites[i].used &&
             !strcmp(s->room->invites[i].id,id_item->valuestring)) {
             s->room->invites[i].revoked=1;
+            s->room->dirty=1;
             if (msg->has_id) send_ack(s,msg->id);
             return;
         }
@@ -1964,6 +1983,7 @@ static void handle_leave(DirectorSession *s, const CpMsg *msg) {
     if (msg->has_id) send_ack(s,msg->id);
     /* Explicit leave drops the member record; a bare disconnect keeps it
        for resume (see director_session_closed). */
+    if (s->room) s->room->dirty=1;
     director_session_closed(s,0);
     close_with(s,1000,"bye");
 }
@@ -2195,8 +2215,9 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
         }
         free(msg);
     }
-    director_store_frame(s->room,hdr.slot,s->member->id,hdr.seq,hdr.epoch,
-        hdr.kind,payload,payload_len,hdr.kind==3);
+    if (director_store_frame(s->room,hdr.slot,s->member->id,hdr.seq,
+            hdr.epoch,hdr.kind,payload,payload_len,hdr.kind==3))
+        s->room->dirty=1;
     relay_binary(s->room,s,hdr.kind,hdr.slot,s->member->id,hdr.seq,
         hdr.epoch,payload,payload_len);
 }
@@ -2343,6 +2364,7 @@ void director_session_sweep(uint64_t now_us, const DirectorConfig *config) {
             s->room->epoch_cps=s->room->next_cps;
             s->room->clock_seq++;
             s->room->has_next=0;
+            s->room->dirty=1;
             broadcast_clock(s->room);
         }
     }
@@ -2365,12 +2387,15 @@ void director_sweep_rooms(uint64_t now_us) {
                 (uint64_t)DIRECTOR_RESUME_SECS*1000000u) {
                 send_member_event(room,"member_left",member,NULL);
                 director_member_remove(room,member);
+                room->dirty=1;
             }
         }
         /* Reclaim memberless rooms (anonymous squats, abandoned lobbies):
            section 18.4 deletes unused rooms, so the table cannot fill. */
         if (director_room_expired(room,now_us)) {
             unsigned s;
+            char id[27];
+            memcpy(id,room->id,sizeof(id));
             for (s=0;s<DIRECTOR_SESSIONS_MAX;s++) {
                 DirectorSession *st=sessions[s];
                 if (st && st->room==room) {
@@ -2380,6 +2405,7 @@ void director_sweep_rooms(uint64_t now_us) {
                 }
             }
             director_room_destroy(room);
+            director_store_drop(id);
         }
     }
 }

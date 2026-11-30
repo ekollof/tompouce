@@ -1295,8 +1295,19 @@ green, docs updated. Milestones map to brief §19 phases.
       token rotation and single-use; flow covers public-API resume
       (same member, state preserved) and restart fallback (room
       recreated, empty state, both peers rejoin).
-- [ ] Opaque store + `--state-dir` (director persistence across restarts),
-      reconnect diffs (`kind=4`, needs client typing sync first),
+- [x] Opaque store + `--state-dir` (director persistence across
+      restarts): one JSON file per room (policy, clock epoch as
+      `(c_e, cps)`, slots with ACLs/mutes/names/snapshots/logs/last-evals,
+      invites, tempo grants), mode 0600, write-to-temp + rename, flushed
+      on mutation at the 1 Hz sweep and on clean shutdown. Members and
+      resume tokens are session state and are never persisted, so a
+      restart means full re-auth and replay (§10.4 reconnect fallback).
+      Load validates strictly and skips corrupt files with a warning.
+      Loopback covers crash (SIGKILL, no clean shutdown) and clean
+      (SIGTERM, sub-second mutation) restarts: slots, ACLs, shares,
+      last-eval authors, binary snapshot/log replay, invite lifecycle
+      state, policy, 0600 mode, and no room key in the store.
+- [ ] Reconnect diffs (`kind=4`, needs client typing sync first),
       rate limits and size caps.
 - [ ] Director native TLS + client certificate verification; plaintext refused
       off loopback. Link joins (`:join`, `--join` + consent prompt; the

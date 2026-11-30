@@ -56,6 +56,7 @@ DirectorRoom *director_room_create(const char *id, const uint8_t *opk,
     room->locked=0;
     room->max_members=DIRECTOR_MEMBERS_MAX;
     room->created_us=now_us;
+    room->dirty=1;
     return room;
 }
 void director_room_destroy(DirectorRoom *room) {

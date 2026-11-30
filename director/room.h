@@ -145,6 +145,11 @@ typedef struct {
     /* Last time the room had at least one member (creation counts as
        activity). Memberless rooms older than this are reaped. */
     uint64_t active_us;
+    /* Opaque-store persistence (§10, --state-dir): set when in-memory
+       state changed since the last disk write; save_err rate-limits the
+       failure warning until a write succeeds. */
+    int dirty;
+    int save_err;
 } DirectorRoom;
 /* Monotonic server time in microseconds. */
 uint64_t director_now_us(void);

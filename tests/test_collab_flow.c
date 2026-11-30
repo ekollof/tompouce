@@ -891,7 +891,24 @@ int main(void) {
         cJSON_AddNumberToObject(req,"cps",0.7);
         raw_send_json(&bob,req);
         cJSON_Delete(req);
-        msg=RAW_EXPECT(&bob,"clock",10000);
+        /* The scheduled 0.6 epoch may apply first (the sweep runs on its
+           own 1 Hz cadence): skip applied-epoch clocks until the
+           next-epoch announcement for 0.7 arrives. */
+        {
+            int tries, got=0;
+            for (tries=0;tries<5 && !got;tries++) {
+                const cJSON *clock, *next, *cps;
+                msg=RAW_EXPECT(&bob,"clock",10000);
+                clock=cJSON_GetObjectItemCaseSensitive(msg,"clock");
+                next=cJSON_IsObject(clock)?
+                    cJSON_GetObjectItemCaseSensitive(clock,"next"):NULL;
+                cps=cJSON_IsObject(next)?
+                    cJSON_GetObjectItemCaseSensitive(next,"cps"):NULL;
+                if (cJSON_IsNumber(cps) && cps->valuedouble==0.7) got=1;
+                else cJSON_Delete(msg);
+            }
+            CHECK(got,"granted tempo applies");
+        }
     }
     {
         const cJSON *clock=cJSON_GetObjectItemCaseSensitive(msg,"clock");
@@ -917,7 +934,11 @@ int main(void) {
             cJSON_GetObjectItemCaseSensitive(clock,"seq"):NULL;
         CHECK(cJSON_IsNumber(cps) && cps->valuedouble==0.7,
             "applied tempo epoch");
-        CHECK(cJSON_IsNumber(seq) && seq->valuedouble==1,"applied seq");
+        /* Exactly-once per scheduled tempo: seq is 1 if the earlier 0.6
+           request was overwritten before any sweep ran, 2 if the 0.6
+           epoch applied first. */
+        CHECK(cJSON_IsNumber(seq) && seq->valuedouble>=1 &&
+            seq->valuedouble<=2,"applied seq");
     }
     cJSON_Delete(msg);
     /* An empty holder list revokes everyone: Bob is refused again. */

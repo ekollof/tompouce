@@ -24,6 +24,7 @@
 #include "collab_crypto.h"
 #include "collab_doc.h"
 #include "collab_proto.h"
+#include "collab_samples.h"
 #include "track.h"
 #define TEST_ROOM "mfrggzdfmztwq2lknnwg23tpoa"
 static const uint8_t room_key[32]={
@@ -365,6 +366,16 @@ static cJSON *raw_expect(RawClient *c, const char *want, int timeout_ms,
         }
         type=cJSON_GetObjectItemCaseSensitive(obj,"t");
         if (!cJSON_IsString(type) || strcmp(type->valuestring,want)) {
+            if (strcmp(want,"sealed_msg") && cJSON_IsString(type) &&
+                !strcmp(type->valuestring,"sealed_msg") && skips<20) {
+                char *dump=cJSON_PrintUnformatted(obj);
+                fprintf(stderr,"flow: skipping async sealed_msg (line %d): %.120s\n",
+                    line,dump?dump:"null");
+                free(dump);
+                cJSON_Delete(obj);
+                skips++;
+                continue;
+            }
             if (strcmp(want,"clock") && cJSON_IsString(type) &&
                 !strcmp(type->valuestring,"clock") && skips<20) {
                 char *dump=cJSON_PrintUnformatted(obj);
@@ -894,6 +905,147 @@ int main(void) {
         CHECK(collab_member_count()==2,"two members");
         CHECK(!collab_member_nick(2,nick,sizeof(nick)),"fallback nick");
         CHECK(!strcmp(nick,"member-2"),"fallback text");
+    }
+    /* Sealed bank digests (§11.2): Alice announced hers on join and
+       re-announced when Bob joined; Bob verifies the seal against her
+       key and checks the digest matches the repo lock files. Bob's own
+       crafted digests then drive Alice's mismatch verdict both ways:
+       matching clears, differing warns, repeat stays put. */
+    {
+        uint8_t expected[32], opened[32];
+        char hex[65];
+        uint8_t *raw=NULL, *plain=NULL;
+        size_t rawlen=0, plainlen=0;
+        CHECK(cs_bank_digest("scripts/banks.lock.json",
+            "scripts/gm-webaudiofont.lock.json",expected)==1,
+            "expected digest");
+        msg=RAW_EXPECT(&bob,"sealed_msg",15000);
+        {
+            const cJSON *from=cJSON_GetObjectItemCaseSensitive(msg,"from");
+            const cJSON *enc=cJSON_GetObjectItemCaseSensitive(msg,"enc");
+            size_t b64len, k;
+            CHECK(cJSON_IsNumber(from) && (uint32_t)from->valuedouble==1,
+                "manifest from alice");
+            CHECK(cJSON_IsString(enc) && enc->valuestring,"manifest sealed");
+            b64len=strlen(enc->valuestring);
+            raw=malloc(b64len*3/4+4);
+            CHECK(raw!=NULL,"oom");
+            CHECK(cp_b64_decode(enc->valuestring,raw,b64len*3/4+4,
+                &rawlen),"manifest b64");
+            CHECK(ccr_open_ctrl_typed(bob_sub,TEST_ROOM,0,
+                CCR_CTRL_MANIFEST,0,alice_pk,raw,rawlen,&plain,&plainlen,
+                NULL,NULL,NULL)==1,"manifest seal verifies");
+            free(raw);
+            raw=NULL;
+            {
+                cJSON *rec=cJSON_ParseWithLength((const char *)plain,
+                    plainlen);
+                const cJSON *v, *banks;
+                CHECK(rec!=NULL,"manifest json");
+                v=cJSON_GetObjectItemCaseSensitive(rec,"v");
+                banks=cJSON_GetObjectItemCaseSensitive(rec,"banks");
+                CHECK(cJSON_IsNumber(v) && v->valuedouble==1.0,
+                    "manifest version");
+                CHECK(cJSON_IsString(banks) &&
+                    strlen(banks->valuestring)==64,"manifest digest hex");
+                for (k=0;k<32;k++) {
+                    unsigned bv;
+                    CHECK(sscanf(banks->valuestring+2*k,"%2x",&bv)==1,
+                        "manifest hex parse");
+                    opened[k]=(uint8_t)bv;
+                }
+                cJSON_Delete(rec);
+            }
+            sodium_memzero(plain,plainlen);
+            free(plain);
+            plain=NULL;
+            CHECK(!memcmp(opened,expected,sizeof(opened)),
+                "manifest matches lock files");
+            cs_bank_digest_hex(expected,hex);
+            fprintf(stderr,"flow: bank digest %s\n",hex);
+        }
+        cJSON_Delete(msg);
+        /* Bob's crafted digests drive Alice's verdict both ways. A helper
+           seals {"v":1,"banks":hex} as Bob under type 5. */
+        {
+            int tries;
+            uint8_t other[32];
+            char other_hex[65];
+            memcpy(other,expected,sizeof(other));
+            other[0]^=0xffu;
+            cs_bank_digest_hex(other,other_hex);
+            /* Matching first: stored without warning. */
+            {
+                char *json=NULL, *b64=NULL;
+                uint8_t *enc=NULL, nonce[24];
+                size_t enclen=0, k;
+                cJSON *req=NULL;
+                for (k=0;k<sizeof(nonce);k++)
+                    nonce[k]=(uint8_t)(0xd0+k);
+                json=malloc(128);
+                CHECK(json!=NULL,"oom");
+                snprintf(json,128,"{\"v\":1,\"banks\":\"%s\"}",hex);
+                CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,
+                    CCR_CTRL_MANIFEST,0,bob_pk,bob_sk,nonce,
+                    (const uint8_t *)json,strlen(json),&enc,
+                    &enclen),"bob manifest seal");
+                free(json);
+                b64=malloc(4*((enclen+2)/3)+1);
+                CHECK(b64!=NULL,"oom");
+                b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+                sodium_memzero(enc,enclen);
+                free(enc);
+                req=cJSON_CreateObject();
+                cJSON_AddStringToObject(req,"t","sealed_msg");
+                cJSON_AddStringToObject(req,"enc",b64);
+                free(b64);
+                raw_send_json(&bob,req);
+                cJSON_Delete(req);
+            }
+            for (tries=0;tries<50 &&
+                    collab_samples_bank_mismatch(2)!=0;tries++)
+                CHECK(collab_poll(1000)>=0,"alice manifest poll");
+            CHECK(collab_samples_bank_mismatch(2)==0,
+                "matching digest clears");
+            /* Differing next: stored with a warning. */
+            {
+                char *json=NULL, *b64=NULL;
+                uint8_t *enc=NULL, nonce[24];
+                size_t enclen=0, k;
+                cJSON *req=NULL;
+                for (k=0;k<sizeof(nonce);k++)
+                    nonce[k]=(uint8_t)(0xe0+k);
+                json=malloc(128);
+                CHECK(json!=NULL,"oom");
+                snprintf(json,128,"{\"v\":1,\"banks\":\"%s\"}",other_hex);
+                CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,
+                    CCR_CTRL_MANIFEST,0,bob_pk,bob_sk,nonce,
+                    (const uint8_t *)json,strlen(json),&enc,
+                    &enclen),"bob manifest seal");
+                free(json);
+                b64=malloc(4*((enclen+2)/3)+1);
+                CHECK(b64!=NULL,"oom");
+                b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+                sodium_memzero(enc,enclen);
+                free(enc);
+                req=cJSON_CreateObject();
+                cJSON_AddStringToObject(req,"t","sealed_msg");
+                cJSON_AddStringToObject(req,"enc",b64);
+                free(b64);
+                raw_send_json(&bob,req);
+                cJSON_Delete(req);
+            }
+            for (tries=0;tries<50 &&
+                    collab_samples_bank_mismatch(2)==0;tries++)
+                CHECK(collab_poll(1000)>=0,"alice manifest poll");
+            CHECK(collab_samples_bank_mismatch(2)==1,
+                "differing digest warns");
+            /* Repeat of the same digest: still warned, no crash. */
+            for (tries=0;tries<5;tries++)
+                CHECK(collab_poll(1000)>=0,"alice manifest settle");
+            CHECK(collab_samples_bank_mismatch(2)==1,
+                "repeat stays warned");
+        }
     }
     /* Bob's sealed eval reaches Alice, stages at the shared instant, and
        Alice's ack relays back with the director's eval_seq. */

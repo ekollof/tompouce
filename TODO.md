@@ -1496,7 +1496,9 @@ green, docs updated. Milestones map to brief §19 phases.
       canonical lock-file SHA-256 plus installer lock-file copy landed
       with `test_collab_samples`; `cs_manifest_build()` sealed-manifest
       record plus `cs_manifest_parse/hash/check` landed with round-trip,
-      strictness and avalanche coverage; sealed exchange, prefetch and
+      strictness and avalanche coverage; sealed type-5 announce on
+      synced/member-joined plus per-member mismatch store landed with
+      `test_collab_flow` matching/diverging coverage; prefetch and
       mismatch UI still pending).
 - [ ] Optional user-sound sharing through the director blob store as
       ciphertext, self-hosted only (D6).

@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
 /* 1 MiB cap: lock files are tens of KiB; anything larger is not one. */
 #define CS_LOCK_MAX_BYTES (1024u*1024u)
 #define CS_CANON_DEPTH_MAX 64
@@ -251,6 +253,58 @@ void cs_bank_digest_hex(const uint8_t in[32], char out[65]) {
         out[2*i+1]=digits[in[i]&15];
     }
     out[64]=0;
+}
+/* Runtime lock-file lookup for installed and dev-tree layouts. The
+   installer copies both JSON files under scripts/ (RUNTIME_FILES), so
+   an installed tompouce finds them next to its own executable; a dev
+   tree has them under the working directory. First complete pair wins;
+   0 when neither layout has both files. */
+int cs_bank_paths(char *banks, size_t banks_cap, char *gm,
+    size_t gm_cap) {
+    static const char *bnames[]={"banks.lock.json",
+        "gm-webaudiofont.lock.json"};
+    char exe[1024], roots[2][1024];
+    struct stat st;
+    int r, k;
+    if (!banks || !banks_cap || !gm || !gm_cap) return 0;
+    if (snprintf(roots[0],sizeof(roots[0]),"./scripts")>=
+        (int)sizeof(roots[0]))
+        return 0;
+    roots[1][0]=0;
+    {
+        ssize_t n=readlink("/proc/self/exe",exe,sizeof(exe)-1);
+        if (n>0 && (size_t)n<sizeof(exe)) {
+            char *slash;
+            exe[n]=0;
+            slash=strrchr(exe,'/');
+            if (slash) {
+                *slash=0;
+                if (snprintf(roots[1],sizeof(roots[1]),"%s/../scripts",
+                        exe)>=(int)sizeof(roots[1]))
+                    roots[1][0]=0;
+            }
+        }
+    }
+    for (r=0;r<2;r++) {
+        char b[1152], g[1152];
+        size_t blen, glen;
+        int ok;
+        if (!roots[r][0]) continue;
+        blen=(size_t)snprintf(b,sizeof(b),"%s/%s",roots[r],bnames[0]);
+        glen=(size_t)snprintf(g,sizeof(g),"%s/%s",roots[r],bnames[1]);
+        if (blen>=sizeof(b) || glen>=sizeof(g) ||
+            blen>=banks_cap || glen>=gm_cap)
+            continue;
+        ok=stat(b,&st)==0 && S_ISREG(st.st_mode);
+        ok=ok && stat(g,&st)==0 && S_ISREG(st.st_mode);
+        if (!ok) continue;
+        for (k=0;b[k];k++) banks[k]=b[k];
+        banks[k]=0;
+        for (k=0;g[k];k++) gm[k]=g[k];
+        gm[k]=0;
+        return 1;
+    }
+    return 0;
 }
 /* ---- sealed sample manifest (§11.2) ---- */
 #define CS_MANIFEST_MAX_BYTES (1024u*1024u)

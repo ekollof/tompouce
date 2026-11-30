@@ -14,6 +14,13 @@ int cs_bank_digest(const char *banks_lock_path, const char *gm_lock_path,
     uint8_t out[32]);
 /* Lowercase hex of a digest (65 bytes with the NUL). */
 void cs_bank_digest_hex(const uint8_t in[32], char out[65]);
+/* Runtime lock-file lookup for installed and dev-tree layouts. The
+   installer copies both JSON files under scripts/ (RUNTIME_FILES), so
+   an installed tompouce finds them next to its own executable; a dev
+   tree has them under the working directory. First complete pair wins;
+   0 when neither layout has both files. */
+int cs_bank_paths(char *banks, size_t banks_cap, char *gm,
+    size_t gm_cap);
 /* Sealed sample manifest (§11.2): the slot author maps each reachable
    (name, idx) to the URL it loaded and the SHA-256 of the cached file,
    so peers can verify, warn and prefetch instead of silently diverging.

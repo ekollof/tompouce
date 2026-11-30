@@ -233,6 +233,149 @@ int main(void) {
         }
         printf("sample manifest build/parse ok\n");
     }
+    /* Sealed blob map: sha256→blob id round-trips, ordering, strictness,
+       lookup. Blob ids are short URL-safe tokens minted by the director;
+       content/bytes live in the ciphertext store, never in this record. */
+    {
+        CsBlobEntry in[3], out[4];
+        char *json;
+        int n;
+        memset(in,0,sizeof(in));
+        memset(in[0].sha256,0x33,sizeof(in[0].sha256));
+        strcpy(in[0].blob,"zz9-top");
+        memset(in[1].sha256,0x11,sizeof(in[1].sha256));
+        strcpy(in[1].blob,"a01");
+        memset(in[2].sha256,0x11,sizeof(in[2].sha256));
+        strcpy(in[2].blob,"a02");
+        json=cs_blobmap_build(in,3);
+        assert(json!=NULL);
+        /* Sorted by sha256, then blob: 11/a01 before 11/a02 before 33. */
+        assert(strstr(json,"\"blob\":\"a01\"")!=NULL);
+        assert(strstr(json,"\"blob\":\"a01\"")<
+            strstr(json,"\"blob\":\"a02\""));
+        assert(strstr(json,"\"blob\":\"a02\"")<
+            strstr(json,"\"blob\":\"zz9-top\""));
+        n=cs_blobmap_parse(json,strlen(json),out,4);
+        assert(n==3);
+        assert(out[0].sha256[0]==0x11 && !strcmp(out[0].blob,"a01"));
+        assert(out[1].sha256[0]==0x11 && !strcmp(out[1].blob,"a02"));
+        assert(out[2].sha256[0]==0x33 && !strcmp(out[2].blob,"zz9-top"));
+        /* Identical entries rebuild to identical bytes. */
+        {
+            char *json2=cs_blobmap_build(out,3);
+            assert(json2!=NULL && !strcmp(json,json2));
+            free(json2);
+        }
+        free(json);
+        /* Empty map round-trips. */
+        json=cs_blobmap_build(NULL,0);
+        assert(json!=NULL && !strcmp(json,"{\"v\":1,\"blobs\":[]}"));
+        assert(cs_blobmap_parse(json,strlen(json),out,4)==0);
+        free(json);
+        /* Lookup: first index wins, misses read -1, NULL is safe. */
+        assert(cs_blobmap_find(out,0,in[1].sha256)==-1);
+        {
+            uint8_t want[32];
+            memset(want,0x11,sizeof(want));
+            assert(cs_blobmap_find(in,3,want)==1);
+            memset(want,0x33,sizeof(want));
+            assert(cs_blobmap_find(in,3,want)==0);
+            memset(want,0x44,sizeof(want));
+            assert(cs_blobmap_find(in,3,want)==-1);
+            assert(cs_blobmap_find(NULL,3,want)==-1);
+            assert(cs_blobmap_find(in,3,NULL)==-1);
+        }
+        /* Build rejects empty, oversize and non-token blob ids. */
+        {
+            CsBlobEntry bad;
+            char longid[CS_BLOB_ID_MAX+8];
+            memset(&bad,0,sizeof(bad));
+            memset(bad.sha256,0x55,sizeof(bad.sha256));
+            bad.blob[0]=0;
+            assert(cs_blobmap_build(&bad,1)==NULL);
+            strcpy(bad.blob,"a/b");
+            assert(cs_blobmap_build(&bad,1)==NULL);
+            strcpy(bad.blob,"a b");
+            assert(cs_blobmap_build(&bad,1)==NULL);
+            memset(longid,'a',sizeof(longid)-1);
+            longid[sizeof(longid)-1]=0;
+            assert(strlen(longid)>=CS_BLOB_ID_MAX);
+            memcpy(bad.blob,longid,CS_BLOB_ID_MAX);
+            assert(cs_blobmap_build(&bad,1)==NULL);
+            assert(cs_blobmap_build(in,CS_BLOB_MAX_ENTRIES+1)==NULL);
+            assert(cs_blobmap_build(NULL,2)==NULL);
+        }
+        /* Strict parse rejects: wrong version, missing array, bad hex,
+           empty/bad/oversize blob ids, truncated input. */
+        assert(cs_blobmap_parse("{\"v\":2,\"blobs\":[]}",20,out,4)==-1);
+        assert(cs_blobmap_parse("{\"v\":1}",9,out,4)==-1);
+        assert(cs_blobmap_parse(
+            "{\"v\":1,\"blobs\":[{\"sha256\":\"11",30,out,4)==-1);
+        assert(cs_blobmap_parse(
+            "{\"v\":1,\"blobs\":[{\"sha256\":\"zz\"}]}",30,out,4)==-1);
+        assert(cs_blobmap_parse(
+            "{\"v\":1,\"blobs\":[{\"sha256\":\""
+            "1111111111111111111111111111111111111111111111111111111111111111"
+            "\",\"blob\":\"\"}]}",100,out,4)==-1);
+        assert(cs_blobmap_parse(
+            "{\"v\":1,\"blobs\":[{\"sha256\":\""
+            "1111111111111111111111111111111111111111111111111111111111111111"
+            "\",\"blob\":\"a/b\"}]}",100,out,4)==-1);
+        {
+            char over[256];
+            int w=snprintf(over,sizeof(over),
+                "{\"v\":1,\"blobs\":[{\"sha256\":\""
+                "2222222222222222222222222222222222222222222222222222222222222222"
+                "\",\"blob\":\"");
+            size_t at=(size_t)w, k;
+            assert(w>0 && (size_t)w<sizeof(over));
+            for (k=0;k<CS_BLOB_ID_MAX;k++) over[at++]='b';
+            assert(at+4<sizeof(over));
+            strcpy(over+at,"\"}]}");
+            assert(cs_blobmap_parse(over,strlen(over),out,4)==-1);
+        }
+        /* Over the entry cap and past the output cap both fail. */
+        {
+            static char big[4*1024*1024];
+            size_t at=0;
+            strcpy(big,"{\"v\":1,\"blobs\":[");
+            at=strlen(big);
+            while (at+110<sizeof(big)-4) {
+                int w=snprintf(big+at,sizeof(big)-at,
+                    "%s{\"sha256\":\""
+                    "0000000000000000000000000000000000000000000000000000000000000000"
+                    "\",\"blob\":\"b%u\"}",
+                    at>18?",":"",(unsigned)at);
+                if (w<=0) break;
+                at+=(size_t)w;
+            }
+            strcpy(big+at,"]}");
+            assert(cs_blobmap_parse(big,strlen(big),out,4)==-1);
+        }
+        {
+            /* 300 small entries stay under the byte cap but break the
+               256-entry cap. */
+            static char many[64*1024];
+            size_t at=0;
+            int k, first=1;
+            strcpy(many,"{\"v\":1,\"blobs\":[");
+            at=strlen(many);
+            for (k=0;k<300;k++) {
+                int w=snprintf(many+at,sizeof(many)-at,
+                    "%s{\"sha256\":\""
+                    "0000000000000000000000000000000000000000000000000000000000000000"
+                    "\",\"blob\":\"e%d\"}",
+                    first?"":",",k);
+                first=0;
+                if (w<=0 || (size_t)w>=sizeof(many)-at) break;
+                at+=(size_t)w;
+            }
+            strcat(many,"]}");
+            assert(k==300);
+            assert(cs_blobmap_parse(many,strlen(many),out,300)==-1);
+        }
+        printf("blob map build/parse ok\n");
+    }
     /* Per-file hashing and match/mismatch/missing verdicts. */
     {
         CsManifestEntry e;

@@ -515,3 +515,118 @@ int cs_manifest_check(const CsManifestEntry *entry, const char *path) {
         return 0;
     return 1;
 }
+/* ---- sealed blob map (§11.2 user sounds) ---- */
+static int blob_id_ok(const char *id) {
+    size_t i, n;
+    if (!id || !(n=strlen(id)) || n>=CS_BLOB_ID_MAX) return 0;
+    for (i=0;i<n;i++) {
+        unsigned char c=(unsigned char)id[i];
+        if (!(c>='0' && c<='9') && !(c>='a' && c<='z') &&
+            !(c>='A' && c<='Z') && c!='_' && c!='-')
+            return 0;
+    }
+    return 1;
+}
+static int blob_cmp(const void *a, const void *b) {
+    const CsBlobEntry *x=a, *y=b;
+    int r=memcmp(x->sha256,y->sha256,sizeof(x->sha256));
+    if (r) return r<0?-1:1;
+    r=strcmp(x->blob,y->blob);
+    if (r) return r<0?-1:1;
+    return 0;
+}
+char *cs_blobmap_build(const CsBlobEntry *entries, size_t n) {
+    CsBlobEntry *sorted=NULL;
+    CanonBuf b={0,0,0,1};
+    size_t i;
+    if (n>CS_BLOB_MAX_ENTRIES || (!entries && n)) return NULL;
+    if (n) {
+        sorted=malloc(n*sizeof(*sorted));
+        if (!sorted) return NULL;
+        for (i=0;i<n;i++) {
+            if (!blob_id_ok(entries[i].blob)) {
+                free(sorted);
+                return NULL;
+            }
+            sorted[i]=entries[i];
+        }
+        qsort(sorted,n,sizeof(*sorted),blob_cmp);
+    }
+    canon_add(&b,"{\"v\":1,\"blobs\":[");
+    for (i=0;i<n && b.ok;i++) {
+        if (i) canon_add(&b,",");
+        canon_add(&b,"{\"sha256\":\"");
+        canon_hex(&b,sorted[i].sha256);
+        canon_add(&b,"\",\"blob\":");
+        canon_string(&b,sorted[i].blob);
+        canon_add(&b,"}");
+    }
+    free(sorted);
+    canon_add(&b,"]}");
+    if (!b.ok) {
+        free(b.text);
+        return NULL;
+    }
+    return b.text;
+}
+int cs_blobmap_parse(const char *json, size_t len, CsBlobEntry *out,
+    size_t cap) {
+    cJSON *root=NULL, *blobs=NULL, *item=NULL;
+    size_t n=0, idx=0;
+    int count=0;
+    if (!json || !len || len>CS_MANIFEST_MAX_BYTES || !out || !cap)
+        return -1;
+    root=cJSON_ParseWithLength(json,len);
+    if (!root || !cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        return -1;
+    }
+    {
+        const cJSON *v=cJSON_GetObjectItemCaseSensitive(root,"v");
+        if (!cJSON_IsNumber(v) || v->valuedouble!=1.0) {
+            cJSON_Delete(root);
+            return -1;
+        }
+    }
+    blobs=cJSON_GetObjectItemCaseSensitive(root,"blobs");
+    if (!cJSON_IsArray(blobs)) {
+        cJSON_Delete(root);
+        return -1;
+    }
+    n=(size_t)cJSON_GetArraySize(blobs);
+    if (n>CS_BLOB_MAX_ENTRIES || n>cap) {
+        cJSON_Delete(root);
+        return -1;
+    }
+    cJSON_ArrayForEach(item,blobs) {
+        const cJSON *sha, *blob;
+        CsBlobEntry *e;
+        if (idx>=cap) {
+            cJSON_Delete(root);
+            return -1;
+        }
+        e=&out[idx];
+        sha=cJSON_GetObjectItemCaseSensitive(item,"sha256");
+        blob=cJSON_GetObjectItemCaseSensitive(item,"blob");
+        if (!cJSON_IsObject(item) ||
+            !parse_sha256(sha,e->sha256) || !cJSON_IsString(blob) ||
+            !blob_id_ok(blob->valuestring)) {
+            cJSON_Delete(root);
+            return -1;
+        }
+        memcpy(e->blob,blob->valuestring,strlen(blob->valuestring)+1);
+        idx++;
+    }
+    count=(int)idx;
+    cJSON_Delete(root);
+    return count;
+}
+int cs_blobmap_find(const CsBlobEntry *entries, size_t n,
+    const uint8_t sha256[32]) {
+    size_t i;
+    if (!entries || !sha256) return -1;
+    for (i=0;i<n;i++)
+        if (!memcmp(entries[i].sha256,sha256,sizeof(entries[i].sha256)))
+            return (int)i;
+    return -1;
+}

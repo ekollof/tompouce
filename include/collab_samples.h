@@ -49,4 +49,26 @@ int cs_manifest_hash_file(const char *path, uint8_t out[32],
 /* Compare one entry against a local file. Returns 1 on match, 0 on
    content/size mismatch, -1 when the file is missing or unreadable. */
 int cs_manifest_check(const CsManifestEntry *entry, const char *path);
+/* Sealed blob map (§11.2 user sounds): the sharer maps each shared file's
+   SHA-256 to its director blob id, so peers fetch ciphertext by id and
+   verify against the manifest hash instead of silently diverging. Blob
+   ids are short URL-safe tokens (1..63 chars of [0-9A-Za-z_-]); the
+   director mints them at upload. Entries sort by (sha256, blob) for
+   determinism. */
+#define CS_BLOB_MAX_ENTRIES 256
+#define CS_BLOB_ID_MAX 64
+typedef struct {
+    uint8_t sha256[32];
+    char blob[CS_BLOB_ID_MAX];
+} CsBlobEntry;
+/* Build {"v":1,"blobs":[...]} (malloc'd, NUL-terminated) or NULL.
+   Entries are copied and sorted; n==0 yields an empty blobs array. */
+char *cs_blobmap_build(const CsBlobEntry *entries, size_t n);
+/* Strict parse into out[cap]: returns the entry count, or -1 on any
+   schema violation (bad version, oversize array, bad types/lengths). */
+int cs_blobmap_parse(const char *json, size_t len, CsBlobEntry *out,
+    size_t cap);
+/* Index of the entry for sha256, or -1 when absent (or on NULL input). */
+int cs_blobmap_find(const CsBlobEntry *entries, size_t n,
+    const uint8_t sha256[32]);
 #endif

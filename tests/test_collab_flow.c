@@ -6,6 +6,7 @@
    Bob never touches collab.c state. */
 #include <assert.h>
 #include <curl/curl.h>
+#include <errno.h>
 #include <math.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -14,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -1377,6 +1379,255 @@ int main(void) {
         }
     }
     free(bob_good_enc);
+    /* Per-entry mismatch UI (§11.3, TODO M5 acceptance): with HOME
+       pointed at a scratch cache, a manifest entry whose bytes are on
+       disk verifies clean; flipping one byte records (member,name,idx)
+       and surfaces through the query API; a corrected manifest clears
+       it again. Hook evals are self-contained (own eval/ack cycles). */
+    {
+        char home_tmp[]="/tmp/tompouce-flow-prefetch-XXXXXX";
+        const char *old_home=getenv("HOME");
+        char saved_home[1024]="";
+        char cache_path[512], sub[512];
+        const char *mm_url="https://example.invalid/mm0.wav";
+        static const unsigned char wav[52]={
+            'R','I','F','F',44,0,0,0,'W','A','V','E','f','m','t',' ',
+            16,0,0,0,1,0,1,0,68,172,0,0,16,177,2,0,2,0,16,0,
+            'd','a','t','a',8,0,0,0,0,0,0,0,0,0,0,0};
+        CsManifestEntry mm, got[4];
+        uint8_t fdigest[32];
+        uint64_t fsize=0;
+        uint64_t mseq;
+        FILE *wf;
+        int tries, n, base_mism;
+        CHECK(mkdtemp(home_tmp)!=NULL,"mktemp home");
+        if (old_home) snprintf(saved_home,sizeof(saved_home),"%s",old_home);
+        CHECK(setenv("HOME",home_tmp,1)==0,"scratch HOME");
+        CHECK(websamp_cache_path_for_url(mm_url,cache_path,
+            sizeof(cache_path))==1,"mapped cache path");
+        snprintf(sub,sizeof(sub),"%s/.cache",home_tmp);
+        CHECK(mkdir(sub,0700)==0 || errno==EEXIST,"cache dir");
+        snprintf(sub,sizeof(sub),"%s/.cache/tompouce",home_tmp);
+        CHECK(mkdir(sub,0700)==0 || errno==EEXIST,"cache dir");
+        snprintf(sub,sizeof(sub),"%s/.cache/tompouce/web",home_tmp);
+        CHECK(mkdir(sub,0700)==0 || errno==EEXIST,"cache dir");
+        wf=fopen(cache_path,"wb");
+        CHECK(wf!=NULL,"cache write");
+        CHECK(fwrite(wav,1,sizeof(wav),wf)==sizeof(wav),"cache bytes");
+        CHECK(fclose(wf)==0,"cache close");
+        CHECK(cs_manifest_hash_file(cache_path,fdigest,&fsize)==1 &&
+            fsize==sizeof(wav),"hash fixture");
+        memset(&mm,0,sizeof(mm));
+        strcpy(mm.name,"mm");
+        mm.idx=0;
+        strcpy(mm.url,mm_url);
+        memcpy(mm.sha256,fdigest,sizeof(mm.sha256));
+        mm.size=fsize;
+        /* Matching manifest: stored, and the hook verifies clean. */
+        {
+            char *json=cs_manifest_build(&mm,1);
+            uint8_t *enc=NULL, nonce[24];
+            size_t enclen=0, k;
+            char *b64;
+            cJSON *req;
+            CHECK(json!=NULL,"mm build");
+            for (k=0;k<sizeof(nonce);k++)
+                nonce[k]=(uint8_t)(0xf3+k);
+            CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,
+                CCR_CTRL_MANIFEST,0,bob_pk,bob_sk,nonce,
+                (const uint8_t *)json,strlen(json),&enc,
+                &enclen),"mm seal");
+            free(json);
+            b64=malloc(4*((enclen+2)/3)+1);
+            CHECK(b64!=NULL,"oom");
+            b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+            sodium_memzero(enc,enclen);
+            free(enc);
+            req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","sealed_msg");
+            cJSON_AddStringToObject(req,"enc",b64);
+            free(b64);
+            raw_send_json(&bob,req);
+            cJSON_Delete(req);
+        }
+        for (tries=0;tries<50;tries++) {
+            CHECK(collab_poll(1000)>=0,"mm store poll");
+            n=collab_samples_manifest(2,got,4);
+            if (n==1 && !memcmp(got[0].sha256,fdigest,32)) break;
+        }
+        CHECK(n==1 && !strcmp(got[0].name,"mm") &&
+            !strcmp(got[0].url,mm_url),"mm stored");
+        base_mism=collab_samples_entry_mismatch_count();
+        {
+            char *json=ccr_eval_json(1,++bob_seq,
+                "$: note(67).s('sine')");
+            uint8_t *enc=NULL, nonce[24];
+            size_t enclen=0, k;
+            char *b64;
+            cJSON *req;
+            CHECK(json!=NULL,"mm eval json");
+            for (k=0;k<sizeof(nonce);k++)
+                nonce[k]=(uint8_t)(0xc8+k);
+            CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,CCR_CTRL_EVAL,1,
+                bob_pk,bob_sk,nonce,(const uint8_t *)json,strlen(json),
+                &enc,&enclen),"mm eval seal");
+            free(json);
+            b64=malloc(4*((enclen+2)/3)+1);
+            CHECK(b64!=NULL,"oom");
+            b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+            sodium_memzero(enc,enclen);
+            free(enc);
+            req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","eval_req");
+            cJSON_AddNumberToObject(req,"slot",1);
+            cJSON_AddStringToObject(req,"enc",b64);
+            free(b64);
+            raw_send_json(&bob,req);
+            cJSON_Delete(req);
+        }
+        msg=RAW_EXPECT(&bob,"eval",10000);
+        {
+            const cJSON *seq=cJSON_GetObjectItemCaseSensitive(msg,
+                "eval_seq");
+            CHECK(cJSON_IsNumber(seq),"mm eval seq");
+            mseq=(uint64_t)seq->valuedouble;
+        }
+        cJSON_Delete(msg);
+        {
+            int tries2;
+            for (tries2=0;tries2<50 &&
+                    collab_last_eval_seq()<mseq;tries2++)
+                CHECK(collab_poll(2000)>=0,"mm eval poll");
+            CHECK(collab_last_eval_seq()==mseq,"mm eval applied");
+        }
+        CHECK(collab_samples_entry_mismatch_count()==base_mism,
+            "matching bytes verify clean");
+        msg=RAW_EXPECT(&bob,"ack",10000);
+        cJSON_Delete(msg);
+        /* Flip one byte: the next hook run records (2,"mm",0). */
+        wf=fopen(cache_path,"r+b");
+        CHECK(wf!=NULL,"cache reopen");
+        CHECK(fseek(wf,40,SEEK_SET)==0,"cache seek");
+        CHECK(fputc('Q',wf)=='Q',"cache flip");
+        CHECK(fclose(wf)==0,"cache close2");
+        collab_samples_prefetch_stats(NULL,NULL,&n);
+        {
+            int before_mism=n;
+            char *json=ccr_eval_json(1,++bob_seq,
+                "$: note(67).s('sine')");
+            uint8_t *enc=NULL, nonce[24];
+            size_t enclen=0, k;
+            char *b64;
+            cJSON *req;
+            CHECK(json!=NULL,"mm eval2 json");
+            for (k=0;k<sizeof(nonce);k++)
+                nonce[k]=(uint8_t)(0xc9+k);
+            CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,CCR_CTRL_EVAL,1,
+                bob_pk,bob_sk,nonce,(const uint8_t *)json,strlen(json),
+                &enc,&enclen),"mm eval2 seal");
+            free(json);
+            b64=malloc(4*((enclen+2)/3)+1);
+            CHECK(b64!=NULL,"oom");
+            b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+            sodium_memzero(enc,enclen);
+            free(enc);
+            req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","eval_req");
+            cJSON_AddNumberToObject(req,"slot",1);
+            cJSON_AddStringToObject(req,"enc",b64);
+            free(b64);
+            raw_send_json(&bob,req);
+            cJSON_Delete(req);
+            msg=RAW_EXPECT(&bob,"eval",10000);
+            {
+                const cJSON *seq=cJSON_GetObjectItemCaseSensitive(msg,
+                    "eval_seq");
+                CHECK(cJSON_IsNumber(seq),"mm eval2 seq");
+                mseq=(uint64_t)seq->valuedouble;
+            }
+            cJSON_Delete(msg);
+            {
+                int tries2;
+                for (tries2=0;tries2<50 &&
+                        collab_last_eval_seq()<mseq;tries2++)
+                    CHECK(collab_poll(2000)>=0,"mm eval2 poll");
+                CHECK(collab_last_eval_seq()==mseq,"mm eval2 applied");
+            }
+            CHECK(collab_samples_entry_mismatch_count()==base_mism+1,
+                "flipped byte recorded");
+            collab_samples_prefetch_stats(NULL,NULL,&n);
+            CHECK(n==before_mism+1,"mismatch counter advanced");
+            {
+                uint32_t members[32];
+                char names[32][64];
+                int idxs[32], gotn, found=0, k;
+                CHECK(collab_samples_any_mismatch()==1,
+                    "any-mismatch warns");
+                gotn=collab_samples_entry_mismatches(members,names,idxs,
+                    32);
+                CHECK(gotn==base_mism+1,"list count");
+                for (k=0;k<gotn;k++)
+                    if (members[k]==2 && !strcmp(names[k],"mm") &&
+                        idxs[k]==0)
+                        found=1;
+                CHECK(found,"list holds (2,mm,0)");
+                CHECK(collab_samples_entry_mismatches(NULL,NULL,NULL,0)
+                    ==0,"null query safe");
+            }
+            msg=RAW_EXPECT(&bob,"ack",10000);
+            cJSON_Delete(msg);
+        }
+        /* Corrected manifest (hash of the flipped bytes) clears it. */
+        CHECK(cs_manifest_hash_file(cache_path,fdigest,&fsize)==1,
+            "hash flipped");
+        memcpy(mm.sha256,fdigest,sizeof(mm.sha256));
+        mm.size=fsize;
+        {
+            char *json=cs_manifest_build(&mm,1);
+            uint8_t *enc=NULL, nonce[24];
+            size_t enclen=0, k;
+            char *b64;
+            cJSON *req;
+            CHECK(json!=NULL,"mm fix build");
+            for (k=0;k<sizeof(nonce);k++)
+                nonce[k]=(uint8_t)(0xf4+k);
+            CHECK(ccr_seal_ctrl_nonce(bob_sub,TEST_ROOM,0,
+                CCR_CTRL_MANIFEST,0,bob_pk,bob_sk,nonce,
+                (const uint8_t *)json,strlen(json),&enc,
+                &enclen),"mm fix seal");
+            free(json);
+            b64=malloc(4*((enclen+2)/3)+1);
+            CHECK(b64!=NULL,"oom");
+            b64[cp_b64_encode(enc,enclen,b64,4*((enclen+2)/3)+1)]=0;
+            sodium_memzero(enc,enclen);
+            free(enc);
+            req=cJSON_CreateObject();
+            cJSON_AddStringToObject(req,"t","sealed_msg");
+            cJSON_AddStringToObject(req,"enc",b64);
+            free(b64);
+            raw_send_json(&bob,req);
+            cJSON_Delete(req);
+        }
+        for (tries=0;tries<50;tries++) {
+            CHECK(collab_poll(1000)>=0,"mm fix poll");
+            n=collab_samples_manifest(2,got,4);
+            if (n==1 && !memcmp(got[0].sha256,fdigest,32)) break;
+        }
+        CHECK(n==1,"mm fix stored");
+        CHECK(collab_samples_entry_mismatch_count()==base_mism,
+            "corrected manifest clears");
+        if (old_home) CHECK(setenv("HOME",saved_home,1)==0,"HOME back");
+        else CHECK(unsetenv("HOME")==0,"HOME unset");
+        CHECK(remove(cache_path)==0,"cache rm");
+        snprintf(sub,sizeof(sub),"%s/.cache/tompouce/web",home_tmp);
+        CHECK(rmdir(sub)==0,"cache rmdir");
+        snprintf(sub,sizeof(sub),"%s/.cache/tompouce",home_tmp);
+        CHECK(rmdir(sub)==0,"cache rmdir");
+        snprintf(sub,sizeof(sub),"%s/.cache",home_tmp);
+        CHECK(rmdir(sub)==0,"cache rmdir");
+        CHECK(rmdir(home_tmp)==0,"home rmdir");
+        fprintf(stderr,"flow: entry mismatch ok (match, flip, clear)\n");
+    }
     /* Nick change: Alice's sealed profile_update reaches Bob, verifies
        against her key, and renders her new nick. */
     {

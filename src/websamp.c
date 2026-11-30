@@ -1803,6 +1803,11 @@ int websamp_cached_path(const char *url, char *out, size_t cap) {
     return 1;
 }
 
+int websamp_cache_path_for_url(const char *url, char *out, size_t cap) {
+    if (!url || !websamp_url_allowed(url)) return 0;
+    return cache_path_for(url,out,cap);
+}
+
 int websamp_prefetch(const char *url) {
     char path[512];
     int ok;

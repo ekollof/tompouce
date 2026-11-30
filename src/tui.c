@@ -2089,6 +2089,10 @@ static void draw_status(void) {
             size_t used=strlen(jamstr);
             snprintf(jamstr+used,sizeof(jamstr)-used," %s",clk);
         }
+        if (collab_samples_any_mismatch()) {
+            size_t used=strlen(jamstr);
+            snprintf(jamstr+used,sizeof(jamstr)-used," ⚠samples");
+        }
     }
 #endif
     char buf[512];
@@ -4863,8 +4867,28 @@ static void collab_status_console(void) {
     n=collab_member_ids(members,16);
     for (i=0;i<n;i++) {
         collab_member_nick(members[i],nick,sizeof(nick));
-        log_console("Jam: member %u %s%s",members[i],nick,
-            collab_member_verified(members[i])?"":" UNVERIFIED");
+        log_console("Jam: member %u %s%s%s",members[i],nick,
+            collab_member_verified(members[i])?"":" UNVERIFIED",
+            collab_samples_bank_mismatch(members[i])?
+            " banks!=local":"");
+    }
+    {
+        int checked=0, fetched=0, mism=0;
+        collab_samples_prefetch_stats(&checked,&fetched,&mism);
+        log_console("Jam: samples prefetch checked=%d fetched=%d "
+            "mismatch=%d entries=%d",checked,fetched,mism,
+            collab_samples_entry_mismatch_count());
+        {
+            uint32_t mm[32];
+            char mn[32][64];
+            int mi[32], k, got;
+            got=collab_samples_entry_mismatches(mm,mn,mi,32);
+            for (k=0;k<got;k++) {
+                collab_member_nick(mm[k],nick,sizeof(nick));
+                log_console("Jam: samples mismatch %s:%d from %s",
+                    mn[k],mi[k],nick);
+            }
+        }
     }
     ns=collab_room_slots(slots,16);
     for (i=0;i<ns;i++) {

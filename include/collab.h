@@ -228,6 +228,15 @@ int collab_samples_manifest(uint32_t member, CsManifestEntry *out,
    checked, downloads that succeeded, hash/size mismatches seen. */
 void collab_samples_prefetch_stats(int *checked, int *fetched,
     int *mismatch);
+/* Stored per-entry mismatches: (member, name, idx) entries whose local
+   file failed the manifest check. Returns the stored count (0 when
+   none); the copy helper fills out[cap] and returns how many it wrote
+   (0 when none or when cap<=0). Names are capped at 64 bytes. */
+int collab_samples_entry_mismatch_count(void);
+int collab_samples_entry_mismatches(uint32_t *members, char names[][64],
+    int *idxs, int cap);
+/* 1 when any bank-set or per-entry sample verdict currently warns. */
+int collab_samples_any_mismatch(void);
 /* Display nick for a member: verified sealed profile, else "member-<id>".
    Returns 1 for a verified nick, 0 for the fallback. */
 int collab_member_nick(uint32_t id, char *buf, size_t cap);
@@ -463,6 +472,12 @@ static inline void collab_samples_prefetch_stats(int *checked, int *fetched,
     if (fetched) *fetched=0;
     if (mismatch) *mismatch=0;
 }
+static inline int collab_samples_entry_mismatch_count(void) { return 0; }
+static inline int collab_samples_entry_mismatches(uint32_t *members,
+    char names[][64], int *idxs, int cap) {
+    (void)members; (void)names; (void)idxs; (void)cap; return 0;
+}
+static inline int collab_samples_any_mismatch(void) { return 0; }
 static inline uint32_t collab_self_id(void) { return 0; }
 static inline int collab_member_count(void) { return 0; }
 static inline int collab_member_nick(uint32_t id, char *buf, size_t cap) {

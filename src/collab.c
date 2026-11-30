@@ -1458,6 +1458,7 @@ static JsProgram *collab_room_compile(JsProfile profile, JsProgram *previous,
 }
 /* Defined with the sample-manifest store below; called here. */
 static void collab_samples_prefetch_hook(void);
+static void collab_samples_forget_member(uint32_t member);
 int collab_room_apply(double at_cycle, unsigned eval_seq, char *err,
     size_t errlen) {
     JsProgram *program=NULL, *previous=NULL;
@@ -1565,6 +1566,16 @@ static struct {
 static CsManifestEntry *collab_own_manifest=NULL;
 static size_t collab_own_manifest_n=0;
 static int collab_have_own_manifest=0;
+/* Per-entry sample mismatches (§11.3, TODO M5 acceptance): the bounded
+   list of (member, name, idx) entries whose local file failed the
+   manifest hash/size check. */
+#define COLLAB_SAMPLE_MISMATCH_MAX 32
+static struct {
+    int used;
+    uint32_t member;
+    char name[CS_MANIFEST_NAME_MAX];
+    int idx;
+} collab_sample_mismatches[COLLAB_SAMPLE_MISMATCH_MAX];
 static int collab_am_owner=0;
 static uint8_t collab_self_pk[CCR_PK_BYTES];
 static uint8_t collab_self_sk[CCR_SK_BYTES];
@@ -1870,6 +1881,7 @@ static void collab_session_reset(void) {
     collab_self_member=0;
     collab_have_self=0;
     memset(collab_bank_digests,0,sizeof(collab_bank_digests));
+    memset(collab_sample_mismatches,0,sizeof(collab_sample_mismatches));
     {
         size_t mi;
         for (mi=0;mi<sizeof(collab_file_manifests)/
@@ -3550,6 +3562,9 @@ static void collab_samples_store(uint32_t member,
         collab_file_manifests[at].entries=copy;
         collab_file_manifests[at].n=n;
     }
+    /* A fresh manifest supersedes old per-entry verdicts for the member;
+       the pre-activation hook re-evaluates them against local files. */
+    collab_samples_forget_member(member);
     collab_member_nick(member,nick,sizeof(nick));
     log_console("Jam: samples: manifest from %s: %u %s",nick,
         (unsigned)n,n==1?"entry":"entries");
@@ -3576,6 +3591,83 @@ int collab_samples_manifest(uint32_t member, CsManifestEntry *out,
             return (int)collab_file_manifests[i].n;
         }
     return -1;
+}
+/* Per-entry sample mismatches (§11.3, TODO M5 acceptance): helpers over
+   the store declared with the other session state above. A fresh
+   manifest from the member clears its stale verdicts, and a later
+   matching check clears that entry. */
+static void collab_samples_forget_member(uint32_t member) {
+    int i;
+    for (i=0;i<COLLAB_SAMPLE_MISMATCH_MAX;i++)
+        if (collab_sample_mismatches[i].used &&
+            collab_sample_mismatches[i].member==member)
+            memset(&collab_sample_mismatches[i],0,
+                sizeof(collab_sample_mismatches[i]));
+}
+/* Record one mismatch; duplicates stay quiet, overflow drops (the
+   aggregate counter still advances). */
+static void collab_samples_note_entry_mismatch(uint32_t member,
+    const char *name, int idx) {
+    int i, free_at=-1;
+    if (!name) return;
+    for (i=0;i<COLLAB_SAMPLE_MISMATCH_MAX;i++) {
+        if (collab_sample_mismatches[i].used &&
+            collab_sample_mismatches[i].member==member &&
+            collab_sample_mismatches[i].idx==idx &&
+            !strcmp(collab_sample_mismatches[i].name,name))
+            return;
+        if (!collab_sample_mismatches[i].used && free_at<0) free_at=i;
+    }
+    if (free_at<0) return;
+    memset(&collab_sample_mismatches[free_at],0,
+        sizeof(collab_sample_mismatches[free_at]));
+    collab_sample_mismatches[free_at].used=1;
+    collab_sample_mismatches[free_at].member=member;
+    snprintf(collab_sample_mismatches[free_at].name,
+        sizeof(collab_sample_mismatches[free_at].name),"%s",name);
+    collab_sample_mismatches[free_at].idx=idx;
+}
+static void collab_samples_clear_entry_mismatch(uint32_t member,
+    const char *name, int idx) {
+    int i;
+    if (!name) return;
+    for (i=0;i<COLLAB_SAMPLE_MISMATCH_MAX;i++)
+        if (collab_sample_mismatches[i].used &&
+            collab_sample_mismatches[i].member==member &&
+            collab_sample_mismatches[i].idx==idx &&
+            !strcmp(collab_sample_mismatches[i].name,name))
+            memset(&collab_sample_mismatches[i],0,
+                sizeof(collab_sample_mismatches[i]));
+}
+int collab_samples_entry_mismatch_count(void) {
+    int i, n=0;
+    for (i=0;i<COLLAB_SAMPLE_MISMATCH_MAX;i++)
+        if (collab_sample_mismatches[i].used) n++;
+    return n;
+}
+int collab_samples_entry_mismatches(uint32_t *members, char names[][64],
+    int *idxs, int cap) {
+    int i, n=0;
+    if ((!members && !names && !idxs) || cap<=0) return 0;
+    for (i=0;i<COLLAB_SAMPLE_MISMATCH_MAX && n<cap;i++) {
+        if (!collab_sample_mismatches[i].used) continue;
+        if (members) members[n]=collab_sample_mismatches[i].member;
+        if (names)
+            snprintf(names[n],64,"%s",
+                collab_sample_mismatches[i].name);
+        if (idxs) idxs[n]=collab_sample_mismatches[i].idx;
+        n++;
+    }
+    return n;
+}
+/* 1 when any bank-set or per-entry sample verdict currently warns. */
+int collab_samples_any_mismatch(void) {
+    int i;
+    for (i=0;i<COLLAB_MAX_MEMBERS;i++)
+        if (collab_bank_digests[i].used &&
+            collab_bank_digests[i].mismatch)
+            return 1;
+    return collab_samples_entry_mismatch_count()>0;
 }
 /* Pre-activation prefetch (§11.3) trace counters: entries checked,
    downloads that succeeded, hash/size mismatches seen. */
@@ -3626,8 +3718,13 @@ static void collab_samples_prefetch_hook(void) {
                 if (!cs_manifest_hash_file(path,digest,&size) ||
                     size!=en->size || memcmp(digest,en->sha256,32)) {
                     collab_prefetch_mismatch++;
+                    collab_samples_note_entry_mismatch(owner,en->name,
+                        en->idx);
                     log_console("Jam: samples: mismatch %s:%d "
                         "(local file differs from manifest)",en->name,
+                        en->idx);
+                } else {
+                    collab_samples_clear_entry_mismatch(owner,en->name,
                         en->idx);
                 }
                 continue;
@@ -3646,8 +3743,13 @@ static void collab_samples_prefetch_hook(void) {
             if (!cs_manifest_hash_file(path,digest,&size) ||
                 size!=en->size || memcmp(digest,en->sha256,32)) {
                 collab_prefetch_mismatch++;
+                collab_samples_note_entry_mismatch(owner,en->name,
+                    en->idx);
                 log_console("Jam: samples: mismatch %s:%d "
                     "(downloaded file differs from manifest)",en->name,
+                    en->idx);
+            } else {
+                collab_samples_clear_entry_mismatch(owner,en->name,
                     en->idx);
             }
         }

@@ -38,6 +38,11 @@ int websamp_prefetch(const char *url);
 /* Cache lookup without network: 1 with the local path when url maps to
    a present, magic-checked cache file, else 0. */
 int websamp_cached_path(const char *url, char *out, size_t cap);
+/* Mapped cache path for url (no existence check): 1 with the FNV-mapped
+   file path when the URL has an audio extension and the cache is
+   available, else 0. Lets tests and diagnostics pre-populate or inspect
+   the file the downloader will use. */
+int websamp_cache_path_for_url(const char *url, char *out, size_t cap);
 /* Cumulative prefetch counters for trace proof (calls, successes). */
 void websamp_prefetch_stats(int *calls, int *ok);
 

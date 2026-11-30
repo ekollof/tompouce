@@ -1508,7 +1508,12 @@ green, docs updated. Milestones map to brief §19 phases.
       still stages on the lazy-load path) landed with
       `test_websamp_security` hermetic fetch/cache/policy coverage and
       `test_collab_flow` prefetch-trace assertions; per-entry mismatch
-      surfacing in the UI still pending).
+      store (`collab_samples_entry_mismatches()`,
+      `collab_samples_any_mismatch()`, fresh-manifest and
+      matching-check recovery) surfaced in the status bar
+      (`⚠samples`) and `/collab status` (per-member bank verdicts,
+      prefetch counters, entry list) landed with `test_collab_flow`
+      match/flip/clear lifecycle coverage).
 - [ ] Optional user-sound sharing through the director blob store as
       ciphertext, self-hosted only (D6).
 - [ ] Companion asset allowlist (`/assets/<room>/`, unveil-style boundary).

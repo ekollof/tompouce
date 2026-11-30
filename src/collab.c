@@ -1817,6 +1817,11 @@ static int collab_staged_valid=0;
 static double collab_staged_c=0.0;
 static uint64_t collab_staged_us=0;
 static double collab_staged_cps=0.0;
+/* Director-measured maximum one-way room delay in ms (§8.7): the clock
+   broadcast's max_delay_ms, -1 until the first broadcast carries it.
+   It lets every client compute the same activation lead; no control
+   decision reads it yet (status/F7 panels are later). */
+static double collab_max_delay_ms=-1.0;
 static void collab_session_reset(void) {
     sodium_memzero(collab_self_sk,sizeof(collab_self_sk));
     sodium_memzero(collab_roomkey,sizeof(collab_roomkey));
@@ -1857,6 +1862,7 @@ static void collab_session_reset(void) {
     collab_staged_c=0.0;
     collab_staged_us=0;
     collab_staged_cps=0.0;
+    collab_max_delay_ms=-1.0;
     /* NOTE: per-slot author seqs, high-water marks and last applied eval
        survive here on purpose: they belong to an ongoing membership and
        must span transport drops (§10.4). join_inner clears them when the
@@ -2958,6 +2964,24 @@ static int collab_clock_epoch_parse(const cJSON *epoch, double *c,
     *cps=cp->valuedouble;
     return 1;
 }
+/* Optional director-measured room delay (§8.7 max_delay_ms): ceiling
+   milliseconds over connected members, absent until the first pong_req
+   lands. Malformed values are ignored, never stored. */
+static int collab_max_delay_parse(const cJSON *clock, double *ms) {
+    const cJSON *md=cJSON_IsObject(clock)?
+        cJSON_GetObjectItemCaseSensitive(clock,"max_delay_ms"):NULL;
+    if (!cJSON_IsNumber(md) || !isfinite(md->valuedouble) ||
+        md->valuedouble<0 || md->valuedouble>60000.0) return 0;
+    *ms=md->valuedouble;
+    return 1;
+}
+double collab_clock_max_delay_ms(void) {
+    double ms;
+    pthread_mutex_lock(&collab_clock_lock);
+    ms=collab_max_delay_ms;
+    pthread_mutex_unlock(&collab_clock_lock);
+    return ms;
+}
 int collab_room_has_staged(void) {
     int staged;
     pthread_mutex_lock(&collab_clock_lock);
@@ -3481,8 +3505,29 @@ static int collab_handle_text(cJSON *obj) {
             cJSON_IsString(reason)?reason->valuestring:"");
         return -1;
     }
-    if (!strcmp(name,"pong")) {
-        const cJSON *t0=cJSON_GetObjectItemCaseSensitive(obj,"t0");
+    /* Director-sent delay sampling (§8.2 Phase 3): echo the director
+       timestamp immediately. The round trip is measured entirely on
+       the director clock, so a lying client clock cannot move the
+       room's lead. Malformed frames are dropped, never answered. */
+    if (!strcmp(name,"ping_req")) {
+        const cJSON *d0=cJSON_GetObjectItemCaseSensitive(obj,"d0");
+        cJSON *rep;
+        if (!cJSON_IsNumber(d0) || !isfinite(d0->valuedouble) ||
+            d0->valuedouble<0 || d0->valuedouble>=9007199254740992.0 ||
+            floor(d0->valuedouble)!=d0->valuedouble) return 1;
+        if (!collab_joined_flag) return 1;
+        rep=cJSON_CreateObject();
+        if (!rep) return 1;
+        cJSON_AddStringToObject(rep,"t","pong_req");
+        cJSON_AddNumberToObject(rep,"d0",d0->valuedouble);
+        if (!collab_send_json(rep)) {
+            cJSON_Delete(rep);
+            return 1;
+        }
+        cJSON_Delete(rep);
+        return 1;
+    }
+    if (!strcmp(name,"pong")) {        const cJSON *t0=cJSON_GetObjectItemCaseSensitive(obj,"t0");
         const cJSON *t1=cJSON_GetObjectItemCaseSensitive(obj,"t1");
         const cJSON *t2=cJSON_GetObjectItemCaseSensitive(obj,"t2");
         uint64_t now_us=(uint64_t)(now_seconds()*1000000.0);
@@ -3515,7 +3560,7 @@ static int collab_handle_text(cJSON *obj) {
             cJSON_GetObjectItemCaseSensitive(clock,"next"):NULL;
         const cJSON *seq=cJSON_IsObject(clock)?
             cJSON_GetObjectItemCaseSensitive(clock,"seq"):NULL;
-        double c=0.0, cps=0.0;
+        double c=0.0, cps=0.0, max_ms=-1.0;
         uint64_t t_us=0;
         if (!collab_joined_flag || !collab_clock_epoch_parse(epoch,&c,
                 &t_us,&cps) || !cJSON_IsNumber(seq) ||
@@ -3526,6 +3571,8 @@ static int collab_handle_text(cJSON *obj) {
         collab_epoch_c=c;
         collab_epoch_us=t_us;
         collab_room_cps=cps;
+        if (collab_max_delay_parse(clock,&max_ms))
+            collab_max_delay_ms=max_ms;
         collab_staged_valid=0;
         collab_staged_c=0.0;
         collab_staged_us=0;
@@ -4045,7 +4092,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
             cJSON_GetObjectItemCaseSensitive(clock,"epoch"):NULL;
         const cJSON *next=cJSON_IsObject(clock)?
             cJSON_GetObjectItemCaseSensitive(clock,"next"):NULL;
-        double c=0.0, cps=0.0;
+        double c=0.0, cps=0.0, max_ms=-1.0;
         uint64_t t_us=0;
         pthread_mutex_lock(&collab_clock_lock);
         if (collab_clock_epoch_parse(epoch,&c,&t_us,&cps)) {
@@ -4056,6 +4103,9 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
             collab_applied_us=t_us;
             collab_applied_cps=cps;
         }
+        collab_max_delay_ms=-1.0;
+        if (collab_max_delay_parse(clock,&max_ms))
+            collab_max_delay_ms=max_ms;
         collab_staged_valid=0;
         collab_staged_c=0.0;
         collab_staged_us=0;

@@ -1420,8 +1420,8 @@ green, docs updated. Milestones map to brief §19 phases.
       anchor alignment and per-window correction (dead band, capped slew,
       re-anchor incl. tempo epochs) wired with `test_collab_flow`
       alignment and tempo re-anchor round-trips; status UI wired;
-      tempo `next`-announcement pre-staging landed; `ping_req` and soak
-      still pending).
+      tempo `next`-announcement pre-staging landed; director-sent
+      `ping_req` landed; soak still pending).
 - [x] Tempo epoch application (§8.5-8.6): applied clock epochs update the
       joined epoch (c, t_us, cps, seq); the generator re-anchors at the
       next integer cycle on change and calls `audio_set_bpm(cps*240)` at
@@ -1453,8 +1453,16 @@ green, docs updated. Milestones map to brief §19 phases.
       epoch-changed path. `test_collab_flow` covers the staged switch
       with a shared continuous test audio clock so the (m,a) fit stays
       trusted across the realtime/nopoll boundary.
-- [ ] Director-sent `ping_req`/`pong` round (replaces untrusted client-`t0`
-      sampling), min-filter smoothing, 1 s lead cap retained.
+- [x] Director-sent `ping_req`/`pong_req` round (§8.2 Phase 3): the
+      director pings each joined member every 2 s on its own clock; the
+      client echoes `d0` immediately. The director keeps the last-32
+      minimum per member, halves it for the one-way delay (650 ms cap,
+      >5 s implications discarded as clock garbage), and broadcasts the
+      room maximum as `clock.max_delay_ms`. Client `t0` values no longer
+      feed the room's delay at all. The 1 s lead cap is unchanged.
+      Covered by `test_collab_loopback` (ring min/slide/cap/garbage/max
+      units plus a live ping-reply-clock round-trip) and
+      `test_collab_flow` (client stores the broadcast maximum).
 - [ ] Acceptance: `test_collab_clock`, netem matrix (§17.3), 30-minute soak
       (drift < 2 ms, ≤ 1 re-anchor), manual two-machine alignment procedure
       documented like `midi-latency-qa.py`.

@@ -239,6 +239,8 @@ static const char *require_string(const cJSON *obj, const char *key) {
     CHECK(cJSON_IsString(item) && item->valuestring,key);
     return item->valuestring;
 }
+static const char *require_string(const cJSON *obj, const char *key);
+static void send_json(CURL *handle, cJSON *obj);
 static cJSON *expect_type(CURL *handle, const char *type) {
     cJSON *obj;
     int tries;
@@ -249,6 +251,19 @@ static cJSON *expect_type(CURL *handle, const char *type) {
            quiet socket. Genuine death still fails after all tries. */
         if (!obj) continue;
         if (!strcmp(require_string(obj,"t"),type)) return obj;
+        /* Spontaneous director pings are answered like the real client,
+           never skipped silently: the echo keeps the director-measured
+           delay alive for this member too. */
+        {
+            const cJSON *d0=cJSON_GetObjectItemCaseSensitive(obj,"d0");
+            if (!strcmp(require_string(obj,"t"),"ping_req") &&
+                cJSON_IsNumber(d0)) {
+                cJSON *rep=cJSON_CreateObject();
+                cJSON_AddStringToObject(rep,"t","pong_req");
+                cJSON_AddNumberToObject(rep,"d0",d0->valuedouble);
+                send_json(handle,rep);
+            }
+        }
         cJSON_Delete(obj);
     }
     fprintf(stderr,"never saw %s\n",type);
@@ -441,12 +456,41 @@ static void send_signed_frame(CURL *handle, const uint8_t *pk,
 }
 /* No frame may arrive within timeout_ms: proves nothing was relayed. */
 static void expect_quiet(CURL *handle, int timeout_ms) {
-    int is_binary=0;
-    uint8_t *payload=NULL;
-    size_t length=0;
-    CHECK(!ws_recv(handle,&is_binary,&payload,&length,timeout_ms),
-        "quiet");
-    free(payload);
+    /* Spontaneous director ping_req frames land every ~2 s per member:
+       answer the echo (like the real client) and keep waiting instead
+       of tripping over them. Anything else breaks the quiet. */
+    uint64_t deadline=test_now_ms()+(uint64_t)(timeout_ms<0?0:timeout_ms);
+    for (;;) {
+        int is_binary=0;
+        uint8_t *payload=NULL;
+        size_t length=0;
+        int64_t left=(int64_t)(deadline-test_now_ms());
+        cJSON *obj=NULL;
+        const cJSON *t, *d0;
+        if (left<=0) return;
+        if (ws_recv(handle,&is_binary,&payload,&length,
+                left>60000?60000:(int)left)) {
+            if (!is_binary && payload)
+                obj=cJSON_ParseWithLength((const char *)payload,length);
+            free(payload);
+            if (!obj) continue;
+            t=cJSON_GetObjectItemCaseSensitive(obj,"t");
+            d0=cJSON_GetObjectItemCaseSensitive(obj,"d0");
+            if (cJSON_IsString(t) && !strcmp(t->valuestring,"ping_req") &&
+                cJSON_IsNumber(d0)) {
+                cJSON *rep=cJSON_CreateObject();
+                cJSON_AddStringToObject(rep,"t","pong_req");
+                cJSON_AddNumberToObject(rep,"d0",d0->valuedouble);
+                send_json(handle,rep);
+                cJSON_Delete(obj);
+                continue;
+            }
+            cJSON_Delete(obj);
+            CHECK(0,"quiet");
+        } else {
+            return;
+        }
+    }
 }
 static void expect_error(CURL *handle, const char *code) {
     cJSON *err=expect_type(handle,"error");
@@ -593,6 +637,48 @@ int main(void) {
         director_activation_at(room,before,&num,&den,&act);
         CHECK(act>=before && act-before<=1100000u,"lead capped at ~1s");
         director_member_remove(room,member);
+        /* Director-measured delay (§8.2 Phase 3): last-32 minimum halved,
+           650 ms cap, >5 s garbage discarded, room maximum shared. */
+        {
+            DirectorMember *m1, *m2;
+            unsigned i;
+            m1=director_member_add(room,zero,0,director_now_us());
+            CHECK(m1!=NULL,"delay member add");
+            director_member_note_rtt(m1,6000000u);
+            CHECK(!m1->has_delay,"garbage discarded");
+            CHECK(!director_room_has_delay(room),"room unmeasured");
+            CHECK(director_room_max_delay_us(room)==0,"room max zero");
+            director_member_note_rtt(m1,100000u);
+            CHECK(m1->has_delay && m1->delay_us==50000u,"half rtt");
+            director_member_note_rtt(m1,40000u);
+            CHECK(m1->delay_us==20000u,"minimum wins");
+            director_member_note_rtt(m1,2000000u);
+            CHECK(m1->delay_us==20000u,"spike cannot lodge");
+            for (i=0;i<32;i++)
+                director_member_note_rtt(m1,200000u);
+            CHECK(m1->delay_us==100000u,"window slides");
+            director_member_note_rtt(m1,5000000u);
+            CHECK(m1->delay_us==100000u,"cap-edge sample kept");
+            director_member_note_rtt(m1,5000001u);
+            CHECK(m1->delay_us==100000u,"cap-edge garbage dropped");
+            for (i=0;i<32;i++)
+                director_member_note_rtt(m1,2000000u);
+            CHECK(m1->delay_us==650000u,"delay capped");
+            m2=director_member_add(room,zero,1,director_now_us());
+            CHECK(m2!=NULL,"second member add");
+            CHECK(director_room_max_delay_us(room)==650000u,
+                "room max is the larger");
+            director_member_note_rtt(m2,20000u);
+            CHECK(director_room_max_delay_us(room)==650000u,
+                "small member ignored");
+            director_member_note_rtt(m1,20000u);
+            for (i=0;i<32;i++)
+                director_member_note_rtt(m1,20000u);
+            CHECK(director_room_max_delay_us(room)==10000u,
+                "room max tracks drops");
+            director_member_remove(room,m1);
+            director_member_remove(room,m2);
+        }
         {
             uint64_t gone=room->active_us;
             CHECK(!director_room_expired(room,gone),"just emptied kept");
@@ -992,6 +1078,61 @@ int main(void) {
         }
         cJSON_Delete(a);
         cJSON_Delete(b);
+    }
+    /* Director-sent delay sampling (§8.2 Phase 3): the director pings
+       each joined member on its own clock; the echo feeds the
+       min-filtered one-way delay and the next clock broadcast carries
+       the room maximum as max_delay_ms. */
+    {
+        cJSON *ping, *rep, *req, *clock;
+        const cJSON *d0, *md;
+        ping=expect_type(alice.handle,"ping_req");
+        d0=cJSON_GetObjectItemCaseSensitive(ping,"d0");
+        CHECK(cJSON_IsNumber(d0),"ping_req d0");
+        rep=cJSON_CreateObject();
+        cJSON_AddStringToObject(rep,"t","pong_req");
+        cJSON_AddNumberToObject(rep,"d0",d0->valuedouble);
+        send_json(alice.handle,rep);
+        cJSON_Delete(ping);
+        req=cJSON_CreateObject();
+        cJSON_AddStringToObject(req,"t","tempo_req");
+        cJSON_AddNumberToObject(req,"cps",0.5);
+        send_json(alice.handle,req);
+        clock=expect_type(alice.handle,"clock");
+        md=cJSON_GetObjectItemCaseSensitive(
+            cJSON_GetObjectItemCaseSensitive(clock,"clock"),"max_delay_ms");
+        CHECK(cJSON_IsNumber(md) && md->valuedouble>=0,"max_delay_ms");
+        cJSON_Delete(clock);
+        clock=expect_type(bob.handle,"clock");
+        cJSON_Delete(clock);
+        /* The sweep applies the scheduled epoch ~1 s later and broadcasts
+           again: consume the applied epoch too, so no stray clock frame
+           trips a later quiet assertion, and rebase the saved epoch the
+           lead checks below compare against. */
+        clock=expect_type(alice.handle,"clock");
+        {
+            const cJSON *ck=cJSON_GetObjectItemCaseSensitive(clock,
+                "clock");
+            const cJSON *ep=cJSON_IsObject(ck)?
+                cJSON_GetObjectItemCaseSensitive(ck,"epoch"):NULL;
+            const cJSON *c=cJSON_IsObject(ep)?
+                cJSON_GetObjectItemCaseSensitive(ep,"c"):NULL;
+            const cJSON *seq=cJSON_IsObject(ck)?
+                cJSON_GetObjectItemCaseSensitive(ck,"seq"):NULL;
+            CHECK(cJSON_GetArraySize(c)==2,"applied cycle pair");
+            CHECK(cJSON_IsNumber(seq),"applied seq");
+            clock0_seq=(uint64_t)seq->valuedouble;
+            clock0_num=(uint64_t)cJSON_GetArrayItem(c,0)->valuedouble;
+            clock0_den=(unsigned)cJSON_GetArrayItem(c,1)->valuedouble;
+            clock0_t=(uint64_t)cJSON_GetObjectItemCaseSensitive(ep,
+                "t_us")->valuedouble;
+            clock0_cps=cJSON_GetObjectItemCaseSensitive(ep,
+                "cps")->valuedouble;
+            CHECK(clock0_den>=1 && clock0_cps>0,"applied epoch sane");
+        }
+        cJSON_Delete(clock);
+        clock=expect_type(bob.handle,"clock");
+        cJSON_Delete(clock);
     }
     /* Signed binary doc_update from Bob arrives at Alice with the sender
        id rewritten. The header member (99) is untrusted: the relayed id

@@ -147,13 +147,9 @@ double director_cycle_at(const DirectorRoom *room, uint64_t now_us) {
 void director_activation_at(const DirectorRoom *room, uint64_t now_us,
     uint64_t *num, unsigned *den, uint64_t *act_us) {
     uint64_t lead=250000u, delay=0u, n;
-    unsigned i;
     double cycle, target;
     if (!room || !num || !den || !act_us) return;
-    for (i=0;i<DIRECTOR_MEMBERS_MAX;i++)
-        if (room->members[i].used && room->members[i].has_delay &&
-            room->members[i].delay_us>delay)
-            delay=room->members[i].delay_us;
+    delay=director_room_max_delay_us(room);
     if (delay+350000u>lead) lead=delay+350000u;
     /* Bounded even if every sample is attacker-controlled: a late member
        activates at the next window (section 8.7), nobody stalls the room. */
@@ -172,6 +168,55 @@ void director_activation_at(const DirectorRoom *room, uint64_t now_us,
     } else {
         *act_us=now_us+lead;
     }
+}
+void director_member_note_rtt(DirectorMember *member, uint64_t rtt_us) {
+    unsigned i, at;
+    uint64_t best=0;
+    int have=0;
+    if (!member || !member->used) return;
+    /* Over-5 s implications are clock garbage (a lying or broken clock),
+       not network delay: they must not move the room's lead. */
+    if (rtt_us>DIRECTOR_RTT_GARBAGE_US) return;
+    if (member->drtt_n<DIRECTOR_RTT_RING) {
+        at=(member->drtt_start+member->drtt_n)%DIRECTOR_RTT_RING;
+        member->drtt_n++;
+    } else {
+        at=member->drtt_start;
+        member->drtt_start=(member->drtt_start+1)%DIRECTOR_RTT_RING;
+    }
+    member->drtt_ring[at]=rtt_us;
+    for (i=0;i<member->drtt_n;i++) {
+        uint64_t sample=member->drtt_ring[(member->drtt_start+i)%
+            DIRECTOR_RTT_RING];
+        if (!have || sample<best) {
+            best=sample;
+            have=1;
+        }
+    }
+    if (have) {
+        uint64_t delay=best/2;
+        if (delay>DIRECTOR_DELAY_CAP_US) delay=DIRECTOR_DELAY_CAP_US;
+        member->delay_us=delay;
+        member->has_delay=1;
+    }
+}
+uint64_t director_room_max_delay_us(const DirectorRoom *room) {
+    uint64_t delay=0;
+    unsigned i;
+    if (!room) return 0;
+    for (i=0;i<DIRECTOR_MEMBERS_MAX;i++)
+        if (room->members[i].used && room->members[i].has_delay &&
+            room->members[i].delay_us>delay)
+            delay=room->members[i].delay_us;
+    return delay;
+}
+int director_room_has_delay(const DirectorRoom *room) {
+    unsigned i;
+    if (!room) return 0;
+    for (i=0;i<DIRECTOR_MEMBERS_MAX;i++)
+        if (room->members[i].used && room->members[i].has_delay)
+            return 1;
+    return 0;
 }
 int director_store_frame(DirectorRoom *room, unsigned slot, uint32_t member,
     uint32_t seq, uint16_t epoch, uint8_t kind, const uint8_t *payload,

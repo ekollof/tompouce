@@ -261,19 +261,34 @@ static int raw_recv_frame(RawClient *c, uint8_t **out, size_t *outlen,
     }
 }
 /* One complete text frame (binary frames skipped); NULL on timeout. */
+static int raw_answer_ping(RawClient *c, cJSON *obj);
 static cJSON *raw_recv(RawClient *c, int timeout_ms) {
+    /* Spontaneous director ping_req frames arrive every ~2 s per member.
+       Answer the echo (like the real client) and keep waiting within the
+       caller's total deadline, so strict drains never trip over them. */
+    uint64_t deadline=raw_now_ms()+(uint64_t)(timeout_ms<0?0:timeout_ms);
     for (;;) {
+        int64_t left=(int64_t)(deadline-raw_now_ms());
         uint8_t *frame=NULL;
         size_t length=0;
         int binary=0;
         cJSON *obj;
-        if (!raw_recv_frame(c,&frame,&length,&binary,timeout_ms)) return NULL;
+        if (left<=0) return NULL;
+        if (!raw_recv_frame(c,&frame,&length,&binary,
+                left>60000?60000:(int)left)) {
+            free(frame);
+            return NULL;
+        }
         if (binary) {
             free(frame);
             continue;
         }
         obj=cJSON_ParseWithLength((const char *)frame,length);
         free(frame);
+        if (obj && raw_answer_ping(c,obj)) {
+            cJSON_Delete(obj);
+            continue;
+        }
         return obj;
     }
 }
@@ -290,13 +305,32 @@ static void raw_send_json(RawClient *c, cJSON *obj) {
     }
     free(text);
 }
+/* The director pings every joined member on its own clock (§8.2 Phase 3).
+   A scripted client answers the echo immediately, like the real client;
+   returns 1 when obj was a ping_req (owned by the caller either way). */
+static int raw_answer_ping(RawClient *c, cJSON *obj) {
+    const cJSON *type=cJSON_GetObjectItemCaseSensitive(obj,"t");
+    const cJSON *d0=cJSON_GetObjectItemCaseSensitive(obj,"d0");
+    cJSON *rep;
+    if (!cJSON_IsString(type) || strcmp(type->valuestring,"ping_req") ||
+        !cJSON_IsNumber(d0))
+        return 0;
+    rep=cJSON_CreateObject();
+    cJSON_AddStringToObject(rep,"t","pong_req");
+    cJSON_AddNumberToObject(rep,"d0",d0->valuedouble);
+    raw_send_json(c,rep);
+    cJSON_Delete(rep);
+    return 1;
+}
 static cJSON *raw_expect(RawClient *c, const char *want, int timeout_ms,
     int line) {
     /* Scheduled tempo activation broadcasts clock asynchronously (the
        sweep applies has_next whenever it next runs); a strict-order
        scripted client must not trip over it. Skip clock frames when some
-       other type is wanted, but never skip anything else. */
-    int skips=0;
+       other type is wanted, but never skip anything else. Spontaneous
+       ping_req frames are answered, never skipped: they keep the
+       director-measured delay alive exactly like the real client. */
+    int skips=0, pings=0;
     for (;;) {
         cJSON *obj=raw_recv(c,timeout_ms);
         const cJSON *type;
@@ -304,6 +338,11 @@ static cJSON *raw_expect(RawClient *c, const char *want, int timeout_ms,
             fprintf(stderr,"collab flow: timed out waiting for %s (line %d)\n",
                 want,line);
             exit(1);
+        }
+        if (raw_answer_ping(c,obj) && pings<50) {
+            cJSON_Delete(obj);
+            pings++;
+            continue;
         }
         type=cJSON_GetObjectItemCaseSensitive(obj,"t");
         if (!cJSON_IsString(type) || strcmp(type->valuestring,want)) {
@@ -381,6 +420,13 @@ static uint8_t *raw_expect_binary(RawClient *c, size_t *len, int timeout_ms) {
             const cJSON *type=obj?cJSON_GetObjectItemCaseSensitive(obj,"t"):NULL;
             int clock=cJSON_IsString(type) &&
                 !strcmp(type->valuestring,"clock");
+            if (!clock && obj && raw_answer_ping(c,obj)) {
+                /* Spontaneous director ping: answered above, keep
+                   waiting for the binary. */
+                cJSON_Delete(obj);
+                free(frame);
+                continue;
+            }
             if (!clock) {
                 char *dump=cJSON_PrintUnformatted(obj);
                 fprintf(stderr,"expected binary, got text: %s\n",
@@ -879,12 +925,39 @@ int main(void) {
         CHECK(collab_submit_edit(0,strlen(prefix),strlen(prefix),"",err,
             sizeof(err)),"empty local edit accepted");
         {
-            uint8_t *quiet=NULL;
-            size_t quiet_len=0;
-            int quiet_binary=0;
-            CHECK(!raw_recv_frame(&bob,&quiet,&quiet_len,&quiet_binary,200),
-                "empty local edit sends no frame");
-            free(quiet);
+            /* No frame follows an empty local edit. A spontaneous
+               director ping may land inside the window: answer it and
+               keep waiting out the caller's 200 ms. */
+            uint64_t deadline=raw_now_ms()+200u;
+            int clean=1;
+            for (;;) {
+                uint8_t *quiet=NULL;
+                size_t quiet_len=0;
+                int quiet_binary=0;
+                int64_t left=(int64_t)(deadline-raw_now_ms());
+                cJSON *obj;
+                if (left<=0) break;
+                if (!raw_recv_frame(&bob,&quiet,&quiet_len,&quiet_binary,
+                        left>60000?60000:(int)left)) {
+                    free(quiet);
+                    break;
+                }
+                if (quiet_binary) {
+                    clean=0;
+                    free(quiet);
+                    break;
+                }
+                obj=cJSON_ParseWithLength((const char *)quiet,quiet_len);
+                free(quiet);
+                if (obj && raw_answer_ping(&bob,obj)) {
+                    cJSON_Delete(obj);
+                    continue;
+                }
+                cJSON_Delete(obj);
+                clean=0;
+                break;
+            }
+            CHECK(clean,"empty local edit sends no frame");
         }
         shadow_text=cd_text(shadow,err,sizeof(err));
         CHECK(shadow_text && !strcmp(shadow_text,prefix),
@@ -1501,6 +1574,11 @@ int main(void) {
             cJSON *fr=raw_recv(&bob,1000);
             const cJSON *t;
             if (!fr) break;
+            /* Spontaneous director pings are answered, never drained. */
+            if (raw_answer_ping(&bob,fr)) {
+                cJSON_Delete(fr);
+                continue;
+            }
             t=cJSON_GetObjectItemCaseSensitive(fr,"t");
             if (!cJSON_IsString(t) || strcmp(t->valuestring,"clock")) {
                 char *dump=cJSON_PrintUnformatted(fr);
@@ -1538,6 +1616,11 @@ int main(void) {
             cJSON *fr=raw_recv(&bob,1000);
             const cJSON *t;
             if (!fr) break;
+            /* Spontaneous director pings are answered, never drained. */
+            if (raw_answer_ping(&bob,fr)) {
+                cJSON_Delete(fr);
+                continue;
+            }
             t=cJSON_GetObjectItemCaseSensitive(fr,"t");
             if (!cJSON_IsString(t) || strcmp(t->valuestring,"clock")) {
                 char *dump=cJSON_PrintUnformatted(fr);
@@ -1589,6 +1672,11 @@ int main(void) {
             cJSON *fr=raw_recv(&bob,1000);
             const cJSON *t;
             if (!fr) break;
+            /* Spontaneous director pings are answered, never drained. */
+            if (raw_answer_ping(&bob,fr)) {
+                cJSON_Delete(fr);
+                continue;
+            }
             t=cJSON_GetObjectItemCaseSensitive(fr,"t");
             if (!cJSON_IsString(t) || strcmp(t->valuestring,"clock")) {
                 char *dump=cJSON_PrintUnformatted(fr);
@@ -1621,10 +1709,19 @@ int main(void) {
         for (i=0;i<25 && collab_room_cps_now()!=0.7;i++)
             CHECK(collab_poll(1000)>=0,"restore 0.7 poll");
         CHECK(collab_room_cps_now()==0.7,"restore 0.7 applied");
+        /* Director-sent pings ran throughout: the echo fed the
+           director-measured delay and a clock broadcast carried the
+           room maximum back to the client. */
+        CHECK(collab_clock_max_delay_ms()>=0.0,"director delay measured");
         for (i=0;i<10;i++) {
             cJSON *fr=raw_recv(&bob,1000);
             const cJSON *t;
             if (!fr) break;
+            /* Spontaneous director pings are answered, never drained. */
+            if (raw_answer_ping(&bob,fr)) {
+                cJSON_Delete(fr);
+                continue;
+            }
             t=cJSON_GetObjectItemCaseSensitive(fr,"t");
             if (!cJSON_IsString(t) || strcmp(t->valuestring,"clock")) {
                 cJSON_Delete(fr);

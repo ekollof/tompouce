@@ -800,6 +800,16 @@ static void build_clock(cJSON *obj, const DirectorRoom *room) {
     }
     cJSON_AddBoolToObject(clock,"running",room->running);
     cJSON_AddNumberToObject(clock,"seq",(double)room->clock_seq);
+    {
+        /* Director-measured maximum one-way delay (§8.7): ceiling
+           milliseconds, so every client computes the same lead without
+           a per-member channel. Absent until the first pong_req lands,
+           present (possibly 0) once any member is measured. */
+        uint64_t max_us=director_room_max_delay_us(room);
+        if (director_room_has_delay(room))
+            cJSON_AddNumberToObject(clock,"max_delay_ms",
+                (double)((max_us+999u)/1000u));
+    }
     cJSON_AddItemToObject(obj,"clock",clock);
 }
 static void handle_join(DirectorSession *s, const CpMsg *msg) {
@@ -1040,22 +1050,11 @@ static void handle_ping(DirectorSession *s, const CpMsg *msg) {
     }
     now=director_now_us();
     if (s->member) {
-        uint64_t rtt=now>t0?now-t0:0;
-        /* t0 is the client's monotonic clock, unreadable here: anything
-           absurd is clock garbage, not network delay (a client sending
-           t0=0 would otherwise push the whole room's lead to our uptime).
-           Proper per-member delay needs director-sent pings (section 8.2,
-           Phase 3); until then, smooth hard and cap hard. */
-        if (rtt<=5000000u) {
-            if (!s->member->has_rtt || rtt<s->member->min_rtt_us) {
-                uint64_t delay=rtt/2;
-                if (delay>650000u) delay=650000u;
-                s->member->min_rtt_us=rtt;
-                s->member->has_rtt=1;
-                s->member->delay_us=delay;
-                s->member->has_delay=1;
-            }
-        }
+        /* The client's t0 is unreadable here: it runs on the member's
+           monotonic clock, which is meaningless on the director (same
+           host excepted). Delay comes from director-sent ping_req
+           instead (Phase 3, §8.2); a client t0 of 0 would otherwise
+           push the whole room's lead to our uptime. */
         s->member->last_seen_us=now;
     }
     out=cJSON_CreateObject();
@@ -1069,6 +1068,34 @@ static void handle_ping(DirectorSession *s, const CpMsg *msg) {
     if (!text) return;
     director_session_send(s,text,strlen(text));
     free(text);
+}
+/* --- pong_req (director-measured round trip, §8.2 Phase 3) --- */
+static void handle_pong_req(DirectorSession *s, const CpMsg *msg) {
+    const void *obj=msg->owned;
+    uint64_t now, d0=0;
+    {
+        const cJSON *item=cJSON_GetObjectItemCaseSensitive(
+            (const cJSON *)obj,"d0");
+        double v;
+        if (!cJSON_IsNumber(item) || !isfinite(item->valuedouble) ||
+            item->valuedouble<0) {
+            send_error(s,CP_E_SCHEMA,"d0 required",msg->has_id,msg->id);
+            return;
+        }
+        v=item->valuedouble;
+        if (v>9007199254740992.0 || floor(v)!=v) {
+            send_error(s,CP_E_SCHEMA,"d0 must be an integer",msg->has_id,
+                msg->id);
+            return;
+        }
+        d0=(uint64_t)v;
+    }
+    now=director_now_us();
+    if (s->member) {
+        if (d0<=now)
+            director_member_note_rtt(s->member,now-d0);
+        s->member->last_seen_us=now;
+    }
 }
 /* --- eval_req --- */
 static int check_slot(const void *obj, unsigned *slot) {
@@ -2010,6 +2037,7 @@ static void handle_leave(DirectorSession *s, const CpMsg *msg) {
 static int is_client_type(CpType type) {
     switch (type) {
     case CP_T_HELLO: case CP_T_AUTH: case CP_T_JOIN: case CP_T_PING:
+    case CP_T_PONG_REQ:
     case CP_T_EVAL_REQ: case CP_T_TEMPO_REQ: case CP_T_TRANSPORT_REQ:
     case CP_T_SLOT_CREATE: case CP_T_SLOT_UPDATE: case CP_T_SLOT_DELETE:
     case CP_T_ACK: case CP_T_SLIDER: case CP_T_INVITE_CREATE:
@@ -2056,6 +2084,7 @@ static void dispatch_control(DirectorSession *s, const CpMsg *msg,
             kind=RL_TEMPO;
             break;
         case CP_T_PING:
+        case CP_T_PONG_REQ:
             kind=RL_PING;
             break;
         case CP_T_PROFILE_UPDATE:
@@ -2099,6 +2128,9 @@ static void dispatch_control(DirectorSession *s, const CpMsg *msg,
         break;
     case CP_T_PING:
         handle_ping(s,msg);
+        break;
+    case CP_T_PONG_REQ:
+        handle_pong_req(s,msg);
         break;
     case CP_T_EVAL_REQ:
         handle_eval_req(s,msg);
@@ -2519,6 +2551,29 @@ static int member_has_session(DirectorMember *member) {
         if (sessions[i] && sessions[i]->member==member) return 1;
     return 0;
 }
+/* Director-sent delay sampling (§8.2 Phase 3): one ping_req per joined
+   member every 2 s, measured entirely on the director clock. The pong_req
+   handler turns the echo into a min-filtered one-way delay. */
+#define DIRECTOR_PING_REQ_INTERVAL_US 2000000u
+static void sweep_ping_reqs(uint64_t now_us) {
+    unsigned i;
+    for (i=0;i<DIRECTOR_SESSIONS_MAX;i++) {
+        DirectorSession *s=sessions[i];
+        cJSON *out;
+        char *text;
+        if (!s || !s->joined || !s->member || !s->room) continue;
+        if (now_us<s->member->ping_req_next_us) continue;
+        s->member->ping_req_next_us=now_us+DIRECTOR_PING_REQ_INTERVAL_US;
+        out=cJSON_CreateObject();
+        if (!out) continue;
+        cJSON_AddStringToObject(out,"t","ping_req");
+        cJSON_AddNumberToObject(out,"d0",(double)now_us);
+        text=json_print(out);
+        if (!text) continue;
+        director_session_send(s,text,strlen(text));
+        free(text);
+    }
+}
 void director_session_closed(DirectorSession *session, int keep_member) {
     if (!session) return;
     if (session->room && session->member) {
@@ -2575,6 +2630,7 @@ void director_session_sweep(uint64_t now_us, const DirectorConfig *config) {
             broadcast_clock(s->room);
         }
     }
+    sweep_ping_reqs(now_us);
     director_sweep_rooms(now_us);
 }
 void director_sweep_rooms(uint64_t now_us) {

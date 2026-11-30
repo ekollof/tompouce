@@ -47,8 +47,15 @@ typedef struct {
     int has_cert;
     uint64_t delay_us;
     int has_delay;
-    uint64_t min_rtt_us;
-    int has_rtt;
+    /* Director-measured round trips, all in the director's own timebase
+       (§8.2 Phase 3): ring of the last 32 ping_req/pong_req samples. The
+       delay is the ring minimum halved, so one slow sample cannot lodge;
+       samples implying over 5 s are clock garbage, not network delay. */
+    uint64_t drtt_ring[32];
+    unsigned drtt_start;
+    unsigned drtt_n;
+    /* Next director ping_req for this member (2 s cadence, swept). */
+    uint64_t ping_req_next_us;
     uint64_t last_seen_us;
     DirectorResume resume;
     /* Malformed-frame strikes for the 1008 policy. */
@@ -193,6 +200,21 @@ double director_cycle_at(const DirectorRoom *room, uint64_t now_us);
    lead = max(250 ms, max member delay + 350 ms), capped at 1 s. */
 void director_activation_at(const DirectorRoom *room, uint64_t now_us,
     uint64_t *num, unsigned *den, uint64_t *act_us);
+/* Director-measured round trip for a member (ping_req d0 echoed in
+   pong_req, both stamped on the director clock). Implications over 5 s
+   are discarded as clock garbage; otherwise the sample joins the
+   last-32 ring and the delay becomes the ring minimum halved, capped
+   at 650 ms. A lying clock can only make the room wait, never desync
+   it: the activation lead itself stays capped at 1 s. */
+#define DIRECTOR_RTT_RING 32
+#define DIRECTOR_RTT_GARBAGE_US 5000000u
+#define DIRECTOR_DELAY_CAP_US 650000u
+void director_member_note_rtt(DirectorMember *member, uint64_t rtt_us);
+/* Maximum one-way member delay over the room (0 when unmeasured). The
+   clock broadcast reports it as max_delay_ms; every client then
+   computes the same activation lead without a per-member channel. */
+uint64_t director_room_max_delay_us(const DirectorRoom *room);
+int director_room_has_delay(const DirectorRoom *room);
 /* Opaque store: replace snapshot (kind 3) or append to the log. Returns
    1 on success, 0 on invalid input/allocation failure, -1 when the log is
    at its hard cap. Only kinds 1/4 enter the log. */

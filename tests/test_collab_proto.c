@@ -15,6 +15,10 @@ static void test_control_ok(void) {
     assert(cp_type_from_string("nope")==CP_T_UNKNOWN);
     assert(cp_type_from_string("room_updated")==CP_T_ROOM_UPDATED);
     assert(!strcmp(cp_type_string(CP_T_ROOM_UPDATED),"room_updated"));
+    assert(cp_type_from_string("ping_req")==CP_T_PING_REQ);
+    assert(!strcmp(cp_type_string(CP_T_PING_REQ),"ping_req"));
+    assert(cp_type_from_string("pong_req")==CP_T_PONG_REQ);
+    assert(!strcmp(cp_type_string(CP_T_PONG_REQ),"pong_req"));
     assert(cp_error_string(CP_E_SIZE)!=NULL);
     assert(!strcmp(cp_error_string(CP_E_PROTO),"proto"));
 }

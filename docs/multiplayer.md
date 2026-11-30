@@ -940,7 +940,8 @@ when the room is E2E.
 | `auth` | `pk` (per-room Ed25519 public key, 32 B), `sig` (signature over `"tompouce-collab-v1" ‖ challenge ‖ room ‖ pk`), `room` (opaque room id), `proof?` (Phase-1-only keyed BLAKE2b of `challenge ‖ room ‖ pk` under the admission key derived from the room key with `crypto_kdf` context `"tpcadm01"` — the only key material the director holds, §19), and exactly one of `owner:true`, `invite:{id, ipk, msig}` or `resume` (32 B) | Proves possession of `pk`. `owner:true` is accepted only when `pk` equals the room's registered `opk`; claiming an opk-less room (including creating it) additionally requires a valid `proof`, verified before any room slot is consumed. `invite.msig` is the invite key's signature over `"tpc-member-v1" ‖ room ‖ pk` (§14.2). The director verifies the invite and consumes one use atomically. `proof` is accepted only in Phase 1 (preshared-bootstrap rooms); Phase-2 rooms reject it with `error{code:"auth"}`. Known members reconnect with `pk` alone, or `resume`. |
 | `join` | `room`, `profile` (sealed `{nick, color?}`, §14.5 type 2) | Sent after `auth_ok`. |
 | `profile_update` | `enc` (sealed+signed profile record, §14.5 type 2, carrying `{nick, color?}`) | Cosmetic nick change. The director replaces the author field from the connection, rate-limits it, and relays `member_updated`; it never sees the nick. In Phase 1 this is the only way a name changes after joining. |
-| `ping` | `t0` (client monotonic µs, opaque to the server) | Clock sampling (§8.2). |
+| `ping` | `t0` (client monotonic µs, opaque to the server) | Clock sampling (§8.2). The director answers `pong`; its own delay comes from `ping_req` below. |
+| `pong_req` | `d0` (echo of the director's `ping_req`) | Director-measured round trip (§8.2): the client echoes immediately, so the delay is stamped entirely on the director clock. |
 | `eval_req` | `slot`, `q?` (`[n,d]`, defaults to the room quantum, which defaults to `live`), `enc` (sealed, signed eval record, §14.5) | The director assigns `at_cycle` and `eval_seq`, then fans out `eval`. The sealed record carries the body and the author's per-slot monotonic `seq`. |
 | `tempo_req` | `cps` (finite, 0 < cps ≤ 4), `q?` | Needs the `tempo` permission (owner, or a grantee below). Uses the same activation rule as an eval (§8.7). |
 | `tempo_grant` | `members:[pk_b64…]` (≤16 member keys), `osig` | Owner only. Replaces the whole tempo holder list; an empty list revokes everyone. `osig = Ed25519_sign(osk, "tpc-tempo-v1" ‖ room(16) ‖ n(u16BE) ‖ pk…)` verified against the room `opk`. |
@@ -986,7 +987,8 @@ client (through libcurl) before a WebSocket exists.
 | `auth_ok` | `member_pk`, `resume` (32 B, valid 10 min, for reconnect) | |
 | `joined` | `room:{quantum, locked, max_members, solos_off?, e2e:true, epoch, opk}`, `you:{member, role, color_idx}`, `members:[{member, pk, role, color_idx, profile, cert?}]`, `slots:[{slot, slot_name, owner, acl, muted, last_eval?}]`, `clock:{…}`, `pending_rekey?:{epoch, sealed}` | `cert` is `{id, ipk, role, epoch, expires, max_uses, osig, msig}`: the chain a client verifies against `opk` (§14.2). The owner has no `cert`. `last_eval` is the latest `eval` per slot (`{eval_seq, at_cycle, q, author, enc}`, slot implied), sealed, so a late joiner can build the composite at once (§10.3). If this member missed a rotation, `pending_rekey` carries its sealed key envelope. After `joined`, the director streams stored snapshots and logs as binary frames, then sends `synced`. |
 | `synced` | `slots:[ids]` | Marks the end of the initial store replay. |
-| `pong` | `t0` (echo), `t1` (server receive µs), `t2` (server send µs) | |
+| `pong` | `t0` (echo), `t1` (server receive µs), `t2` (server send µs) | Answers `ping`; the client feeds its offset filter (§8.2). Director-side delay is never derived from the client's `t0`. |
+| `ping_req` | `d0` (director monotonic µs, opaque to the client) | Director-sent delay sampling (§8.2): one per joined member every 2 s. The client echoes `d0` in `pong_req` immediately; the director keeps the last-32 minimum, halved and capped at 650 ms, and broadcasts the room maximum as `max_delay_ms`. |
 | `clock` | `epoch:{c:[n,d], t_us, cps}`, `next?:{c:[n,d], t_us, cps}`, `running:bool`, `seq`, `max_delay_ms?` | Broadcast on every epoch change. `next` announces a scheduled tempo change ahead of its activation. `max_delay_ms` is the director-measured maximum one-way delay over connected members; clients use it for the `lead` computation (§8.7) instead of guessing other members' delays. |
 | `eval` | `slot`, `author` (member id), `eval_seq` (room-global, monotonic), `at_cycle:[n,d]`, `q`, `enc` | The authoritative activation order. |
 | `snapshot_req` | `slot`, `upto:{member:seq,…}` | Sent to the slot owner, or the longest-connected editor for slot 0, when the log for that slot passes its threshold (§9.6). `upto` freezes the director-observed per-author high-water marks at request time; an unanswered preferred target falls back after 30 seconds (immediately when that owner is offline). |
@@ -1128,6 +1130,13 @@ Schedule:
 - A burst of 16 pings, one every 100 ms, on join and on reconnect.
 - Then one ping every 2 s.
 - After a detected step (§8.6), one every 500 ms for 10 s.
+- The director sends its own `ping_req` (with `d0` on its clock) to each
+  joined member every 2 s; the client echoes `d0` in `pong_req`
+  immediately. The director keeps the last-32 minimum per member, halves
+  it for the one-way delay (capped at 650 ms), discards implications
+  over 5 s as clock garbage, and broadcasts the room maximum as
+  `clock.max_delay_ms`. Client `t0` values never feed the room's delay:
+  they cross clock timebases and are unreadable on the director.
 
 Pings travel on the same WebSocket. Head-of-line blocking behind a large
 snapshot inflates `δ`, and the min-delay filter rejects those samples. The
@@ -1269,9 +1278,9 @@ at_cycle = ceil64(c(T_act))               # round UP to a 1/64-cycle grid
   quantize musically.
 - `delay_j` is member *j*'s measured one-way delay δ/2 from the clock filter
   (§8.2). On the client that filter is sound NTP and works across the
-  internet. The director's own copy is not: it subtracts the client's `t0`
-  from its own clock, which is only meaningful when both share a monotonic
-  timebase (same host, i.e. loopback or LAN). Treat the director-side number
+  internet. The director measures its own copy in its own timebase with
+  `ping_req` / `pong_req` round trips, so no client timestamp is ever
+  subtracted from the director clock. Treat the director-side number
   accordingly: implied round trips above 5 s are discarded as clock garbage,
   the minimum is kept, and each member's delay is capped at 650 ms, with the
   lead itself capped at 1 s — so a lying or broken clock can only make the
@@ -1279,8 +1288,7 @@ at_cycle = ceil64(c(T_act))               # round UP to a 1/64-cycle grid
   contributes ~nothing and the room runs at floor plus compile allowance
   (~350–450 ms). The director broadcasts the capped maximum as
   `clock.max_delay_ms`, so every client still computes the *same* `lead`
-  without a separate per-member channel. The proper fix is director-sent
-  pings measured in the director's own timebase (Phase 3, TODO). The 350 ms
+  without a separate per-member channel. The 350 ms
   term is the compile-and-stage allowance (the first compile can take
   longer; the compile time for typical programs is not measured yet, so
   Phase 0 must benchmark it and tune this constant). The floor is 250 ms,

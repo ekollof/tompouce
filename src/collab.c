@@ -2589,6 +2589,39 @@ double collab_clock_drift(void) {
     pthread_mutex_unlock(&collab_clock_lock);
     return beta;
 }
+/* Status-line clock segment (§12.3): "…" while syncing or unfitted,
+   "⚠" when epsilon exceeds 25 ms or drift exceeds 200 ppm, else "⇄".
+   Returns 0 when not joined (caller falls back to room-only text). */
+int collab_clock_status(char *buf, size_t cap) {
+    double eps, drift;
+    int fit, synced;
+    if (!buf || !cap) return 0;
+    buf[0]=0;
+    pthread_mutex_lock(&collab_clock_lock);
+    if (!collab_joined_flag) {
+        pthread_mutex_unlock(&collab_clock_lock);
+        return 0;
+    }
+    synced=collab_synced_flag;
+    fit=collab_clock.have_fit;
+    eps=collab_clock.epsilon;
+    drift=collab_clock.beta;
+    pthread_mutex_unlock(&collab_clock_lock);
+    if (!synced || !fit) {
+        snprintf(buf,cap,"%s","…");
+        return 1;
+    }
+    {
+        char eps_text[24];
+        const char *glyph="⇄";
+        if (eps>=1000.0) snprintf(eps_text,sizeof(eps_text),"±%.1fms",
+            eps/1000.0);
+        else snprintf(eps_text,sizeof(eps_text),"±%.0fµs",eps);
+        if (eps>25000.0 || fabs(drift)>0.0002) glyph="⚠";
+        snprintf(buf,cap,"%s %s",glyph,eps_text);
+    }
+    return 1;
+}
 /* M4 audio mapping (§8.4): generator thread feeds one (m, a) pair per
    iteration while joined; the poll thread owns pong samples. One small
    mutex guards the whole filter either way. */

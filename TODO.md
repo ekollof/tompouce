@@ -1422,7 +1422,11 @@ green, docs updated. Milestones map to brief §19 phases.
       alignment and tempo re-anchor round-trips; status UI,
       `L_out`/`L_user`, tempo `next`-epoch scheduling, `ping_req` and
       soak still pending).
-- [ ] Status-line `±ε` and the F4 block.
+- [x] Status-line `±ε` and the F4 block: `collab_clock_status()` segment
+      (`…` syncing/unfitted, `⚠` past 25 ms epsilon or 200 ppm drift, else
+      `⇄` plus ±epsilon) in the Jam status text, clock/audio lines in
+      `/collab status`, and a Jam clock line in the F4 state pane.
+      `test_collab_flow` asserts the live `⇄` segment.
 - [ ] Director-sent `ping_req`/`pong` round (replaces untrusted client-`t0`
       sampling), min-filter smoothing, 1 s lead cap retained.
 - [ ] Acceptance: `test_collab_clock`, netem matrix (§17.3), 30-minute soak

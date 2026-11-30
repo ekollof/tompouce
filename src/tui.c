@@ -2083,6 +2083,13 @@ static void draw_status(void) {
     if (collab_editor_active)
         snprintf(jamstr,sizeof(jamstr)," JAM:%d%s",collab_ui_slot,
             editor_read_only?" RO":"");
+    if (collab_joined()) {
+        char clk[32]="";
+        if (collab_clock_status(clk,sizeof(clk))) {
+            size_t used=strlen(jamstr);
+            snprintf(jamstr+used,sizeof(jamstr)-used," %s",clk);
+        }
+    }
 #endif
     char buf[512];
     if (first_err[0])
@@ -3947,6 +3954,18 @@ static void draw_state_at(int r0, int c0, int h, int w) {
     snprintf(b, sizeof(b), "bpm %.0f %s t=%.1fs beat=%.3fs cyc=%.3fs",
         audio_get_bpm(), audio_is_playing() ? "PLAY" : "STOP",
         now, audio_sec_per_beat(), audio_sec_per_cycle());
+#ifdef HAVE_COLLAB
+    if (collab_joined()) {
+        if (collab_clock_have_fit())
+            state_line(&row,maxrow,c0+1,w-2,
+                "jam clock %+.1fms ±%.1fms drift %+.0fppm audio rho %.7f",
+                collab_clock_offset_us()/1000.0,
+                collab_clock_epsilon_us()/1000.0,
+                collab_clock_drift()*1e6,collab_audio_rho());
+        else
+            state_line(&row,maxrow,c0+1,w-2,"jam clock syncing…");
+    }
+#endif
     if (row < maxrow) {
         int used = draw_text(row, c0+1, b, w-2, 0);
         if (used < w - 2) blank_inner(row, c0+1+used, w-2-used);
@@ -4823,6 +4842,16 @@ static void collab_status_console(void) {
     log_console("Jam: epoch %u solos %s eval_seq %llu",collab_key_epoch(),
         collab_solos_off()?"off":"on",
         (unsigned long long)collab_last_eval_seq());
+    if (collab_clock_have_fit()) {
+        log_console("Jam: clock offset %+.1fms eps %.1fms drift %+.0fppm",
+            collab_clock_offset_us()/1000.0,
+            collab_clock_epsilon_us()/1000.0,
+            collab_clock_drift()*1e6);
+        if (collab_have_audio_fit())
+            log_console("Jam: audio rho %.7f",collab_audio_rho());
+    } else {
+        log_console("Jam: clock no fit yet");
+    }
     {
         uint64_t qnum=0;
         unsigned qden=1;

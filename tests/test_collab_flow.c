@@ -1113,6 +1113,12 @@ int main(void) {
             fprintf(stderr,"flow: clock offset %.0f us eps %.0f us drift %.2f ppm\n",
                 off,eps,collab_clock_drift()*1e6);
         }
+        {
+            char seg[64]="";
+            CHECK(collab_clock_status(seg,sizeof(seg)),"status segment live");
+            CHECK(strstr(seg,"⇄")!=NULL,"live glyph when epsilon tight");
+            fprintf(stderr,"flow: clock status [%s]\n",seg);
+        }
         /* Generator (m,a) sampling rode every tick since join: the audio
            fit exists and the S(c)->m(S)->a(m) mapping is finite,
            monotonic, and honors caller latency. */

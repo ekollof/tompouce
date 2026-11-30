@@ -166,6 +166,10 @@ int collab_room_cycle_now(double *c);
 double collab_room_cps_now(void);
 int collab_room_epoch_changed(void);
 void collab_room_epoch_ack(void);
+/* Status-line clock segment (§12.3): "…" while syncing/unfitted, "⚠"
+   past 25 ms epsilon or 200 ppm drift, else "⇄" plus ±epsilon.
+   Returns 0 when not joined. */
+int collab_clock_status(char *buf, size_t cap);
 /* 1 while a joined or resumable room session owns shared documents. */
 int collab_session_remembered(void);
 /* Editor-facing write check: current ACL while joined, last remembered ACL
@@ -378,6 +382,9 @@ static inline int collab_room_cycle_now(double *c) {
 static inline double collab_room_cps_now(void) { return 0.5; }
 static inline int collab_room_epoch_changed(void) { return 0; }
 static inline void collab_room_epoch_ack(void) {}
+static inline int collab_clock_status(char *buf, size_t cap) {
+    (void)buf; (void)cap; return 0;
+}
 static inline char *collab_awareness_states(char *err, size_t errlen) {
     (void)err; (void)errlen; return NULL;
 }

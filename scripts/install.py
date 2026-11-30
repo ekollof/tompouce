@@ -472,6 +472,56 @@ def install_tree_sitter(prefix, jobs):
         shutil.copy2(root / 'LICENSE', prefix / 'LICENSE')
 
 
+def register_join_scheme(prefix, launcher):
+    """Register tompouce:// with the installed binary (§14.4).
+
+    The desktop entry always routes the URL through --join, where the
+    existing consent prompt (or an explicit per-host allowlist) decides;
+    registration itself never bypasses consent. Paths are validated and
+    passed as fixed argv, never through a shell.
+    """
+    launcher = Path(launcher)
+    prefix = Path(prefix)
+    if not launcher.is_absolute() or any(c.isspace() for c in str(launcher)):
+        raise ValueError('join launcher must be an absolute path without spaces')
+    if not prefix.is_absolute() or '..' in prefix.parts:
+        raise ValueError('unsafe install prefix')
+    applications = directory(prefix / 'share/applications')
+    desktop = (
+        '[Desktop Entry]\n'
+        'Type=Application\n'
+        'Name=Tompouce\n'
+        'Comment=Terminal live-coding environment for music\n'
+        f'Exec={launcher} --join %u\n'
+        'Terminal=true\n'
+        'NoDisplay=true\n'
+        'MimeType=x-scheme-handler/tompouce;\n'
+        'Categories=AudioVideo;Music;Utility;\n'
+    )
+    atomic_bytes(applications / 'tompouce.desktop', desktop.encode('utf-8'))
+    mime = directory(prefix / 'share/mime/packages')
+    definition = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">\n'
+        '  <mime-type type="x-scheme-handler/tompouce">\n'
+        '    <comment>Tompouce Jam invite link</comment>\n'
+        '    <glob pattern="tompouce:*"/>\n'
+        '  </mime-type>\n'
+        '</mime-info>\n'
+    )
+    atomic_bytes(mime / 'tompouce.xml', definition.encode('utf-8'))
+    for name in ('update-desktop-database', 'update-mime-database'):
+        tool = shutil.which(name)
+        if not tool:
+            continue
+        argv = ([tool, str(applications)] if name == 'update-desktop-database'
+                else [tool, str(prefix / 'share/mime')])
+        try:
+            subprocess.run(argv, check=False, capture_output=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
 def copy_runtime(build, application, binary=None):
     # Explicit allowlist: do not copy accounts, credentials, caches or personal state.
     for relative in RUNTIME_FILES:
@@ -644,6 +694,7 @@ def main(argv=None):
             os.replace(temporary_link,launcher)
         finally:
             temporary_link.unlink(missing_ok=True)
+        register_join_scheme(prefix,launcher)
         requests = [{'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}}]
         if not args.skip_banks:
             for number, category, query in [(2, 'samples', 'piano'), (3, 'drum-machines', 'RolandTR909_sd')]:

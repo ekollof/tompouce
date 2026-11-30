@@ -171,9 +171,11 @@ cat > "$APPDIR/tompouce.desktop" <<'EOF'
 Type=Application
 Name=Tompouce
 Comment=Terminal live-coding environment for music
-Exec=tompouce
+Exec=tompouce --join %u
 Icon=tompouce
 Terminal=true
+NoDisplay=true
+MimeType=x-scheme-handler/tompouce;
 Categories=AudioVideo;Music;Utility;
 EOF
 convert "$SOURCE/docs/images/logo.jpg" -resize 256x256 \

@@ -56,6 +56,25 @@ class InstallerTest(unittest.TestCase):
             self.assertFalse((application / 'build').exists())
             self.assertFalse((application / 'private-config.json').exists())
 
+    def test_join_scheme_registration(self):
+        with tempfile.TemporaryDirectory() as root:
+            prefix = Path(root) / 'local'
+            launcher = prefix / 'bin/tompouce'
+            launcher.parent.mkdir(parents=True)
+            with patch.object(installer.shutil, 'which', return_value=None):
+                installer.register_join_scheme(prefix, launcher)
+            desktop = (prefix / 'share/applications/tompouce.desktop').read_text()
+            self.assertIn(f'Exec={launcher} --join %u', desktop)
+            self.assertIn('MimeType=x-scheme-handler/tompouce;', desktop)
+            self.assertNotIn('Terminal=false', desktop)
+            definition = (prefix / 'share/mime/packages/tompouce.xml').read_text()
+            self.assertIn('x-scheme-handler/tompouce', definition)
+            self.assertIn('tompouce:*', definition)
+            with self.assertRaises(ValueError):
+                installer.register_join_scheme(prefix, Path('relative/tompouce'))
+            with self.assertRaises(ValueError):
+                installer.register_join_scheme(Path('relative'), launcher)
+
     def test_pinned_archive_members_and_receipts(self):
         data=io.BytesIO()
         with tarfile.open(fileobj=data, mode='w:gz') as archive:

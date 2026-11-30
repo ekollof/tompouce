@@ -17,8 +17,10 @@ optdepends=('pipewire: PipeWire audio backend'
             'fluid-soundfont: GM soundfont for the FluidSynth fallback'
             'lilv: metadata-only LV2 plugin discovery')
 makedepends=('cmake' 'ninja' 'pkgconf' 'xxd' 'git')
-source=("git+https://github.com/ekollof/tompouce.git#commit=${_commit}")
-sha256sums=('SKIP')
+source=("git+https://github.com/ekollof/tompouce.git#commit=${_commit}"
+        'tompouce.desktop'
+        'tompouce.xml')
+sha256sums=('SKIP' 'SKIP' 'SKIP')
 
 build() {
   cmake -S "$srcdir/tompouce" -B "$srcdir/build" -G Ninja \
@@ -66,4 +68,11 @@ package() {
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$srcdir/tompouce/NOTICE" \
     "$pkgdir/usr/share/licenses/$pkgname/NOTICE"
+
+  # tompouce:// always routes through --join, which keeps the consent
+  # prompt (or an explicit per-host allowlist) in front of every join.
+  install -Dm644 "$srcdir/tompouce.desktop" \
+    "$pkgdir/usr/share/applications/tompouce.desktop"
+  install -Dm644 "$srcdir/tompouce.xml" \
+    "$pkgdir/usr/share/mime/packages/tompouce.xml"
 }

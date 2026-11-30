@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Tompouce
+Comment=Terminal live-coding environment for music
+Exec=tompouce --join %u
+Terminal=true
+NoDisplay=true
+MimeType=x-scheme-handler/tompouce;
+Categories=AudioVideo;Music;Utility;

@@ -1586,9 +1586,14 @@ green, docs updated. Milestones map to brief §19 phases.
       store, decoy response and KDF limits landed with `test_director_codes`
       store coverage and browser-harness unwrap coverage; owner-console
       wiring, expiry/use accounting and revocation handled by the
-       authenticated API and existing WS redeem checks).
+      authenticated API and existing WS redeem checks).
 - [ ] `tompouce://` handler: `--join`, installer/AUR/AppImage registration,
-      always-prompt rule; `/collab invite --qr`; `docs/collab.md` user guide.
+      always-prompt rule; `/collab invite --qr`; `docs/collab.md` user guide. (doing: `--join` validates links and prompts
+       unless a host is explicitly allowlisted (`test_collab_link`/
+       `collab_link_tui`); the installer, AUR and AppImage desktop entries
+       now register `x-scheme-handler/tompouce` with `Exec=... --join %u`,
+       so every scheme launch goes through consent. `test_install` covers
+       the registration. Remaining: `/collab invite --qr` and the user guide).
 - [ ] Acceptance: browser-harness end-to-end join, server-blindness recording
       proxy (no `K`/seeds/phrases/fragments in traffic or logs), CSP lint,
       shared C/web test vectors. (doing: `web_collab` harness covers the

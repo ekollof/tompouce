@@ -65,16 +65,46 @@ static void run_ticks(double first, int n) {
 }
 /* Paced generator ticks advancing with the wall clock, so (m,a) clock
    samples stay consistent (rho≈1) and the audio fit trusts the skew.
-   Starts from the current phase: no audio jump. Each iteration also
-   pumps collab (pong drain + auto ping). */
+   A single continuous test audio clock spans all paced helpers: rebasing
+   from js_phase on every call would inject the accumulated steering as
+   a fake (m,a) step and untrust the fit. Each iteration also pumps
+   collab (pong drain + auto ping). */
+static double test_audio_now=0.0;
+static double test_audio_wall=0.0;
+static int test_audio_ready=0;
+static double test_audio_advance(void) {
+    double w=now_seconds();
+    if (!test_audio_ready) {
+        test_audio_now=tracks[0].js_phase;
+        test_audio_wall=w;
+        test_audio_ready=1;
+    } else {
+        test_audio_now+=(w-test_audio_wall);
+        test_audio_wall=w;
+    }
+    return test_audio_now;
+}
 static void run_ticks_realtime(int n) {
-    double base_phase=tracks[0].js_phase;
-    double base_wall=now_seconds();
     int i;
     for (i=0;i<n;i++) {
+        double now;
         usleep(20000);
-        run_gen(base_phase+(now_seconds()-base_wall));
+        now=test_audio_advance();
+        run_gen(now);
         CHECK(collab_poll(100)>=0,"paced poll");
+    }
+}
+/* Same wall-clock pacing without polling: proves the generator applies
+   a staged epoch at c_b on its own (the applied broadcast, if any,
+   stays unread in the socket). Shares the continuous test audio clock
+   so the (m,a) fit stays trusted across the realtime/nopoll boundary. */
+static void run_ticks_nopoll(int n) {
+    int i;
+    for (i=0;i<n;i++) {
+        double now;
+        usleep(20000);
+        now=test_audio_advance();
+        run_gen(now);
     }
 }
 static void reset(const char *code) {
@@ -87,6 +117,7 @@ static void reset(const char *code) {
     assert(track_load_from_code(code));
     audio_time=100.0;
     audio_toggle_play(1);
+    test_audio_ready=0;
 }
 typedef struct {
     double time, freq;
@@ -1529,6 +1560,80 @@ int main(void) {
             int n=drain_tagged(keys,64);
             (void)n;
         }
+    }
+    /* M4 staged tempo: the announce stages the change without switching;
+       the generator applies it exactly at c_b with no poll in between,
+       so the applied broadcast lands as a no-op. */
+    {
+        double anchor0=tracks[0].js_anchor_cycle;
+        int i, staged_path=0;
+        collab_clock_audio_reset();
+        run_ticks_realtime(20);
+        CHECK(collab_audio_trusted(),"fit trusted for staging");
+        CHECK(!collab_room_epoch_changed(),"clean slate for staging");
+        anchor0=tracks[0].js_anchor_cycle;
+        CHECK(collab_send_tempo(0.8,err,sizeof(err)),"staged tempo send");
+        for (i=0;i<10 && !collab_room_has_staged() &&
+                collab_room_cps_now()!=0.8;i++)
+            CHECK(collab_poll(100)>=0,"announce poll");
+        if (collab_room_has_staged()) {
+            CHECK(fabs(collab_room_cps_now()-0.7)<1e-9,
+                "announce stages without switching");
+            staged_path=1;
+            run_ticks_nopoll(60);
+            CHECK(fabs(collab_room_cps_now()-0.8)<1e-9,
+                "staged epoch applied at c_b");
+            fprintf(stderr,"flow: staged switch without polling\n");
+        }
+        for (i=0;i<10;i++) {
+            cJSON *fr=raw_recv(&bob,1000);
+            const cJSON *t;
+            if (!fr) break;
+            t=cJSON_GetObjectItemCaseSensitive(fr,"t");
+            if (!cJSON_IsString(t) || strcmp(t->valuestring,"clock")) {
+                char *dump=cJSON_PrintUnformatted(fr);
+                fprintf(stderr,"stray frame in staged drain: %s\n",
+                    dump?dump:"null");
+                free(dump);
+                cJSON_Delete(fr);
+                CHECK(0,"only clocks during staged drain");
+            }
+            cJSON_Delete(fr);
+        }
+        for (i=0;i<25 && collab_room_cps_now()!=0.8;i++)
+            CHECK(collab_poll(1000)>=0,"staged catch-up poll");
+        CHECK(collab_room_cps_now()==0.8,"epoch applied");
+        CHECK(!collab_room_has_staged(),"no stale staged epoch");
+        run_ticks_realtime(10);
+        CHECK(tracks[0].collab_clock==1,"aligned after staged switch");
+        CHECK(!collab_room_epoch_changed(),"staged epoch acked");
+        CHECK(fabs(audio_get_bpm()-0.8*240.0)<1e-9,
+            "engine follows staged tempo");
+        if (staged_path)
+            CHECK(tracks[0].js_anchor_cycle!=anchor0,
+                "staged switch moved anchors");
+        {
+            TaggedKey keys[64];
+            int n=drain_tagged(keys,64);
+            (void)n;
+        }
+        CHECK(collab_send_tempo(0.7,err,sizeof(err)),"restore 0.7 send");
+        for (i=0;i<25 && collab_room_cps_now()!=0.7;i++)
+            CHECK(collab_poll(1000)>=0,"restore 0.7 poll");
+        CHECK(collab_room_cps_now()==0.7,"restore 0.7 applied");
+        for (i=0;i<10;i++) {
+            cJSON *fr=raw_recv(&bob,1000);
+            const cJSON *t;
+            if (!fr) break;
+            t=cJSON_GetObjectItemCaseSensitive(fr,"t");
+            if (!cJSON_IsString(t) || strcmp(t->valuestring,"clock")) {
+                cJSON_Delete(fr);
+                CHECK(0,"only clocks during second restore drain");
+            }
+            cJSON_Delete(fr);
+        }
+        run_ticks_realtime(10);
+        CHECK(fabs(audio_get_bpm()-0.7*240.0)<1e-9,"engine restored");
     }
     /* Plaintext bodies are rejected on the wire: eval code only travels
        sealed in enc (E2E by default). */

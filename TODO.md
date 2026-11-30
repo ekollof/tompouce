@@ -1420,8 +1420,8 @@ green, docs updated. Milestones map to brief §19 phases.
       anchor alignment and per-window correction (dead band, capped slew,
       re-anchor incl. tempo epochs) wired with `test_collab_flow`
       alignment and tempo re-anchor round-trips; status UI wired;
-      tempo `next`-announcement pre-staging, `ping_req` and soak still
-      pending).
+      tempo `next`-announcement pre-staging landed; `ping_req` and soak
+      still pending).
 - [x] Tempo epoch application (§8.5-8.6): applied clock epochs update the
       joined epoch (c, t_us, cps, seq); the generator re-anchors at the
       next integer cycle on change and calls `audio_set_bpm(cps*240)` at
@@ -1446,6 +1446,13 @@ green, docs updated. Milestones map to brief §19 phases.
       fakes; new `test_collab_latency` covers trim bounds/persistence/
       reload/total math; `test_collab_flow` covers a +50 ms trim round-trip
       end to end.
+- [x] Tempo `next`-announcement pre-staging (§8.5): the announce stores
+      a staged epoch without switching; the generator applies it exactly
+      at `c_b` with no poll in between (applied broadcast lands as a
+      no-op triple-equal), then re-anchors through the normal
+      epoch-changed path. `test_collab_flow` covers the staged switch
+      with a shared continuous test audio clock so the (m,a) fit stays
+      trusted across the realtime/nopoll boundary.
 - [ ] Director-sent `ping_req`/`pong` round (replaces untrusted client-`t0`
       sampling), min-filter smoothing, 1 s lead cap retained.
 - [ ] Acceptance: `test_collab_clock`, netem matrix (§17.3), 30-minute soak

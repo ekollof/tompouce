@@ -166,6 +166,11 @@ int collab_room_cycle_now(double *c);
 double collab_room_cps_now(void);
 int collab_room_epoch_changed(void);
 void collab_room_epoch_ack(void);
+/* Announced-but-pending tempo target (§8.5): nonzero while a staged
+   epoch awaits its activation cycle. Applying it early swaps in the
+   staged epoch once the room cycle reaches c_b; returns 1 on change. */
+int collab_room_has_staged(void);
+int collab_room_apply_staged(void);
 /* Manual output-latency trim in ms, persisted per backend in collab.json
    (§8.5 L_user, bounded to ±500). Total output latency in microseconds:
    measured backend latency or the 20 ms default when unknown, plus trim. */
@@ -389,6 +394,8 @@ static inline int collab_room_cycle_now(double *c) {
 static inline double collab_room_cps_now(void) { return 0.5; }
 static inline int collab_room_epoch_changed(void) { return 0; }
 static inline void collab_room_epoch_ack(void) {}
+static inline int collab_room_has_staged(void) { return 0; }
+static inline int collab_room_apply_staged(void) { return 0; }
 static inline int collab_latency_trim_ms(void) { return 0; }
 static inline int collab_latency_set_trim(int ms, char *err, size_t errlen) {
     (void)ms; (void)err; (void)errlen; return 0;

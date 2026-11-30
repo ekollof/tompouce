@@ -902,6 +902,9 @@ static int schedule_live_javascript(double now) {
     if (track->collab_clock || collab_joined()) {
         double cps=collab_room_cps_now();
         int trusted=collab_audio_trusted();
+        /* A staged tempo change takes effect exactly at c_b; the
+           correction below then re-anchors onto it. */
+        if (trusted) collab_room_apply_staged();
         if (!track->collab_clock && trusted && cps>0) {
             double c_now=0.0, anchor=0.0, a_at=0.0;
             if (collab_room_cycle_now(&c_now) &&

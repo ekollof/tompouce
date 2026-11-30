@@ -1807,10 +1807,16 @@ static double collab_join_wall=0.0;
 static double collab_room_cps=0.5;
 /* M4 room-cycle anchor (§8.5): server microseconds of the joined epoch. */
 static uint64_t collab_epoch_us=0;
-/* Tempo-epoch tracking (§8.5-8.6): last applied clock seq and last seen.
-   The generator re-anchors when they differ, then acknowledges. */
-static uint64_t collab_clock_seq=0;
-static uint64_t collab_clock_applied=0;
+/* Tempo-epoch tracking (§8.5-8.6): the generator re-anchors while the
+   stored epoch differs from the last acknowledged one, then acks.
+   `next` announcements stage a future epoch applied exactly at c_b. */
+static double collab_applied_c=0.0;
+static uint64_t collab_applied_us=0;
+static double collab_applied_cps=0.0;
+static int collab_staged_valid=0;
+static double collab_staged_c=0.0;
+static uint64_t collab_staged_us=0;
+static double collab_staged_cps=0.0;
 static void collab_session_reset(void) {
     sodium_memzero(collab_self_sk,sizeof(collab_self_sk));
     sodium_memzero(collab_roomkey,sizeof(collab_roomkey));
@@ -1844,8 +1850,13 @@ static void collab_session_reset(void) {
     collab_join_wall=0.0;
     collab_room_cps=0.5;
     collab_epoch_us=0;
-    collab_clock_seq=0;
-    collab_clock_applied=0;
+    collab_applied_c=0.0;
+    collab_applied_us=0;
+    collab_applied_cps=0.0;
+    collab_staged_valid=0;
+    collab_staged_c=0.0;
+    collab_staged_us=0;
+    collab_staged_cps=0.0;
     /* NOTE: per-slot author seqs, high-water marks and last applied eval
        survive here on purpose: they belong to an ongoing membership and
        must span transport drops (§10.4). join_inner clears them when the
@@ -2902,17 +2913,94 @@ double collab_room_cps_now(void) {
     pthread_mutex_unlock(&collab_clock_lock);
     return cps;
 }
+/* Epoch identity is the triple, not the clock seq: a re-announced or
+   re-applied identical epoch is a no-op, while any tempo/anchor change
+   (even back to a previous cps) always differs in t_us or c. */
+static int collab_epoch_differs_locked(void) {
+    return collab_epoch_c!=collab_applied_c ||
+        collab_epoch_us!=collab_applied_us ||
+        collab_room_cps!=collab_applied_cps;
+}
 int collab_room_epoch_changed(void) {
     int changed;
     pthread_mutex_lock(&collab_clock_lock);
-    changed=collab_joined_flag && collab_clock_seq!=collab_clock_applied;
+    changed=collab_joined_flag && collab_epoch_differs_locked();
     pthread_mutex_unlock(&collab_clock_lock);
     return changed;
 }
 void collab_room_epoch_ack(void) {
     pthread_mutex_lock(&collab_clock_lock);
-    collab_clock_applied=collab_clock_seq;
+    collab_applied_c=collab_epoch_c;
+    collab_applied_us=collab_epoch_us;
+    collab_applied_cps=collab_room_cps;
     pthread_mutex_unlock(&collab_clock_lock);
+}
+/* Validate a clock epoch object {c:[n,d], t_us, cps}; on success fills
+   the triple. Shared by applied, announced and joined epochs. */
+static int collab_clock_epoch_parse(const cJSON *epoch, double *c,
+    uint64_t *t_us, double *cps) {
+    const cJSON *cn, *tus, *cp;
+    uint64_t num=0;
+    unsigned den=1;
+    if (!cJSON_IsObject(epoch) || !c || !t_us || !cps) return 0;
+    cn=cJSON_GetObjectItemCaseSensitive(epoch,"c");
+    if (!cp_get_cycle(epoch,"c",&num,&den) || !cJSON_IsArray(cn))
+        return 0;
+    tus=cJSON_GetObjectItemCaseSensitive(epoch,"t_us");
+    if (!cJSON_IsNumber(tus) || !isfinite(tus->valuedouble) ||
+        tus->valuedouble<0 || tus->valuedouble>=9007199254740992.0 ||
+        floor(tus->valuedouble)!=tus->valuedouble) return 0;
+    cp=cJSON_GetObjectItemCaseSensitive(epoch,"cps");
+    if (!cJSON_IsNumber(cp) || !(cp->valuedouble>0) || cp->valuedouble>4)
+        return 0;
+    *c=(double)num/(double)den;
+    *t_us=(uint64_t)tus->valuedouble;
+    *cps=cp->valuedouble;
+    return 1;
+}
+int collab_room_has_staged(void) {
+    int staged;
+    pthread_mutex_lock(&collab_clock_lock);
+    staged=collab_joined_flag && collab_staged_valid;
+    pthread_mutex_unlock(&collab_clock_lock);
+    return staged;
+}
+/* Apply a staged epoch whose activation cycle has arrived (§8.5).
+   Returns 1 when the stored epoch changed (the generator then
+   re-anchors through the normal epoch-changed path). */
+int collab_room_apply_staged(void) {
+    uint64_t now_us;
+    double s, c_now;
+    int applied=0;
+    pthread_mutex_lock(&collab_clock_lock);
+    if (!collab_joined_flag || !collab_staged_valid ||
+        !collab_clock.have_fit || !collab_epoch_us ||
+        collab_room_cps<=0) {
+        pthread_mutex_unlock(&collab_clock_lock);
+        return 0;
+    }
+    now_us=(uint64_t)(now_seconds()*1000000.0);
+    s=cc_server_time(&collab_clock,now_us);
+    if (!isfinite(s)) {
+        pthread_mutex_unlock(&collab_clock_lock);
+        return 0;
+    }
+    c_now=collab_epoch_c+(s-(double)collab_epoch_us)/1000000.0*
+        collab_room_cps;
+    if (!isfinite(c_now) || c_now<collab_staged_c) {
+        pthread_mutex_unlock(&collab_clock_lock);
+        return 0;
+    }
+    collab_epoch_c=collab_staged_c;
+    collab_epoch_us=collab_staged_us;
+    collab_room_cps=collab_staged_cps;
+    collab_staged_valid=0;
+    collab_staged_c=0.0;
+    collab_staged_us=0;
+    collab_staged_cps=0.0;
+    applied=1;
+    pthread_mutex_unlock(&collab_clock_lock);
+    return applied;
 }
 static void collab_clock_pump(void) {
     double now, interval;
@@ -3416,38 +3504,42 @@ static int collab_handle_text(cJSON *obj) {
         return 1;
     }
     if (!strcmp(name,"clock")) {
-        /* Tempo-epoch tracking (§8.5): the applied epoch carries c, t_us,
-           cps and the room clock seq. Announced-but-pending (`next`) epochs
-           are ignored until the director applies them. */
+        /* Tempo epochs (§8.5): the applied epoch replaces the current one
+           (an identical re-announcement is a no-op via triple compare);
+           a `next` epoch stages the scheduled change, applied by the
+           generator exactly at c_b. */
         const cJSON *clock=cJSON_GetObjectItemCaseSensitive(obj,"clock");
         const cJSON *epoch=cJSON_IsObject(clock)?
             cJSON_GetObjectItemCaseSensitive(clock,"epoch"):NULL;
-        const cJSON *c=cJSON_IsObject(epoch)?
-            cJSON_GetObjectItemCaseSensitive(epoch,"c"):NULL;
-        const cJSON *t_us=cJSON_IsObject(epoch)?
-            cJSON_GetObjectItemCaseSensitive(epoch,"t_us"):NULL;
-        const cJSON *cps=cJSON_IsObject(epoch)?
-            cJSON_GetObjectItemCaseSensitive(epoch,"cps"):NULL;
+        const cJSON *next=cJSON_IsObject(clock)?
+            cJSON_GetObjectItemCaseSensitive(clock,"next"):NULL;
         const cJSON *seq=cJSON_IsObject(clock)?
             cJSON_GetObjectItemCaseSensitive(clock,"seq"):NULL;
-        uint64_t num=0;
-        unsigned den=1;
-        if (!collab_joined_flag || !cJSON_IsObject(epoch) ||
-            !cp_get_cycle(epoch,"c",&num,&den) || !cJSON_IsArray(c) ||
-            !cJSON_IsNumber(t_us) || !isfinite(t_us->valuedouble) ||
-            t_us->valuedouble<0 ||
-            t_us->valuedouble>=9007199254740992.0 ||
-            floor(t_us->valuedouble)!=t_us->valuedouble ||
-            !cJSON_IsNumber(cps) || !(cps->valuedouble>0) ||
-            cps->valuedouble>4 || !cJSON_IsNumber(seq) ||
+        double c=0.0, cps=0.0;
+        uint64_t t_us=0;
+        if (!collab_joined_flag || !collab_clock_epoch_parse(epoch,&c,
+                &t_us,&cps) || !cJSON_IsNumber(seq) ||
             !(seq->valuedouble>=0) ||
             seq->valuedouble>=9007199254740992.0 ||
             floor(seq->valuedouble)!=seq->valuedouble) return 1;
         pthread_mutex_lock(&collab_clock_lock);
-        collab_epoch_c=(double)num/(double)den;
-        collab_epoch_us=(uint64_t)t_us->valuedouble;
-        collab_room_cps=cps->valuedouble;
-        collab_clock_seq=(uint64_t)seq->valuedouble;
+        collab_epoch_c=c;
+        collab_epoch_us=t_us;
+        collab_room_cps=cps;
+        collab_staged_valid=0;
+        collab_staged_c=0.0;
+        collab_staged_us=0;
+        collab_staged_cps=0.0;
+        if (cJSON_IsObject(next)) {
+            double nc=0.0, ncps=0.0;
+            uint64_t ntus=0;
+            if (collab_clock_epoch_parse(next,&nc,&ntus,&ncps)) {
+                collab_staged_valid=1;
+                collab_staged_c=nc;
+                collab_staged_us=ntus;
+                collab_staged_cps=ncps;
+            }
+        }
         pthread_mutex_unlock(&collab_clock_lock);
         return 1;
     }
@@ -3951,27 +4043,29 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         const cJSON *clock=cJSON_GetObjectItemCaseSensitive(joined,"clock");
         const cJSON *epoch=cJSON_IsObject(clock)?
             cJSON_GetObjectItemCaseSensitive(clock,"epoch"):NULL;
-        const cJSON *c=cJSON_IsObject(epoch)?
-            cJSON_GetObjectItemCaseSensitive(epoch,"c"):NULL;
-        const cJSON *cps=cJSON_IsObject(epoch)?
-            cJSON_GetObjectItemCaseSensitive(epoch,"cps"):NULL;
-        const cJSON *tus=cJSON_IsObject(epoch)?
-            cJSON_GetObjectItemCaseSensitive(epoch,"t_us"):NULL;
-        uint64_t num=0;
-        unsigned den=1;
+        const cJSON *next=cJSON_IsObject(clock)?
+            cJSON_GetObjectItemCaseSensitive(clock,"next"):NULL;
+        double c=0.0, cps=0.0;
+        uint64_t t_us=0;
         pthread_mutex_lock(&collab_clock_lock);
-        if (cp_get_cycle(epoch,"c",&num,&den) && cJSON_IsArray(c)) {
-            collab_epoch_c=(double)num/(double)den;
+        if (collab_clock_epoch_parse(epoch,&c,&t_us,&cps)) {
+            collab_epoch_c=c;
+            collab_epoch_us=t_us;
+            collab_room_cps=cps;
+            collab_applied_c=c;
+            collab_applied_us=t_us;
+            collab_applied_cps=cps;
         }
-        if (cJSON_IsNumber(cps) && cps->valuedouble>0 &&
-            cps->valuedouble<=4) {
-            collab_room_cps=cps->valuedouble;
-        }
-        if (cJSON_IsNumber(tus) && isfinite(tus->valuedouble) &&
-            tus->valuedouble>=0 &&
-            tus->valuedouble<9007199254740992.0 &&
-            floor(tus->valuedouble)==tus->valuedouble) {
-            collab_epoch_us=(uint64_t)tus->valuedouble;
+        collab_staged_valid=0;
+        collab_staged_c=0.0;
+        collab_staged_us=0;
+        collab_staged_cps=0.0;
+        if (cJSON_IsObject(next) &&
+            collab_clock_epoch_parse(next,&c,&t_us,&cps)) {
+            collab_staged_valid=1;
+            collab_staged_c=c;
+            collab_staged_us=t_us;
+            collab_staged_cps=cps;
         }
         pthread_mutex_unlock(&collab_clock_lock);
         collab_join_wall=now_seconds();

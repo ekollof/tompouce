@@ -2412,6 +2412,10 @@ static int midi_prepare_dominant(JsProgram *program, const cJSON *value,
     const cJSON *port=cJSON_GetObjectItemCaseSensitive(value,"midiport");
     if (!cJSON_IsString(port) && !cJSON_IsNumber(port))
         port=cJSON_GetObjectItemCaseSensitive(settings,"port");
+    if ((!cJSON_IsString(port) || !port->valuestring || !port->valuestring[0]) &&
+        !cJSON_IsNumber(port))
+        javascript_warn_once(program,"midi-default",
+            "midi with no output port sends to the default destination (often a silent Midi Through); select one explicitly to route it");
     if (cJSON_IsString(port) && port->valuestring && port->valuestring[0])
         snprintf(event->midi_port,sizeof(event->midi_port),"%.*s",
             (int)sizeof(event->midi_port)-1,port->valuestring);

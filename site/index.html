@@ -55,7 +55,11 @@
     <section class="split">
       <article>
         <h2>Install</h2>
-        <p>Linux x86_64. The installer supports Arch/Omarchy, Debian/Ubuntu and Fedora. Run it as your user; it uses sudo only for distro packages.</p>
+        <p>Linux x86_64. The quickest start is the single-file AppImage from the latest release; the installer supports Arch/Omarchy, Debian/Ubuntu and Fedora from source.</p>
+        <p class="links">
+          <a class="button" href="https://github.com/ekollof/tompouce/releases/download/v0.2.0/tompouce-v0.2.0-x86_64.AppImage">Download AppImage</a>
+          <a class="button ghost" href="https://github.com/ekollof/tompouce/releases/latest">All releases</a>
+        </p>
         <pre><code>git clone https://github.com/ekollof/tompouce.git
 cd tompouce
 ./install.sh
@@ -72,14 +76,14 @@ cd tompouce
     </section>
 
     <section class="points">
-      <h2>Jam together</h2>
+      <h2>Jam together (experimental)</h2>
       <ul>
-        <li>Jam mode lets two or more Tompouces play together over the network, each hearing the same mix at the same shared instant.</li>
-        <li>The public jam room server is <a href="https://bakery.andrath.nl/">Bakery</a>, with step-by-step setup guides: hosting a room, joining with a link or code, and playing on a LAN.</li>
-        <li>Rooms are end-to-end encrypted by default and need no accounts. Pick a nickname with <code>/nick</code> and share an invite.</li>
+        <li>Jam mode aims to let Tompouces play together over the network at one shared musical instant. It is work in progress and not ready for a live set.</li>
+        <li>The director and client are in the tree; rooms, invites, clock sync and sample sharing are being built incrementally. See the <a href="https://github.com/ekollof/tompouce#jam-together-work-in-progress">current build status</a>.</li>
+        <li>Rooms are designed to be end-to-end encrypted and account-free. The eventual invite landing pages will keep secrets in the URL fragment.</li>
       </ul>
       <p class="links">
-        <a class="button" href="https://bakery.andrath.nl/">Start jamming</a>
+        <a class="button" href="https://github.com/ekollof/tompouce#jam-together-work-in-progress">Jam status</a>
         <a class="button ghost" href="https://bakery.andrath.nl/guides/">Guides</a>
       </p>
     </section>

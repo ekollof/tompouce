@@ -205,7 +205,7 @@ project output (peak 6614, RMS 740 in the local run), then checks `carla=0/0`
 and no remaining project node after `music_stop`. The test owns its null sink,
 MIDI client, project and process cleanup.
 
-## Planned, not implemented
+## LV2 and Carla implementation details
 
 - LV2 discovery through `lilv` is implemented (`src/lv2_host.c`, `test_lv2`):
   it reads only metadata from LV2_PATH (including the user bundle dir), keeps a

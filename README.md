@@ -37,9 +37,20 @@ keys. Native audio does not reproduce every browser waveform or parameter.
   connection. Downloaded or imported samples stay available locally.
 - **Native Linux audio.** Connect through PipeWire, PulseAudio, JACK or ALSA,
   alongside the rest of your audio setup.
-- **MIDI and OSC.** ALSA carries MIDI notes, channels and controller input.
+- **MIDI and OSC.** ALSA carries MIDI notes, channels and controller input;
+  `midin()` and `midikeys()` feed a keyboard into patterns, and MIDI clock,
+  start and stop can be sent to hardware (clock input is not implemented).
   `.osc()` sends timestamped `/dirt/play` bundles to SuperDirt or another
   receiver, by default `127.0.0.1:57120`. `gm_` sounds stay local samples.
+- **Live LV2 instruments and Carla.** `s('lv2:<uri>')` can host a plugin in a
+  confined worker with live parameters, presets and state, while
+  `.midi().carla('sf2.carxp', 'sf2synth')` sends MIDI to a managed Carla
+  project. See [plugin hosting](docs/plugin-hosting.md).
+- **Song mode.** F7 plays saved track buffers in order, F8 holds the current
+  track, and F9 shows the set list. MCP tools expose the same transport.
+- **Headless and daemon mode.** `tompouce --mcp-socket PATH` serves the same
+  tools over a private, token-protected Unix socket, with a systemd user unit
+  and `tompoucectl.py` for driving an engine on another box.
 - **SIMD audio kernels.** Spectrum accumulation uses AVX2, AVX, SSE2 or
   portable C, and the supersaw unison bank has a bit-exact AVX2 kernel for
   four or more oscillators. The ISA is chosen once from CPU support before
@@ -55,7 +66,12 @@ Reusable setup files and an optional Switch Angel starter are covered in
 
 ## Install
 
-Clone the complete project and install on Linux x86_64:
+The quickest start on Linux x86_64 is the single-file
+[v0.2.0 AppImage](https://github.com/ekollof/tompouce/releases/download/v0.2.0/tompouce-v0.2.0-x86_64.AppImage)
+(with a published
+[SHA-256 checksum](https://github.com/ekollof/tompouce/releases/download/v0.2.0/tompouce-v0.2.0-x86_64.AppImage.sha256)).
+Older releases are on the [releases page](https://github.com/ekollof/tompouce/releases).
+To install from source instead, clone the complete project:
 
 ```sh
 git clone git@github.com:ekollof/tompouce.git

@@ -1,5 +1,5 @@
 [Unit]
-Description=Tompouce resident query engine (isolated test instance)
+Description=Tompouce resident query engine (headless MCP service)
 After=pipewire.service wireplumber.service
 Wants=pipewire.service
 

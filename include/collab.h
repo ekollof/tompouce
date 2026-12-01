@@ -338,6 +338,12 @@ int collab_can_write(int slot);
    owner's room-wide solo override (from joined/room_updated). */
 const char *collab_room_id(void);
 uint16_t collab_key_epoch(void);
+/* Owner-only key rotation (§14.6). Generates a fresh room key, seals one
+   copy per current member, signs the sorted entries with the owner key
+   and broadcasts `rekey`. The local client installs its own envelope
+   when the broadcast arrives; pending is true until then. */
+int collab_rotate(char *err, size_t errlen);
+int collab_key_rotation_pending(void);
 int collab_solos_off(void);
 /* Room policy from joined/room_updated (§7): lock gate and musical
    quantum ([0,1] is live). */
@@ -619,6 +625,10 @@ static inline int collab_room_quantum(uint64_t *num, unsigned *den) {
 static inline int collab_leave_room(void) { return 1; }
 static inline const char *collab_room_id(void) { return ""; }
 static inline uint16_t collab_key_epoch(void) { return 0; }
+static inline int collab_rotate(char *err, size_t errlen) {
+    (void)err; (void)errlen; return 0;
+}
+static inline int collab_key_rotation_pending(void) { return 0; }
 static inline int collab_solos_off(void) { return 0; }
 static inline int collab_member_ids(uint32_t *out, int cap) {
     (void)out; (void)cap; return 0;

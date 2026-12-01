@@ -514,6 +514,37 @@ static void test_invites(void) {
     sodium_memzero(sk,sizeof(sk));
     puts("crypto invites ok");
 }
+static void test_rekey(void) {
+    uint8_t osk[64], opk[32], other_opk[32], other_osk[64];
+    uint8_t sig[64], digest[32], opened[32], wrong[CCR_REKEY_SEALED_BYTES];
+    uint8_t pk[32], sk[64], k1[32], k2[32];
+    CcrRekeyEntry entries[2];
+    memset(k1,0x11,sizeof(k1));
+    memset(k2,0x22,sizeof(k2));
+    assert(ccr_owner_generate(osk,opk));
+    assert(ccr_owner_generate(other_osk,other_opk));
+    assert(crypto_sign_seed_keypair(pk,sk,master_seed)==0);
+    memset(entries,0,sizeof(entries));
+    entries[0].member=1;
+    entries[1].member=2;
+    assert(ccr_rekey_seal(k1,pk,entries[0].sealed));
+    assert(ccr_rekey_seal(k2,pk,entries[1].sealed));
+    entries[0].len=entries[1].len=CCR_REKEY_SEALED_BYTES;
+    assert(ccr_rekey_digest(entries,2,digest));
+    assert(ccr_rekey_sign(osk,room_id,8,digest,sig));
+    assert(ccr_rekey_verify(opk,room_id,8,digest,sig));
+    assert(!ccr_rekey_verify(other_opk,room_id,8,digest,sig));
+    assert(!ccr_rekey_verify(opk,room_id,9,digest,sig));
+    digest[0]^=1;
+    assert(!ccr_rekey_verify(opk,room_id,8,digest,sig));
+    assert(ccr_rekey_digest(entries,2,digest));
+    assert(ccr_rekey_open(sk,entries[0].sealed,opened));
+    assert(!memcmp(opened,k1,32));
+    memcpy(wrong,entries[0].sealed,CCR_REKEY_SEALED_BYTES);
+    wrong[10]^=1;
+    assert(!ccr_rekey_open(sk,wrong,opened));
+    puts("crypto rekey ok");
+}
 static void test_tempo_grants(void) {
     uint8_t osk[64], opk[32], sig[64], bad[64];
     uint8_t pks[2][32], sk2[64];
@@ -669,6 +700,7 @@ int main(void) {
     test_b32();
     test_owner_keys();
     test_invites();
+    test_rekey();
     test_tempo_grants();
     if (getenv("TOMPOUCE_CRYPTO_VECTORS")) dump_vectors();
     puts("collab crypto ok");

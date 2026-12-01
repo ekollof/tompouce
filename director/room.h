@@ -1,6 +1,7 @@
 #ifndef DIRECTOR_ROOM_H
 #define DIRECTOR_ROOM_H
 #include "rate_limits.h"
+#include "collab_crypto.h"
 #include <stddef.h>
 #include <stdint.h>
 /* Single-room-first director state (docs/multiplayer.md section 6.3).
@@ -128,6 +129,13 @@ typedef struct {
 } DirectorInvite;
 typedef struct {
     int used;
+    uint16_t epoch;
+    size_t n;
+    CcrRekeyEntry entries[DIRECTOR_MEMBERS_MAX];
+    uint8_t osig[64];
+} DirectorPendingRekey;
+typedef struct {
+    int used;
     char id[27];
     uint8_t opk[32];
     int has_opk;
@@ -153,6 +161,7 @@ typedef struct {
     DirectorMember members[DIRECTOR_MEMBERS_MAX];
     DirectorSlot slots[DIRECTOR_SLOTS_MAX];
     DirectorInvite invites[DIRECTOR_INVITES_MAX];
+    DirectorPendingRekey pending_rekey;
     uint64_t created_us;
     /* Room policy (room_update, owner only). Quantum [0,1] means live. */
     uint64_t quantum_num;

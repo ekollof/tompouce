@@ -1612,7 +1612,15 @@ green, docs updated. Milestones map to brief §19 phases.
 
 - [ ] Kick/ban with key rotation, `/collab rotate`, snapshot re-upload,
       pending-rotation UX; complete consent UX; strike rule; `state.json` and
-      save-file protections; `/collab lock`; ban by key/IP prefix.
+      save-file protections; `/collab lock`; ban by key/IP prefix. (doing:
+      `/collab rotate` now mints a fresh room key, seals one envelope per
+      member, signs the sorted entries with the owner key, bumps the
+      director epoch, broadcasts the rekey, clears old-epoch ciphertext
+      and asks for fresh snapshots; clients install their envelope,
+      clear pending state and show `⚠rotate`. `test_collab_crypto` and
+      `test_collab_flow` cover the signature/envelope and epoch flow.
+      Remaining: kick/ban triggers, offline `pending_rekey` delivery on
+      join, 30 s grace enforcement and the rest of the M7 list.)
 - [ ] Public-instance controls: adaptive PoW, quotas, idle expiry, metrics,
       health, log redaction, asset hashes on `/about`.
 - [ ] Config system + store accounting (`store_total_bytes` backstop, unified

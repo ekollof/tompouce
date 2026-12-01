@@ -375,6 +375,19 @@ static cJSON *raw_expect(RawClient *c, const char *want, int timeout_ms,
         }
         type=cJSON_GetObjectItemCaseSensitive(obj,"t");
         if (!cJSON_IsString(type) || strcmp(type->valuestring,want)) {
+            if (strcmp(want,"member_joined") && cJSON_IsString(type) &&
+                (!strcmp(type->valuestring,"member_joined") ||
+                 !strcmp(type->valuestring,"member_updated")) && skips<20) {
+                cJSON_Delete(obj);
+                skips++;
+                continue;
+            }
+            if (strcmp(want,"rekey") && cJSON_IsString(type) &&
+                !strcmp(type->valuestring,"rekey") && skips<20) {
+                cJSON_Delete(obj);
+                skips++;
+                continue;
+            }
             if (strcmp(want,"sealed_msg") && cJSON_IsString(type) &&
                 !strcmp(type->valuestring,"sealed_msg") && skips<20) {
                 char *dump=cJSON_PrintUnformatted(obj);
@@ -3903,6 +3916,78 @@ int main(void) {
                 (uint32_t)mid->valuedouble==leaving,"left id");
         }
         cJSON_Delete(msg);
+    }
+    /* Owner rotation (§14.6): rejoin as owner after the leave, rotate the
+       room key, and verify the director broadcasts a signed envelope to
+       Bob and both clients clear pending state. */
+    {
+        uint16_t before;
+        CcrRekeyEntry entries[16];
+        uint8_t digest[32], sig[64], new_key[32], sealed[80];
+        const cJSON *entry, *sig_item;
+        size_t outlen=0, n=0;
+        int epoch, tries, found=0, at;
+        {
+            int rejoined;
+            CHECK(collab_connect(&cfg,err,sizeof(err)),"owner reconnect");
+            rejoined=collab_join_room(TEST_ROOM,room_key,1,err,
+                sizeof(err));
+            CHECK(rejoined,err[0]?err:"owner rejoin for rotate");
+        }
+        for (tries=0;tries<50 && collab_member_count()<2;tries++)
+            CHECK(collab_poll(2000)>=0,"rotate roster poll");
+        CHECK(collab_member_count()==2,"bob still present for rotate");
+        before=collab_key_epoch();
+        CHECK(collab_rotate(err,sizeof(err)),err);
+        CHECK(collab_key_rotation_pending()==1,"rotation pending");
+        msg=RAW_EXPECT(&bob,"rekey",10000);
+        {
+            const cJSON *epoch_item=cJSON_GetObjectItemCaseSensitive(msg,
+                "epoch");
+            const cJSON *array=cJSON_GetObjectItemCaseSensitive(msg,
+                "entries");
+            CHECK(cJSON_IsNumber(epoch_item),"rekey epoch");
+            epoch=(int)epoch_item->valuedouble;
+            CHECK(epoch==(int)before+1,"epoch bumped once");
+            sig_item=cJSON_GetObjectItemCaseSensitive(msg,"osig");
+            CHECK(cJSON_IsString(sig_item) &&
+                cp_b64_decode(sig_item->valuestring,sig,sizeof(sig),
+                    &outlen) && outlen==sizeof(sig),"rekey sig");
+            cJSON_ArrayForEach(entry,array) {
+                const cJSON *mid=cJSON_GetObjectItemCaseSensitive(entry,
+                    "member");
+                const cJSON *se=cJSON_GetObjectItemCaseSensitive(entry,
+                    "sealed");
+                CHECK(n<16 && cJSON_IsNumber(mid) && cJSON_IsString(se) &&
+                    cp_b64_decode(se->valuestring,sealed,sizeof(sealed),
+                        &outlen) && outlen==sizeof(sealed),"rekey entry");
+                entries[n].member=(uint32_t)mid->valuedouble;
+                entries[n].len=sizeof(sealed);
+                memcpy(entries[n].sealed,sealed,sizeof(sealed));
+                if (entries[n].member==collab_self_id()) found=1;
+                n++;
+            }
+            CHECK(n==(size_t)collab_member_count() && found==1,
+                "one entry per member");
+            CHECK(ccr_rekey_digest(entries,n,digest),"rekey digest");
+            CHECK(ccr_rekey_verify(alice_pk,TEST_ROOM,(uint16_t)epoch,
+                digest,sig),"owner rekey signature");
+            at=-1;
+            for (i=0;i<(int)n;i++)
+                if (entries[i].member==2) at=i;
+            CHECK(at>=0 && ccr_rekey_open(bob_sk,entries[at].sealed,
+                new_key),"bob opens envelope");
+        }
+        cJSON_Delete(msg);
+        for (tries=0;tries<50 && (collab_key_epoch()!=(uint16_t)epoch ||
+                collab_key_rotation_pending());tries++)
+            CHECK(collab_poll(2000)>=0,"rotate poll");
+        CHECK(collab_key_epoch()==(uint16_t)epoch,
+            "alice installed new epoch");
+        CHECK(collab_key_rotation_pending()==0,"alice pending cleared");
+        sodium_memzero(new_key,sizeof(new_key));
+        fprintf(stderr,"flow: rotate ok (epoch %u -> %d)\n",
+            (unsigned)before,epoch);
     }
     /* Room id generation: shape-checked, distinct, valid. */
     {

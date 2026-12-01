@@ -2033,6 +2033,155 @@ static void handle_leave(DirectorSession *s, const CpMsg *msg) {
     director_session_closed(s,0);
     close_with(s,1000,"bye");
 }
+/* --- key rotation (§14.6) --- */
+static void clear_old_ciphertext(DirectorRoom *room) {
+    unsigned slot, k;
+    for (slot=0;slot<DIRECTOR_SLOTS_MAX;slot++) {
+        DirectorSlot *state=&room->slots[slot];
+        if (state->has_snapshot) {
+            free(state->snapshot.data);
+            memset(&state->snapshot,0,sizeof(state->snapshot));
+            state->has_snapshot=0;
+        }
+        if (state->log) {
+            for (k=0;k<state->log_count;k++)
+                free(state->log[(state->log_start+k)%DIRECTOR_LOG_CAP].data);
+            free(state->log);
+            state->log=NULL;
+        }
+        state->log_start=0;
+        state->log_count=0;
+        state->snapshot_req_pending=0;
+        state->snapshot_req_fresh=0;
+        state->snapshot_req_tried=0;
+    }
+}
+static void snapshot_maybe_request(DirectorRoom *room, unsigned slot,
+    uint64_t now_us);
+static int rekey_send(struct lws *wsi, DirectorRoom *room, uint16_t epoch,
+    const CcrRekeyEntry *entries, size_t n, const uint8_t osig[64]);
+static void handle_rekey(DirectorSession *s, const CpMsg *msg) {
+    const cJSON *epoch_item, *entries_item, *osig_item, *entry;
+    const void *obj=msg->owned;
+    uint8_t digest[32], osig[64], sealed[CCR_REKEY_SEALED_BYTES];
+    CcrRekeyEntry parsed[DIRECTOR_MEMBERS_MAX];
+    size_t outlen=0, n=0, i;
+    int epoch;
+    if (!s->member->is_owner) {
+        send_error(s,CP_E_PERM,"owner only",msg->has_id,msg->id);
+        return;
+    }
+    epoch_item=cJSON_GetObjectItemCaseSensitive(obj,"epoch");
+    entries_item=cJSON_GetObjectItemCaseSensitive(obj,"entries");
+    osig_item=cJSON_GetObjectItemCaseSensitive(obj,"osig");
+    if (!cJSON_IsNumber(epoch_item) || !cJSON_IsArray(entries_item) ||
+        !cJSON_IsString(osig_item) ||
+        !cp_b64_decode(osig_item->valuestring,osig,sizeof(osig),
+            &outlen) || outlen!=sizeof(osig)) {
+        send_error(s,CP_E_SCHEMA,"bad rekey",msg->has_id,msg->id);
+        return;
+    }
+    epoch=(int)epoch_item->valuedouble;
+    if (epoch<0 || epoch>65535 ||
+        (uint64_t)epoch!=s->room->key_epoch+1) {
+        send_error(s,CP_E_EPOCH,"stale or future epoch",msg->has_id,msg->id);
+        return;
+    }
+    cJSON_ArrayForEach(entry,entries_item) {
+        const cJSON *member_item=cJSON_GetObjectItemCaseSensitive(entry,
+            "member");
+        const cJSON *sealed_item=cJSON_GetObjectItemCaseSensitive(entry,
+            "sealed");
+        if (n>=DIRECTOR_MEMBERS_MAX || !cJSON_IsNumber(member_item) ||
+            !cJSON_IsString(sealed_item) ||
+            !cp_b64_decode(sealed_item->valuestring,sealed,sizeof(sealed),
+                &outlen) || outlen!=sizeof(sealed)) {
+            send_error(s,CP_E_SCHEMA,"bad rekey entry",msg->has_id,msg->id);
+            return;
+        }
+        memset(&parsed[n],0,sizeof(parsed[n]));
+        parsed[n].member=(uint32_t)member_item->valuedouble;
+        memcpy(parsed[n].sealed,sealed,sizeof(sealed));
+        parsed[n].len=sizeof(sealed);
+        n++;
+    }
+    if (!n || !ccr_rekey_digest(parsed,n,digest) ||
+        !ccr_rekey_verify(s->room->opk,s->room->id,(uint16_t)epoch,digest,
+            osig)) {
+        send_error(s,CP_E_AUTH,"bad rekey signature",msg->has_id,msg->id);
+        return;
+    }
+    /* Enforce one envelope per current member, no duplicates. */
+    for (i=0;i<n;i++) {
+        unsigned k;
+        if (!director_member_by_id(s->room,parsed[i].member)) {
+            send_error(s,CP_E_SCHEMA,"unknown rekey member",msg->has_id,
+                msg->id);
+            return;
+        }
+        for (k=0;k<i;k++)
+            if (parsed[k].member==parsed[i].member) {
+                send_error(s,CP_E_SCHEMA,"duplicate rekey member",
+                    msg->has_id,msg->id);
+                return;
+            }
+    }
+    s->room->key_epoch=(uint16_t)epoch;
+    s->room->dirty=1;
+    memset(&s->room->pending_rekey,0,sizeof(s->room->pending_rekey));
+    s->room->pending_rekey.used=1;
+    s->room->pending_rekey.epoch=(uint16_t)epoch;
+    s->room->pending_rekey.n=n;
+    memcpy(s->room->pending_rekey.entries,parsed,
+        n*sizeof(parsed[0]));
+    memcpy(s->room->pending_rekey.osig,osig,sizeof(osig));
+    clear_old_ciphertext(s->room);
+    (void)rekey_send(s->wsi,s->room,(uint16_t)epoch,parsed,n,osig);
+    /* Old ciphertext is gone: request fresh snapshots for every slot so
+       the room can rebuild under the new epoch (§14.6). */
+    for (i=0;i<DIRECTOR_SLOTS_MAX;i++)
+        snapshot_maybe_request(s->room,i,director_now_us());
+    send_ack(s,msg->has_id?msg->id:0);
+}
+static int rekey_send(struct lws *wsi, DirectorRoom *room, uint16_t epoch,
+    const CcrRekeyEntry *entries, size_t n, const uint8_t osig[64]) {
+    cJSON *out=cJSON_CreateObject(), *array=cJSON_CreateArray();
+    char b64[CCR_REKEY_SEALED_BYTES*2], sig[128];
+    char *text;
+    size_t i;
+    if (!out || !array) {
+        cJSON_Delete(out);
+        cJSON_Delete(array);
+        return 0;
+    }
+    cJSON_AddStringToObject(out,"t","rekey");
+    cJSON_AddNumberToObject(out,"epoch",(double)epoch);
+    for (i=0;i<n;i++) {
+        cJSON *item=cJSON_CreateObject();
+        if (!item || cp_b64_encode(entries[i].sealed,entries[i].len,
+                b64,sizeof(b64))==0) {
+            cJSON_Delete(item);
+            cJSON_Delete(out);
+            return 0;
+        }
+        cJSON_AddNumberToObject(item,"member",(double)entries[i].member);
+        cJSON_AddStringToObject(item,"sealed",b64);
+        cJSON_AddItemToArray(array,item);
+    }
+    cJSON_AddItemToObject(out,"entries",array);
+    if (cp_b64_encode(osig,64,sig,sizeof(sig))==0) {
+        cJSON_Delete(out);
+        return 0;
+    }
+    cJSON_AddStringToObject(out,"osig",sig);
+    text=cJSON_PrintUnformatted(out);
+    cJSON_Delete(out);
+    if (!text) return 0;
+    director_broadcast_text(room,NULL,text,strlen(text));
+    free(text);
+    (void)wsi;
+    return 1;
+}
 /* --- dispatcher --- */
 static int is_client_type(CpType type) {
     switch (type) {
@@ -2183,12 +2332,16 @@ static void dispatch_control(DirectorSession *s, const CpMsg *msg,
     case CP_T_INVITE_REVOKE:
         handle_invite_revoke(s,msg);
         break;
-    case CP_T_MEMBER_KICK: case CP_T_MEMBER_BAN: case CP_T_REKEY:
+    case CP_T_MEMBER_KICK: case CP_T_MEMBER_BAN:
         if (!s->member->is_owner) {
             send_error(s,CP_E_PERM,"owner only",msg->has_id,msg->id);
             break;
         }
-        send_error(s,CP_E_INTERNAL,"phase 2",msg->has_id,msg->id);
+        send_error(s,CP_E_INTERNAL,"kick/ban phase 2",msg->has_id,
+            msg->id);
+        break;
+    case CP_T_REKEY:
+        handle_rekey(s,msg);
         break;
     case CP_T_REKEY_ACK:
         if (msg->has_id) send_ack(s,msg->id);

@@ -155,6 +155,28 @@ int ccr_invite_member_sign(const uint8_t isk[CCR_SK_BYTES],
 /* Tempo grants (Q2): osig over "tpc-tempo-v1" ‖ room(16) ‖ n(u16BE) ‖
    pk...(32 each). The director replaces the whole holder list. */
 #define CCR_TEMPO_GRANT_AD "tpc-tempo-v1"
+/* Rekey envelopes (§14.6): one crypto_box_seal copy of the new room key
+   per remaining member; Ed25519 owner signature over the sorted entries. */
+#define CCR_REKEY_SEALED_BYTES 80 /* 32-byte key + crypto_box_SEALBYTES */
+typedef struct {
+    uint32_t member;
+    uint8_t sealed[CCR_REKEY_SEALED_BYTES];
+    size_t len;
+} CcrRekeyEntry;
+int ccr_rekey_digest(const CcrRekeyEntry *entries, size_t n,
+    uint8_t out[32]);
+int ccr_rekey_sign(const uint8_t osk[CCR_SK_BYTES], const char *room_id,
+    uint16_t epoch, const uint8_t digest[32],
+    uint8_t sig[CCR_SIG_BYTES]);
+int ccr_rekey_verify(const uint8_t opk[CCR_PK_BYTES], const char *room_id,
+    uint16_t epoch, const uint8_t digest[32],
+    const uint8_t sig[CCR_SIG_BYTES]);
+int ccr_rekey_seal(const uint8_t room_key[CCR_KEY_BYTES],
+    const uint8_t member_pk[CCR_PK_BYTES],
+    uint8_t out[CCR_REKEY_SEALED_BYTES]);
+int ccr_rekey_open(const uint8_t sk[CCR_SK_BYTES],
+    const uint8_t sealed[CCR_REKEY_SEALED_BYTES],
+    uint8_t out[CCR_KEY_BYTES]);
 int ccr_tempo_grant_sign(const uint8_t osk[CCR_SK_BYTES], const char *room_id,
     const uint8_t *pks, size_t n, uint8_t sig[CCR_SIG_BYTES]);
 int ccr_tempo_grant_verify(const uint8_t opk[CCR_PK_BYTES],

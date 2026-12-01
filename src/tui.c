@@ -2094,6 +2094,10 @@ static void draw_status(void) {
             size_t used=strlen(jamstr);
             snprintf(jamstr+used,sizeof(jamstr)-used," ⚠samples");
         }
+        if (collab_key_rotation_pending()) {
+            size_t used=strlen(jamstr);
+            snprintf(jamstr+used,sizeof(jamstr)-used," ⚠rotate");
+        }
     }
 #endif
     char buf[512];
@@ -4844,7 +4848,8 @@ static void collab_status_console(void) {
         collab_room_id()[0]?collab_room_id():"-",
         collab_joined()?collab_self_id():0);
     if (!collab_joined()) return;
-    log_console("Jam: epoch %u solos %s eval_seq %llu",collab_key_epoch(),
+    log_console("Jam: epoch %u %s solos %s eval_seq %llu",collab_key_epoch(),
+        collab_key_rotation_pending()?"rotation pending":"",
         collab_solos_off()?"off":"on",
         (unsigned long long)collab_last_eval_seq());
     if (collab_clock_have_fit()) {
@@ -4935,7 +4940,7 @@ static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
     if (!sub) {
-        log_console("usage: /collab status|join <link>|host|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock");
+        log_console("usage: /collab status|join <link>|host|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
         return;
     }
     if (!strcmp(sub,"status")) {
@@ -5379,6 +5384,14 @@ static void collab_command(char *save) {
         else log_console("quantum failed: %s",err[0]?err:"no reason");
         return;
     }
+    if (!strcmp(sub,"rotate")) {
+        if (collab_rotate(err,sizeof(err)))
+            snprintf(status_msg,sizeof(status_msg),
+                "key rotation pending (epoch %u)",
+                (unsigned)(collab_key_epoch()+1));
+        else log_console("rotate failed: %s",err[0]?err:"no reason");
+        return;
+    }
     if (!strcmp(sub,"lock")) {
         char *arg=strtok_r(NULL," \t",&save);
         if (!arg) {
@@ -5396,7 +5409,7 @@ static void collab_command(char *save) {
         else log_console("lock failed: %s",err[0]?err:"no reason");
         return;
     }
-    log_console("usage: /collab status|join <link>|host|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock");
+    log_console("usage: /collab status|join <link>|host|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
 }
 #endif
 

@@ -4418,10 +4418,174 @@ static int collab_handle_eval(cJSON *obj) {
 }
 /* --- frame dispatch (shared by poll and the join drain) --- */
 /* Returns 1 handled, -1 fatal (caller disconnects). */
+/* --- key rotation (§14.6) --- */
+static int collab_rotation_pending=0;
+int collab_key_rotation_pending(void) {
+    return collab_rotation_pending;
+}
+static int collab_install_room_key(const uint8_t key[32], uint16_t epoch) {
+    if (!key) return 0;
+    memcpy(collab_roomkey,key,CCR_KEY_BYTES);
+    collab_have_roomkey=1;
+    ccr_admission_key(collab_roomkey,collab_admission);
+    ccr_subkey(collab_roomkey,2,collab_sub_ctrl);
+    ccr_subkey(collab_roomkey,1,collab_sub_frame);
+    collab_key_epoch_value=epoch;
+    if (collab_have_resume) {
+        memcpy(collab_last.room_key,key,CCR_KEY_BYTES);
+        collab_last.have_resume=1;
+    }
+    collab_rotation_pending=0;
+    return 1;
+}
+static int collab_entry_cmp(const void *a, const void *b) {
+    const CcrRekeyEntry *x=a, *y=b;
+    return x->member<y->member?-1:x->member>y->member?1:0;
+}
+int collab_rotate(char *err, size_t errlen) {
+    CcrRekeyEntry *entries=NULL;
+    uint8_t new_key[32], digest[32], sig[64];
+    cJSON *msg=NULL, *array=NULL, *item=NULL;
+    char b64[CCR_REKEY_SEALED_BYTES*2], sig_b64[128];
+    size_t n, i;
+    int ok=0;
+    if (!collab_transport || !collab_joined_flag || !collab_have_keys ||
+        !collab_have_opk || !collab_am_owner) {
+        collab_fail(err,errlen,"collab: only the owner can rotate keys");
+        return 0;
+    }
+    if (collab_rotation_pending) {
+        collab_fail(err,errlen,"collab: key rotation already pending");
+        return 0;
+    }
+    if (collab_nmembers<1 || collab_nmembers>COLLAB_MAX_MEMBERS) return 0;
+    entries=calloc((size_t)collab_nmembers,sizeof(*entries));
+    if (!entries) {
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    randombytes_buf(new_key,sizeof(new_key));
+    for (i=0;i<(size_t)collab_nmembers;i++) {
+        entries[i].member=collab_members[i].id;
+        entries[i].len=CCR_REKEY_SEALED_BYTES;
+        if (!ccr_rekey_seal(new_key,collab_members[i].pk,
+                entries[i].sealed))
+            goto done;
+    }
+    qsort(entries,(size_t)collab_nmembers,sizeof(*entries),
+        collab_entry_cmp);
+    n=(size_t)collab_nmembers;
+    if (!ccr_rekey_digest(entries,n,digest) ||
+        !ccr_rekey_sign(collab_self_sk,collab_roomid,
+            (uint16_t)(collab_key_epoch_value+1),digest,sig))
+        goto done;
+    msg=cJSON_CreateObject();
+    array=cJSON_CreateArray();
+    if (!msg || !array) goto done;
+    for (i=0;i<n;i++) {
+        item=cJSON_CreateObject();
+        if (!item || cp_b64_encode(entries[i].sealed,entries[i].len,
+                b64,sizeof(b64))==0) {
+            cJSON_Delete(item);
+            goto done;
+        }
+        cJSON_AddNumberToObject(item,"member",(double)entries[i].member);
+        cJSON_AddStringToObject(item,"sealed",b64);
+        cJSON_AddItemToArray(array,item);
+    }
+    cJSON_AddStringToObject(msg,"t","rekey");
+    cJSON_AddNumberToObject(msg,"epoch",
+        (double)(collab_key_epoch_value+1));
+    cJSON_AddItemToObject(msg,"entries",array);
+    array=NULL;
+    if (cp_b64_encode(sig,sizeof(sig),sig_b64,sizeof(sig_b64))==0)
+        goto done;
+    cJSON_AddStringToObject(msg,"osig",sig_b64);
+    if (!collab_send_json(msg)) goto done;
+    collab_rotation_pending=1;
+    ok=1;
+done:
+    cJSON_Delete(array);
+    cJSON_Delete(msg);
+    sodium_memzero(new_key,sizeof(new_key));
+    sodium_memzero(digest,sizeof(digest));
+    sodium_memzero(sig,sizeof(sig));
+    free(entries);
+    if (!ok) collab_fail(err,errlen,"collab: rotate failed");
+    return ok;
+}
+/* Director broadcasts the owner-signed rekey; install this member's
+   envelope after verifying the same digest/signature the director saw. */
+static int collab_handle_rekey(cJSON *obj) {
+    const cJSON *epoch_item=cJSON_GetObjectItemCaseSensitive(obj,"epoch");
+    const cJSON *entries_item=cJSON_GetObjectItemCaseSensitive(obj,"entries");
+    const cJSON *osig_item=cJSON_GetObjectItemCaseSensitive(obj,"osig");
+    CcrRekeyEntry *entries=NULL;
+    uint8_t digest[32], sig[64], new_key[32], sealed[CCR_REKEY_SEALED_BYTES];
+    size_t outlen=0, n=0, i;
+    cJSON *ack;
+    int epoch=-1, found=-1, ok=0;
+    if (!cJSON_IsNumber(epoch_item) || !cJSON_IsArray(entries_item) ||
+        !cJSON_IsString(osig_item) ||
+        !cp_b64_decode(osig_item->valuestring,sig,sizeof(sig),&outlen) ||
+        outlen!=sizeof(sig))
+        return 1;
+    epoch=(int)epoch_item->valuedouble;
+    if (epoch<0 || epoch>65535 || epoch!=(int)collab_key_epoch_value+1)
+        return 1;
+    entries=calloc(COLLAB_MAX_MEMBERS,sizeof(*entries));
+    if (!entries) return 1;
+    {
+        const cJSON *entry;
+        cJSON_ArrayForEach(entry,entries_item) {
+            const cJSON *mid=cJSON_GetObjectItemCaseSensitive(entry,
+                "member");
+            const cJSON *se=cJSON_GetObjectItemCaseSensitive(entry,
+                "sealed");
+            if (n>=COLLAB_MAX_MEMBERS || !cJSON_IsNumber(mid) ||
+                !cJSON_IsString(se) ||
+                !cp_b64_decode(se->valuestring,sealed,sizeof(sealed),
+                    &outlen) || outlen!=sizeof(sealed))
+                goto done;
+            memset(&entries[n],0,sizeof(entries[n]));
+            entries[n].member=(uint32_t)mid->valuedouble;
+            entries[n].len=sizeof(sealed);
+            memcpy(entries[n].sealed,sealed,sizeof(sealed));
+            n++;
+        }
+    }
+    if (!n || !ccr_rekey_digest(entries,n,digest) ||
+        !ccr_rekey_verify(collab_opk,collab_roomid,(uint16_t)epoch,digest,
+            sig))
+        goto done;
+    for (i=0;i<n;i++)
+        if (entries[i].member==collab_self_member)
+            found=(int)i;
+    if (found<0 ||
+        !ccr_rekey_open(collab_self_sk,entries[found].sealed,new_key))
+        goto done;
+    if (!collab_install_room_key(new_key,(uint16_t)epoch)) goto done;
+    log_console("Jam: key rotated to epoch %u",(unsigned)epoch);
+    ack=cJSON_CreateObject();
+    if (ack) {
+        cJSON_AddStringToObject(ack,"t","rekey_ack");
+        cJSON_AddNumberToObject(ack,"epoch",(double)epoch);
+        (void)collab_send_json(ack);
+        cJSON_Delete(ack);
+    }
+    ok=1;
+done:
+    sodium_memzero(new_key,sizeof(new_key));
+    sodium_memzero(digest,sizeof(digest));
+    sodium_memzero(sig,sizeof(sig));
+    free(entries);
+    return ok?1:1;
+}
 static int collab_handle_text(cJSON *obj) {
     const cJSON *type=cJSON_GetObjectItemCaseSensitive(obj,"t");
     const char *name=cJSON_IsString(type)?type->valuestring:"";
     if (!strcmp(name,"eval")) return collab_handle_eval(obj);
+    if (!strcmp(name,"rekey")) return collab_handle_rekey(obj);
     if (!strcmp(name,"sealed_msg")) return collab_handle_sealed_msg(obj);
     if (!strcmp(name,"member_joined") || !strcmp(name,"member_updated")) {
         const cJSON *member=cJSON_GetObjectItemCaseSensitive(obj,"member");

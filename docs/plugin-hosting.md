@@ -209,11 +209,12 @@ MIDI client, project and process cleanup.
 
 The following was verified end to end against Carla 2.5 with a VST piano
 (Addictive Keys via yabridge) and is also the source of the demo GIF in the
-README. Quoting matters: double-quoted strings are expanded as mini-notation,
-so note lists use `"..."`, while arguments that must arrive as plain strings
-(`.carla()`, `.lv2param()`, `.lv2preset()`, `.lv2state()`) use `'...'` — a
-double-quoted project name fails validation with `Invalid Carla project`, and
-a single-quoted note list plays one note instead of the sequence:
+README. Quoting: note lists use `"..."` for mini-notation expansion, while arguments
+that must arrive as plain strings (`.carla()`, `.lv2param()`, `.lv2preset()`,
+`.lv2state()`) accept both quoting styles — a double-quoted name resolves
+through its single mini-notation value, so `"piano.carxp"` and `'piano.carxp'`
+behave identically. A cycling multi-valued name stays invalid. A
+single-quoted note list plays one note instead of the sequence:
 
 ```js
 note("c4 e4 g4 c5").gain(.9).midi().carla('piano.carxp','Addictive Keys')._pianoroll()

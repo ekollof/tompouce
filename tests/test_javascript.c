@@ -810,6 +810,57 @@ static void test_lv2param_control(void) {
     assert(cJSON_IsString(carla_target) &&
         !strcmp(carla_target->valuestring,"sf2probe"));
     cJSON_Delete(audio); cJSON_Delete(haps); javascript_free(program);
+
+    /* Double-quoted names arrive as single-valued mini patterns; they must
+       resolve exactly like single-quoted strings. */
+    const char *carla_dq="note(60).midi().carla(\"patch.carxp\",\"sf2probe\")";
+    haps=query(carla_dq,&program);
+    audio=javascript_query_audio(program,0,1,.5);
+    assert(cJSON_GetArraySize(audio)>=1);
+    value=cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(audio,0),"value");
+    carla_project=cJSON_GetObjectItemCaseSensitive(value,"carlaProject");
+    carla_target=cJSON_GetObjectItemCaseSensitive(value,"carlaTarget");
+    assert(cJSON_IsString(carla_project) &&
+        !strcmp(carla_project->valuestring,"patch.carxp"));
+    assert(cJSON_IsString(carla_target) &&
+        !strcmp(carla_target->valuestring,"sf2probe"));
+    cJSON_Delete(audio); cJSON_Delete(haps); javascript_free(program);
+
+    const char *param_dq="s('lv2:urn:tompouce:test:midi-synth').lv2param(\"Gain\",.5)";
+    haps=query(param_dq,&program);
+    audio=javascript_query_audio(program,0,1,.5);
+    assert(cJSON_GetArraySize(audio)>=1);
+    value=cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(audio,0),"value");
+    gain=cJSON_GetObjectItemCaseSensitive(value,"lv2param_Gain");
+    assert(cJSON_IsNumber(gain) && fabs(gain->valuedouble-.5)<1e-9);
+    cJSON_Delete(audio); cJSON_Delete(haps); javascript_free(program);
+
+    const char *preset_dq="s('lv2:urn:tompouce:test:midi-synth').lv2preset(\"Quiet\")";
+    haps=query(preset_dq,&program);
+    audio=javascript_query_audio(program,0,1,.5);
+    assert(cJSON_GetArraySize(audio)>=1);
+    value=cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(audio,0),"value");
+    preset=cJSON_GetObjectItemCaseSensitive(value,"lv2preset");
+    assert(cJSON_IsString(preset) && !strcmp(preset->valuestring,"Quiet"));
+    cJSON_Delete(audio); cJSON_Delete(haps); javascript_free(program);
+
+    const char *state_dq="s('lv2:urn:tompouce:test:midi-synth').lv2state(\"midi-state.ttl\")";
+    haps=query(state_dq,&program);
+    audio=javascript_query_audio(program,0,1,.5);
+    assert(cJSON_GetArraySize(audio)>=1);
+    value=cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(audio,0),"value");
+    state=cJSON_GetObjectItemCaseSensitive(value,"lv2state");
+    assert(cJSON_IsString(state) && !strcmp(state->valuestring,"midi-state.ttl"));
+    cJSON_Delete(audio); cJSON_Delete(haps); javascript_free(program);
+
+    /* Cycling values stay invalid: project names must resolve to one string. */
+    {
+        char error[1024]; cJSON *metadata=NULL; slider_begin();
+        JsProgram *bad=javascript_compile(
+            "note(60).midi().carla(cat('a.carxp','b.carxp'),'t')",
+            120,&metadata,error,sizeof(error));
+        assert(!bad && strstr(error,"Carla")!=NULL); cJSON_Delete(metadata);
+    }
 }
 
 /* Pattern FX controls route shared room/delay sends; callable FX arguments are

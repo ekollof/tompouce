@@ -198,6 +198,26 @@ export function prepareNative(value, frequency=440) {
   return {...value,_nativeProgram:{...program,...(offset===undefined?{}:{offset:Math.floor(offset)})}};
 }
 export function installNative(core) {
+  // Static string arguments (project names, port names, ...) arrive either
+  // as raw JS strings (single quotes) or as single-valued mini patterns:
+  // the pinned transpiler turns "..." into mini notation. Resolve the latter
+  // to their string so both quoting styles validate identically; anything
+  // else (cycling values, non-strings) stays invalid. Two cycles are probed
+  // so a cycling pattern cannot silently freeze to its first value.
+  function staticString(value) {
+    if (typeof value === 'string') return value;
+    try {
+      if (value && typeof value.queryArc === 'function') {
+        const haps = value.queryArc(0, 1).concat(value.queryArc(1, 2));
+        if (haps.length > 0 && typeof haps[0].value === 'string' &&
+            haps.every((hap) => hap.value === haps[0].value))
+          return haps[0].value;
+      }
+    } catch {
+      // fall through to invalid
+    }
+    return undefined;
+  }
   /**
    * Supply a custom bytebeat expression, compiled to native operations before
    * playback. Select s('bytebeat') to use it. The variable t is bytebeat time;
@@ -247,6 +267,7 @@ export function installNative(core) {
    * s('lv2:urn:example:synth').lv2param('Gain', slider(.5, 0, 1))
    */
   core.Pattern.prototype.lv2param=function(name,value) {
+    name=staticString(name);
     if (typeof name!=='string' || !name || name.length>64 ||
         /[\u0000-\u001f]/.test(name))
       throw new Error('Invalid LV2 parameter name');
@@ -264,6 +285,7 @@ export function installNative(core) {
    * s('lv2:urn:example:synth').lv2preset('Quiet')
    */
   core.Pattern.prototype.lv2preset=function(name) {
+    name=staticString(name);
     if (typeof name!=='string' || !name || name.length>128 ||
         /[\u0000-\u001f]/.test(name))
       throw new Error('Invalid LV2 preset');
@@ -280,6 +302,7 @@ export function installNative(core) {
    * s('lv2:urn:example:synth').lv2state('my-patch.ttl')
    */
   core.Pattern.prototype.lv2state=function(name) {
+    name=staticString(name);
     if (typeof name!=='string' || !name || name.length>=240 ||
         /[\u0000-\u001f]/.test(name))
       throw new Error('Invalid LV2 state');
@@ -297,6 +320,11 @@ export function installNative(core) {
    * note("c4 e4 g4").midi().carla('sf2.carxp', 'sf2synth')
    */
   core.Pattern.prototype.carla=function(project,target) {
+    project=staticString(project);
+    if (target!==undefined) {
+      target=staticString(target);
+      if (target===undefined) target=null;
+    }
     if (typeof project!=='string' || !project || project.length>=240 ||
         /[\u0000-\u001f]/.test(project))
       throw new Error('Invalid Carla project');

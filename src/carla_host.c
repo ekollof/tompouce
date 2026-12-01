@@ -32,7 +32,7 @@
 #define CARLA_PROJECT_NAME 240
 #define CARLA_TARGET_NAME 64
 #define CARLA_PROJECT_MAX (512*1024)
-#define CARLA_START_TIMEOUT_MS 20000
+#define CARLA_START_WARN_MS 20000
 #define CARLA_LINK_INTERVAL_MS 200
 
 enum {
@@ -397,9 +397,13 @@ static void *carla_thread(void *argument) {
     }
     char source[256], target[CARLA_TARGET_NAME+16];
     snprintf(target,sizeof(target),"%s:events-in",slot->target);
-    int status=0, linked=0, reaped=0;
-    long long deadline=monotonic_ms()+CARLA_START_TIMEOUT_MS;
-    while (!atomic_load(&slot->stop) && monotonic_ms()<deadline) {
+    int status=0, linked=0, reaped=0, warned=0;
+    /* Slow starters (Wine bridges, big sample libraries) stay alive past
+       the warn threshold; only a dead process fails the slot. The stop flag
+       (transport stop, shutdown) still reaps everything. */
+    long long warn_at=monotonic_ms()+CARLA_START_WARN_MS;
+    for (;;) {
+        if (atomic_load(&slot->stop)) break;
         pid_t got=waitpid(slot->pid,&status,WNOHANG);
         if (got==slot->pid) { reaped=1; break; }
         if (got<0 && errno!=EINTR) break;
@@ -407,6 +411,11 @@ static void *carla_thread(void *argument) {
             run_pw_link(source,target,&slot->stop)) {
             linked=1;
             break;
+        }
+        if (!warned && monotonic_ms()>=warn_at) {
+            warned=1;
+            log_console("carla: %s still starting after %llds, waiting for %s",
+                slot->project,(long long)(CARLA_START_WARN_MS/1000),target);
         }
         sleep_ms(CARLA_LINK_INTERVAL_MS);
     }

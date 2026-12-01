@@ -45,6 +45,14 @@ int main(void) {
     assert(carla_acquire(project,"fake-node",error,sizeof(error))<0);
     assert(carla_acquire("missing.carxp",NULL,error,sizeof(error))<0);
     assert(carla_acquire("fake.carxp","bad:node",error,sizeof(error))<0);
+    /* Slow starters are no longer killed at the old 20 s deadline: past it
+       the same slot must still be starting (re-acquirable), not failed. */
+    slot=carla_acquire("fake.carxp","fake-node",error,sizeof(error));
+    assert(slot>=0);
+    for (int waited=0;waited<25;waited++) sleep(1);
+    assert(carla_acquire("fake.carxp","fake-node",error,sizeof(error))==slot);
+    carla_stop_all();
+    assert(carla_active_count()==0);
     carla_shutdown();
     assert(carla_active_count()==0);
     unlink(project);

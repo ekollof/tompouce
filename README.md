@@ -48,6 +48,8 @@ keys. Native audio does not reproduce every browser waveform or parameter.
   project. See [plugin hosting](docs/plugin-hosting.md).
 
   ![Same notes first on a built-in sine, then through a hosted LSP oscillator with a live-mapped Gain control](docs/images/lv2-oscillator.gif)
+
+  ![A pattern driving Addictive Keys hosted in Carla, with a live piano roll](docs/images/carla-piano.gif)
 - **Song mode.** F7 plays saved track buffers in order, F8 holds the current
   track, and F9 shows the set list. MCP tools expose the same transport.
 - **Headless and daemon mode.** `tompouce --mcp-socket PATH` serves the same

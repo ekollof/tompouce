@@ -205,6 +205,52 @@ project output (peak 6614, RMS 740 in the local run), then checks `carla=0/0`
 and no remaining project node after `music_stop`. The test owns its null sink,
 MIDI client, project and process cleanup.
 
+### Worked example: MIDI piano with live routing
+
+The following was verified end to end against Carla 2.5 with a VST piano
+(Addictive Keys via yabridge) and is also the source of the demo GIF in the
+README. Quoting matters: double-quoted strings are expanded as mini-notation,
+so note lists use `"..."`, while arguments that must arrive as plain strings
+(`.carla()`, `.lv2param()`, `.lv2preset()`, `.lv2state()`) use `'...'` — a
+double-quoted project name fails validation with `Invalid Carla project`, and
+a single-quoted note list plays one note instead of the sequence:
+
+```js
+note("c4 e4 g4 c5").gain(.9).midi().carla('piano.carxp','Addictive Keys')._pianoroll()
+```
+
+Notes on making it work:
+
+- `.s()` is silent in a `.midi()` chain: dominant MIDI events never allocate
+  a local voice, so there is no local monitor sound and the scope stays flat.
+  `.gain()` still applies — it scales MIDI velocity (`gain * 0.9 * 127`, so
+  `.gain(.9)` plays around velocity 103; out-of-range gain rejects the event
+  with a `midi velocity` console warning).
+- A bare `.midi()` sends to the default ALSA destination, which is usually
+  the Midi Through loopback: notes flow (watch with `aseqdump -p 14:0`) but
+  nothing audible happens. Explicit routing is required.
+- The engine links `Midi-Bridge:<client>:out (capture)` to
+  `<target>:events-in` with `pw-link`, but Midi-Bridge nodes for a client
+  typically appear 10–30 seconds after it starts, while the engine gives up
+  after 20 seconds (`CARLA_START_TIMEOUT_MS`) and kills its Carla on failure.
+  Start the engine first, confirm the node with
+  `pw-link -o | grep Midi-Bridge`, then play.
+- `pw-link` cannot resolve multi-colon port names: link by numeric port id
+  instead (resolve both ends with `pw-dump`, then `pw-link <src-id> <dst-id>`)
+  and confirm with `pw-link -l`.
+- Carla's audio outputs need an explicit route to a sink. The project's
+  ExternalPatchbay restores its own links where the endpoints exist; otherwise
+  link them by hand, e.g. `pw-link <Carla:output id>
+  <alsa_output…:playback_AUX0>` for the left channel and likewise right to
+  `playback_AUX1`. A Carla instance on the PulseAudio driver exposes no JACK
+  ports; use the JACK driver for graph routing.
+- Verify each leg independently: `aseqdump -p 14:0` proves the engine emits
+  (note, channel, velocity); `pw-link -l` proves the routes exist;
+  `music_health` should report `carla=1/1` once linked (it stays `carla=1/0`
+  while starting and goes silent-failed on timeout — check the console for
+  `carla: starting`, `carla: linked` or `carla: … did not provide …`).
+  `pw-record` against a tapped sink proves audio end to end.
+
 ## LV2 and Carla implementation details
 
 - LV2 discovery through `lilv` is implemented (`src/lv2_host.c`, `test_lv2`):

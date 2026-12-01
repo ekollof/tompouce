@@ -9,8 +9,10 @@
 #include "carla_host.h"
 #include "common.h"
 #include "midi.h"
+#include <cjson/cJSON.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <math.h>
 #include <pthread.h>
 #include <spawn.h>
@@ -19,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -221,7 +224,124 @@ static int carla_spawn(CarlaInstance *slot) {
     return 1;
 }
 
+/* Upper bound for one pw-dump snapshot parsed for port ids. */
+#define CARLA_PW_DUMP_MAX (2u*1024u*1024u)
+#define CARLA_PW_WAIT_MS 3000
+
+/* Capture bounded stdout of a fixed program with a deadline, without a
+   shell. Returns bytes stored (< cap, NUL-terminated) or -1 on any failure.
+   argv[0] is resolved with the same /usr/bin-then-PATH rule as run_pw_link. */
+static long run_capture_output(const char *program, char *const argv[],
+    char *out, size_t cap, long timeout_ms) {
+    if (!program || !argv || !out || cap<2 || timeout_ms<=0) return -1;
+    if (access(program,X_OK)!=0) program=argv[0];
+    int fds[2];
+    if (pipe2(fds,O_CLOEXEC)!=0) return -1;
+    pid_t pid=fork();
+    if (pid<0) { close(fds[0]); close(fds[1]); return -1; }
+    if (pid==0) {
+        dup2(fds[1],STDOUT_FILENO);
+        close(fds[0]); close(fds[1]);
+        execvp(program,argv);
+        _exit(127);
+    }
+    close(fds[1]);
+    size_t used=0;
+    long long deadline=monotonic_ms()+timeout_ms;
+    int done=0, failed=0;
+    while (!done) {
+        long long left=deadline-monotonic_ms();
+        if (left<=0) { failed=1; break; }
+        fd_set set;
+        FD_ZERO(&set); FD_SET(fds[0],&set);
+        struct timeval wait={.tv_sec=(time_t)(left/1000),
+            .tv_usec=(suseconds_t)((left%1000)*1000)};
+        int ready=select(fds[0]+1,&set,NULL,NULL,&wait);
+        if (ready<0) {
+            if (errno==EINTR) continue;
+            failed=1; break;
+        }
+        if (ready==0) { failed=1; break; }
+        if (used+4096>=cap) { failed=1; break; }
+        ssize_t got=read(fds[0],out+used,4096);
+        if (got<0) {
+            if (errno==EINTR) continue;
+            failed=1; break;
+        }
+        if (got==0) { done=1; break; }
+        used+=(size_t)got;
+    }
+    close(fds[0]);
+    int status=0;
+    if (failed) {
+        kill(pid,SIGKILL);
+        while (waitpid(pid,&status,0)<0 && errno==EINTR) {}
+        return -1;
+    }
+    for (;;) {
+        errno=0;
+        pid_t got=waitpid(pid,&status,WNOHANG);
+        if (got==pid) break;
+        if (got<0 && errno!=EINTR) break;
+        if (monotonic_ms()>deadline) {
+            kill(pid,SIGKILL);
+            while (waitpid(pid,&status,0)<0 && errno==EINTR) {}
+            return -1;
+        }
+        sleep_ms(20);
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status)!=0) return -1;
+    out[used]=0;
+    return (long)used;
+}
+
+/* Resolve a PipeWire port full name ("node:port") or alias to its numeric
+   id via pw-dump, so multi-colon names (Midi-Bridge:...:... (...)) link
+   reliably. Returns the id or -1 when unresolvable; the caller falls back
+   to names. Bounded, shell-free, and silent on failure. */
+static long pw_port_id(const char *name) {
+    if (!name || !*name) return -1;
+    char *dump=malloc(CARLA_PW_DUMP_MAX+1);
+    if (!dump) return -1;
+    char *argv[]={(char *)"pw-dump",NULL};
+    long bytes=run_capture_output("/usr/bin/pw-dump",argv,dump,
+        CARLA_PW_DUMP_MAX+1,CARLA_PW_WAIT_MS);
+    long id=-1;
+    if (bytes>0) {
+        cJSON *roots=cJSON_Parse(dump);
+        if (cJSON_IsArray(roots)) {
+            const cJSON *item=NULL;
+            cJSON_ArrayForEach(item,roots) {
+                const cJSON *info=cJSON_GetObjectItemCaseSensitive(item,"info");
+                const cJSON *props=info?cJSON_GetObjectItemCaseSensitive(info,"props"):NULL;
+                const cJSON *port=cJSON_GetObjectItemCaseSensitive(props,"port.name");
+                const cJSON *alias=cJSON_GetObjectItemCaseSensitive(props,"port.alias");
+                if ((cJSON_IsString(port) && !strcmp(port->valuestring,name)) ||
+                    (cJSON_IsString(alias) && !strcmp(alias->valuestring,name))) {
+                    const cJSON *pidval=cJSON_GetObjectItemCaseSensitive(item,"id");
+                    if (cJSON_IsNumber(pidval) && pidval->valuedouble>=0 &&
+                        pidval->valuedouble<INT_MAX) id=(long)pidval->valuedouble;
+                    break;
+                }
+            }
+        }
+        cJSON_Delete(roots);
+    }
+    free(dump);
+    return id;
+}
+
 static int run_pw_link(const char *source, const char *target, atomic_int *stop) {
+    /* Prefer numeric ids: multi-colon display names do not survive pw-link's
+       client:port split, while ids link exactly. Fall back to names. */
+    char source_id[32], target_id[32];
+    const char *source_arg=source, *target_arg=target;
+    long source_num=pw_port_id(source), target_num=pw_port_id(target);
+    if (source_num>=0 && target_num>=0) {
+        snprintf(source_id,sizeof(source_id),"%ld",source_num);
+        snprintf(target_id,sizeof(target_id),"%ld",target_num);
+        source_arg=source_id; target_arg=target_id;
+    }
     const char *program="/usr/bin/pw-link";
     if (access(program,X_OK)) program="pw-link";
     posix_spawn_file_actions_t actions;
@@ -239,7 +359,7 @@ static int run_pw_link(const char *source, const char *target, atomic_int *stop)
     }
     posix_spawn_file_actions_adddup2(&actions,devnull,STDOUT_FILENO);
     posix_spawn_file_actions_adddup2(&actions,devnull,STDERR_FILENO);
-    char *argv[]={(char *)program,(char *)source,(char *)target,NULL};
+    char *argv[]={(char *)program,(char *)source_arg,(char *)target_arg,NULL};
     pid_t pid=-1;
     int spawned=posix_spawnp(&pid,program,&actions,&attributes,argv,environ)==0;
     posix_spawnattr_destroy(&attributes);

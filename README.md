@@ -144,6 +144,8 @@ Use Ctrl+S, `:w` or F2 `/save` to save to the config copy. To save elsewhere,
 use F2 `/save ~/strudeltutor-work.json`. The first lesson starts silently and
 shows how to make your first note audible. The bundled master stays unchanged.
 
+![Strudeltutor lesson 1: a silent starter with a flat scope line, then the first audible note with a live sine wave](docs/images/tutor-lesson-01.gif)
+
 Keep song mode off with F2 `/song off`. Use Ctrl+N / Ctrl+B for the next /
 previous lesson and F9 for the lesson list. F5 evaluates and commits edits to
 the current lesson; press it before switching lessons to retain your work.

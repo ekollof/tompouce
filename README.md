@@ -503,6 +503,8 @@ Keys:
 - `F7` — song mode: play track buffers in sequence from track 0 (`/song [on|off|hold]`)
 - `F8` — hold current track (loop it inside song mode)
 - `F9` — track list pane (shows buffers, active highlighted)
+
+![Song mode: three track buffers advancing in order, each with its own pattern and piano roll](docs/images/song-mode.gif)
 - `F10` / `F11` — narrow / widen the code pane
 - `F12` — piano roll + braille scope pane (per-voice pitch bars, live output scope)
 - `Ctrl+Left` / `Ctrl+Right` — nudge the live `slider()` on the cursor line (or the sole registered control). Mouse dragging also changes its live value. After the initial F5 registers the control, adjustments update upcoming notes without reevaluating source or restarting playback. The source literal updates too, so saving retains the performed value. The code pane also draws a one-row history of accepted notes and a one-row scope when it is tall enough.

@@ -3,6 +3,7 @@
 #include "common.h"
 #include "sound_store.h"
 #include "banks.h"
+#include "collab.h"
 #include <dirent.h>
 #include <curl/curl.h>
 #include <cjson/cJSON.h>
@@ -716,8 +717,39 @@ static size_t file_write(void *contents, size_t size, size_t nmemb, void *userp)
     return realsize;
 }
 
+static void samples_denied(const char *host) {
+    static char seen[8][256];
+    static int next;
+    static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
+    int i;
+    if (!host || !host[0]) return;
+    pthread_mutex_lock(&lock);
+    for (i=0;i<8;i++) {
+        if (seen[i][0] && !strcmp(seen[i],host)) {
+            pthread_mutex_unlock(&lock);
+            return;
+        }
+    }
+    snprintf(seen[next],sizeof(seen[0]),"%s",host);
+    next=(next+1)%8;
+    log_console("samples: %s is not allowed for room code; /collab allow samples %s",
+        host,host);
+    pthread_mutex_unlock(&lock);
+}
+
+int websamp_fetch_permitted(const char *url) {
+    char host[256];
+    if (!websamp_url_allowed(url)) return 0;
+    if (!collab_remote_code()) return 1;
+    if (!host_of(url,host,(int)sizeof(host))) return 0;
+    /* Slot 0 is ungated, so a composite fetch checks slot 1. */
+    if (collab_capability_allowed(1,COLLAB_CAP_SAMPLES,host)) return 1;
+    samples_denied(host);
+    return 0;
+}
+
 static CURL *curl_new(const char *url) {
-    if (!websamp_url_allowed(url)) return NULL;
+    if (!websamp_fetch_permitted(url)) return NULL;
     CURL *curl = curl_easy_init();
     if (!curl) return NULL;
     /* Proxy-side resolution would bypass the destination policy. Remote

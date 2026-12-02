@@ -1590,6 +1590,24 @@ static void read_generic_env(AudioEvent *ev, const cJSON *value, const char *sou
     }
 }
 
+#ifdef HAVE_COLLAB
+static void collab_warn_once(const char *message) {
+    static const char *seen[4];
+    static int nseen;
+    int i;
+    for (i=0;i<nseen;i++) if (seen[i]==message) return;
+    if (nseen<(int)(sizeof(seen)/sizeof(seen[0]))) seen[nseen++]=message;
+    log_console("%s",message);
+}
+/* Remote slots instantiate a plugin only after an exact allow. Slot 0 is
+   the local program and stays open. */
+static int collab_lv2_ok(uint16_t slot, const char *target) {
+    if (!slot || collab_capability_allowed(slot,COLLAB_CAP_LV2,target)) return 1;
+    collab_warn_once("LV2 and Carla are disabled for room code (see /collab allow lv2 <uri-or-project>)");
+    return 0;
+}
+#endif
+
 static int audio_event_values(const cJSON *hap, double origin, double seconds, AudioEvent *ev, int include_ducks) {
     const cJSON *begin = cJSON_GetObjectItemCaseSensitive(hap,"begin");
     const cJSON *end = cJSON_GetObjectItemCaseSensitive(hap,"end");
@@ -1599,7 +1617,6 @@ static int audio_event_values(const cJSON *hap, double origin, double seconds, A
         end->valuedouble <= begin->valuedouble || !isfinite(origin) || seconds <= 0 || !isfinite(seconds)) return 0;
     memset(ev,0,sizeof(*ev));
     ev->scope_mask = (unsigned)control(hap,"scopeMask",0,0,4294967295.0);
-    ev->out_target = audio_output_target(text_control(v,"_out"));
 #ifdef HAVE_COLLAB
     /* Room authorship rides the M1 namespaced hap id ("N/..." or bare
        "N"); single programs carry no id and stay slot 0. */
@@ -1609,6 +1626,18 @@ static int audio_event_values(const cJSON *hap, double origin, double seconds, A
             ev->slot=(uint16_t)collab_slot_from_id(hap_id->valuestring);
     }
 #endif
+    {
+        const char *out_name=text_control(v,"_out");
+#ifdef HAVE_COLLAB
+        /* Named streams are a local routing choice. Remote haps stay on
+           the default stream; there is no allow for this. */
+        if (ev->slot && out_name[0]) {
+            collab_warn_once("named outputs are disabled for room code");
+            out_name=NULL;
+        }
+#endif
+        ev->out_target = audio_output_target(out_name);
+    }
     /* Superdough analyze(id) attaches the voice to a shared analyser node.
        fft is an exponent: fftSize = 2 ** (fft + 5), default 8 (8192). */
     ev->analyser_id = (int)round(control(v,"analyze",0,0,(double)N_ANALYSERS));
@@ -1668,8 +1697,13 @@ static int audio_event_values(const cJSON *hap, double origin, double seconds, A
         if (cJSON_HasObjectItem(v,sync[i])) ev->dsp.p[DSP_LPRATE+i*7] = control(v,sync[i],0,0,1024)/seconds;
     apply_fx_steps(ev,v);
     const char *sound = text_control(v,"s");
-    if (!strncmp(sound,"lv2:",4))
-        snprintf(ev->lv2_uri,sizeof(ev->lv2_uri),"%s",sound+4);
+    if (!strncmp(sound,"lv2:",4)) {
+        size_t uri_len=strlen(sound+4);
+        /* A truncated URI would name a different plugin. Overlong values
+           stay out of the event; preparation still sees the full string. */
+        if (uri_len>0 && uri_len<sizeof(ev->lv2_uri))
+            memcpy(ev->lv2_uri,sound+4,uri_len+1);
+    }
     for (const cJSON *item=v->child; item && ev->lv2_param_count<AUDIO_LV2_PARAMS_MAX;
          item=item->next) {
         if (!item->string || strncmp(item->string,"lv2param_",9) ||
@@ -1701,6 +1735,19 @@ static int audio_event_values(const cJSON *hap, double origin, double seconds, A
         strlen(carla_target->valuestring)<sizeof(ev->carla_target))
         snprintf(ev->carla_target,sizeof(ev->carla_target),"%s",
             carla_target->valuestring);
+#ifdef HAVE_COLLAB
+    if (ev->lv2_uri[0] && !collab_lv2_ok(ev->slot,ev->lv2_uri)) {
+        ev->lv2_uri[0]=0;
+        ev->lv2_preset[0]=0;
+        ev->lv2_state[0]=0;
+        ev->lv2_param_count=0;
+        if (!cJSON_HasObjectItem(v,"note")) ev->control_only=0;
+    }
+    if (ev->carla_project[0] && !collab_lv2_ok(ev->slot,ev->carla_project)) {
+        ev->carla_project[0]=0;
+        ev->carla_target[0]=0;
+    }
+#endif
     int wavetable=!strncmp(sound,"wt_",3);
     if (wavetable && !cJSON_HasObjectItem(v,"loop")) ev->dsp.p[DSP_LOOP]=1;
     ev->waveform_gain=(!strcmp(sound,"saw") || !strcmp(sound,"sawtooth"))?dsp_periodic_gain(0):
@@ -1844,6 +1891,11 @@ static int resolve_sample_source(AudioEvent *ev, const cJSON *value) {
         }
     }
     if (ev->smp < 0 && !*bank && !strncmp(sound,"lv2:",4)) {
+#ifdef HAVE_COLLAB
+        /* The instantiated URI is the hap string, which can be longer than
+           the event field. Consent has to match that string. */
+        if (!collab_lv2_ok(ev->slot,sound+4)) return 0;
+#endif
         /* A MIDI instrument is hosted live for the scheduler; effects and
            plugins without a MIDI input keep the bounded offline render. */
         int live=live_lv2_acquire(sound+4,SR,audio_time_now(),NULL,0);
@@ -2412,15 +2464,24 @@ static int midi_prepare_dominant(JsProgram *program, const cJSON *value,
     const cJSON *port=cJSON_GetObjectItemCaseSensitive(value,"midiport");
     if (!cJSON_IsString(port) && !cJSON_IsNumber(port))
         port=cJSON_GetObjectItemCaseSensitive(settings,"port");
-    if ((!cJSON_IsString(port) || !port->valuestring || !port->valuestring[0]) &&
-        !cJSON_IsNumber(port))
-        javascript_warn_once(program,"midi-default",
-            "midi with no output port sends to the default destination (often a silent Midi Through); select one explicitly to route it");
     if (cJSON_IsString(port) && port->valuestring && port->valuestring[0])
         snprintf(event->midi_port,sizeof(event->midi_port),"%.*s",
             (int)sizeof(event->midi_port)-1,port->valuestring);
     else if (cJSON_IsNumber(port) && isfinite(port->valuedouble))
         snprintf(event->midi_port,sizeof(event->midi_port),"#%ld",lround(port->valuedouble));
+    else {
+        const cJSON *carla=cJSON_GetObjectItemCaseSensitive(value,"carlaProject");
+        /* Managed Carla links Midi-Bridge's capture of this port. A direct
+           send to the default writable output (often Midi Through) never
+           appears on that capture; subscribers do. */
+        if (cJSON_IsString(carla) && carla->valuestring && carla->valuestring[0]) {
+            snprintf(event->midi_port,sizeof(event->midi_port),"*");
+            javascript_warn_once(program,"midi-carla",
+                "midi with a managed Carla project and no output port is sent to ALSA subscribers so Midi-Bridge can link it");
+        } else
+            javascript_warn_once(program,"midi-default",
+                "midi with no output port sends to the default destination (often a silent Midi Through); select one explicitly to route it");
+    }
     if (channels) {
         if (!cJSON_IsArray(channels) || cJSON_GetArraySize(channels)>16) {
             javascript_warn_control(program,"midi channels (at most 16 destinations per hap)"); return 0;
@@ -2514,13 +2575,15 @@ static int midi_prepare_dominant(JsProgram *program, const cJSON *value,
         event->midi_cmd || event->midi_has_post_prog || event->midi_has_post_sysex;
 }
 #ifdef HAVE_COLLAB
-/* Consent target for MIDI output (section 13.2): the exact port
-   selector, mirroring midi_prepare_dominant's resolution. No selector
-   means the default broadcast. */
+/* Consent target for MIDI output (section 13.2): the exact selector
+   midi_prepare_dominant will send. No selector is the default
+   destination ("broadcast"). A managed Carla project with no selector
+   is sent to subscribers, so consent for that hap is "*". */
 static void collab_midi_target(const cJSON *value, char *out, size_t cap) {
     const cJSON *settings=cJSON_GetObjectItemCaseSensitive(value,
         "_midiOptions");
     const cJSON *port=cJSON_GetObjectItemCaseSensitive(value,"midiport");
+    const cJSON *carla;
     if (!cJSON_IsString(port) && !cJSON_IsNumber(port))
         port=cJSON_GetObjectItemCaseSensitive(settings,"port");
     if (cJSON_IsString(port) && port->valuestring && port->valuestring[0]) {
@@ -2529,6 +2592,11 @@ static void collab_midi_target(const cJSON *value, char *out, size_t cap) {
     }
     if (cJSON_IsNumber(port) && isfinite(port->valuedouble)) {
         snprintf(out,cap,"#%ld",lround(port->valuedouble));
+        return;
+    }
+    carla=cJSON_GetObjectItemCaseSensitive(value,"carlaProject");
+    if (cJSON_IsString(carla) && carla->valuestring && carla->valuestring[0]) {
+        snprintf(out,cap,"*");
         return;
     }
     snprintf(out,cap,"broadcast");

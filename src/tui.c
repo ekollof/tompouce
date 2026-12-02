@@ -4836,7 +4836,24 @@ static void collab_join_answer(int yes) {
 static CollabCap collab_cap_named(const char *name) {
     if (!strcmp(name,"osc")) return COLLAB_CAP_OSC;
     if (!strcmp(name,"midi")) return COLLAB_CAP_MIDI_OUT;
+    if (!strcmp(name,"lv2")) return COLLAB_CAP_LV2;
+    if (!strcmp(name,"samples")) return COLLAB_CAP_SAMPLES;
+    if (!strcmp(name,"csound")) return COLLAB_CAP_CSOUND;
+    if (!strcmp(name,"hydra")) return COLLAB_CAP_HYDRA;
     return (CollabCap)99;
+}
+static int collab_cap_known(CollabCap cap) {
+    switch (cap) {
+    case COLLAB_CAP_OSC:
+    case COLLAB_CAP_MIDI_OUT:
+    case COLLAB_CAP_LV2:
+    case COLLAB_CAP_SAMPLES:
+    case COLLAB_CAP_CSOUND:
+    case COLLAB_CAP_HYDRA:
+        return 1;
+    default:
+        return 0;
+    }
 }
 static void collab_status_console(void) {
     uint32_t members[16];
@@ -4934,6 +4951,20 @@ static void collab_status_console(void) {
             (char *)targets,sizeof(targets[0]),16);
         for (t=0;t<count;t++)
             log_console("Jam: allow midi %s",targets[t]);
+        count=collab_allow_list(COLLAB_CAP_LV2,collab_room_tag(),
+            (char *)targets,sizeof(targets[0]),16);
+        for (t=0;t<count;t++)
+            log_console("Jam: allow lv2 %s",targets[t]);
+        count=collab_allow_list(COLLAB_CAP_SAMPLES,collab_room_tag(),
+            (char *)targets,sizeof(targets[0]),16);
+        for (t=0;t<count;t++)
+            log_console("Jam: allow samples %s",targets[t]);
+        count=collab_allow_list(COLLAB_CAP_CSOUND,collab_room_tag(),
+            (char *)targets,sizeof(targets[0]),16);
+        if (count>0) log_console("Jam: allow csound");
+        count=collab_allow_list(COLLAB_CAP_HYDRA,collab_room_tag(),
+            (char *)targets,sizeof(targets[0]),16);
+        if (count>0) log_console("Jam: allow hydra");
     }
 }
 static void collab_command(char *save) {
@@ -5001,15 +5032,51 @@ static void collab_command(char *save) {
     if (!strcmp(sub,"allow") || !strcmp(sub,"deny")) {
         char *capname=strtok_r(NULL," \t",&save);
         char *target=strtok_r(NULL," \t",&save);
+        char host[254];
+        const char *stored=NULL;
         CollabCap cap;
-        int ok;
-        if (!capname || !target || strtok_r(NULL," \t",&save)) {
-            log_console("usage: /collab %s <osc|midi> <target>",sub);
+        int ok, bare=0;
+        if (!capname) {
+            log_console("usage: /collab %s <osc|midi|lv2|samples> <target> | <csound|hydra>",sub);
             return;
         }
         cap=collab_cap_named(capname);
-        if ((int)cap>1) {
-            log_console("usage: /collab %s <osc|midi> <target>",sub);
+        if (!collab_cap_known(cap)) {
+            log_console("usage: /collab %s <osc|midi|lv2|samples> <target> | <csound|hydra>",sub);
+            return;
+        }
+        switch (cap) {
+        case COLLAB_CAP_CSOUND:
+        case COLLAB_CAP_HYDRA:
+            if (target) {
+                log_console("usage: /collab %s %s",sub,capname);
+                return;
+            }
+            stored=cap==COLLAB_CAP_CSOUND?"csound":"render";
+            bare=1;
+            break;
+        case COLLAB_CAP_SAMPLES:
+            if (!target || strtok_r(NULL," \t",&save)) {
+                log_console("usage: /collab %s samples <host>",sub);
+                return;
+            }
+            if (!collab_samples_host(target,host,sizeof(host))) {
+                log_console("samples host must be an exact hostname");
+                return;
+            }
+            stored=host;
+            break;
+        case COLLAB_CAP_OSC:
+        case COLLAB_CAP_MIDI_OUT:
+        case COLLAB_CAP_LV2:
+            if (!target || strtok_r(NULL," \t",&save)) {
+                log_console("usage: /collab %s <osc|midi|lv2|samples> <target>",sub);
+                return;
+            }
+            stored=target;
+            break;
+        default:
+            log_console("usage: /collab %s <osc|midi|lv2|samples> <target> | <csound|hydra>",sub);
             return;
         }
         if (!collab_joined()) {
@@ -5017,12 +5084,19 @@ static void collab_command(char *save) {
             return;
         }
         ok=!strcmp(sub,"allow")?
-            collab_allow(cap,collab_room_tag(),target):
-            collab_deny(cap,collab_room_tag(),target);
-        if (ok)
+            collab_allow(cap,collab_room_tag(),stored):
+            collab_deny(cap,collab_room_tag(),stored);
+        if (!ok) {
+            log_console("%s failed",sub);
+            return;
+        }
+        if (!strcmp(sub,"allow") && cap==COLLAB_CAP_HYDRA)
+            log_console("Hydra will run other people's code in your browser for this room");
+        if (bare)
+            snprintf(status_msg,sizeof(status_msg),"%sed %s",sub,capname);
+        else
             snprintf(status_msg,sizeof(status_msg),"%sed %s %s",sub,capname,
-                target);
-        else log_console("%s failed",sub);
+                stored);
         return;
     }
     if (!strcmp(sub,"tempo")) {

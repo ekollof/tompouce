@@ -43,7 +43,15 @@ int collab_nick_check(const char *name, char *err, size_t errlen);
    The test hook forces remote slots open; production never calls it. */
 typedef enum {
     COLLAB_CAP_OSC=0,
-    COLLAB_CAP_MIDI_OUT=1
+    COLLAB_CAP_MIDI_OUT=1,
+    /* Exact target: an LV2 URI, or a managed Carla project file name. */
+    COLLAB_CAP_LV2=2,
+    /* Exact hostname from samples() after URL resolution. */
+    COLLAB_CAP_SAMPLES=3,
+    /* No user-supplied target; stored as "csound". */
+    COLLAB_CAP_CSOUND=4,
+    /* Per-user display choice; stored as "render". */
+    COLLAB_CAP_HYDRA=5
 } CollabCap;
 #ifdef HAVE_COLLAB
 int collab_capability_allowed(uint16_t slot, CollabCap cap,
@@ -60,6 +68,19 @@ void collab_consent_reload(void);
 /* Current room tag for consent scoping (connected URL, else ""). Consent
    never applies without a room. */
 const char *collab_room_tag(void);
+/* 1 when any loaded room slot is remote. samples() consent applies only
+   then; no room, or an all-local room, keeps the ordinary fetch path. */
+int collab_remote_code(void);
+/* Hydra text for music_get_code. Returns 1 whenever a room is loaded,
+   including a filter that copies nothing, so the caller must not fall
+   back to current_code. Joins included slot bodies with newlines and
+   truncates to cap. While any slot is remote and hydra is not granted,
+   remote bodies and slot 0 are omitted. */
+int collab_hydra_source(char *out, size_t cap);
+/* Exact samples() hostname: lowercase letters, digits, dots and hyphens,
+   length 1..253, no leading or trailing dot or hyphen, no "..". Writes
+   the normalized host. Rejects ports, paths and wildcards. */
+int collab_samples_host(const char *in, char *out, size_t cap);
 /* Room owner keypair (section 14.1): load or create rooms/<room>.json
    (0600). The osk never leaves the machine; only opk is registered. */
 int collab_owner_keypair(const char *room_id, uint8_t osk[64],
@@ -384,6 +405,13 @@ static inline int collab_deny(CollabCap cap, const char *room,
 }
 static inline void collab_consent_reload(void) {}
 static inline const char *collab_room_tag(void) { return ""; }
+static inline int collab_remote_code(void) { return 0; }
+static inline int collab_hydra_source(char *out, size_t cap) {
+    (void)out; (void)cap; return 0;
+}
+static inline int collab_samples_host(const char *in, char *out, size_t cap) {
+    (void)in; (void)out; (void)cap; return 0;
+}
 static inline int collab_owner_keypair(const char *room_id, uint8_t osk[64],
     uint8_t opk[32], char *err, size_t errlen) {
     (void)room_id; (void)osk; (void)opk; (void)err; (void)errlen; return 0;

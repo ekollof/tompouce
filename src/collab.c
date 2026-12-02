@@ -225,6 +225,10 @@ int collab_capability_allowed(uint16_t slot, CollabCap cap,
     switch (cap) {
     case COLLAB_CAP_OSC:
     case COLLAB_CAP_MIDI_OUT:
+    case COLLAB_CAP_LV2:
+    case COLLAB_CAP_SAMPLES:
+    case COLLAB_CAP_CSOUND:
+    case COLLAB_CAP_HYDRA:
         break;
     default:
         return 0;
@@ -678,6 +682,14 @@ typedef struct {
 } CollabAllowRoom;
 static CollabAllowRoom collab_allow_osc[COLLAB_ALLOW_ROOMS_MAX];
 static CollabAllowRoom collab_allow_midi[COLLAB_ALLOW_ROOMS_MAX];
+static CollabAllowRoom collab_allow_lv2[COLLAB_ALLOW_ROOMS_MAX];
+static CollabAllowRoom collab_allow_samples[COLLAB_ALLOW_ROOMS_MAX];
+static CollabAllowRoom collab_allow_csound[COLLAB_ALLOW_ROOMS_MAX];
+static CollabAllowRoom collab_allow_hydra[COLLAB_ALLOW_ROOMS_MAX];
+static const CollabCap collab_stored_caps[]={
+    COLLAB_CAP_OSC,COLLAB_CAP_MIDI_OUT,COLLAB_CAP_LV2,
+    COLLAB_CAP_SAMPLES,COLLAB_CAP_CSOUND,COLLAB_CAP_HYDRA
+};
 #define COLLAB_JOIN_HOSTS_MAX 16
 #define COLLAB_JOIN_HOST_MAX 255
 static int collab_join_confirm=1;
@@ -688,6 +700,10 @@ static const char *collab_cap_key(CollabCap cap) {
     switch (cap) {
     case COLLAB_CAP_OSC: return "osc";
     case COLLAB_CAP_MIDI_OUT: return "midi_out";
+    case COLLAB_CAP_LV2: return "lv2";
+    case COLLAB_CAP_SAMPLES: return "samples";
+    case COLLAB_CAP_CSOUND: return "csound";
+    case COLLAB_CAP_HYDRA: return "hydra";
     }
     return NULL;
 }
@@ -695,6 +711,10 @@ static CollabAllowRoom *collab_allow_table(CollabCap cap) {
     switch (cap) {
     case COLLAB_CAP_OSC: return collab_allow_osc;
     case COLLAB_CAP_MIDI_OUT: return collab_allow_midi;
+    case COLLAB_CAP_LV2: return collab_allow_lv2;
+    case COLLAB_CAP_SAMPLES: return collab_allow_samples;
+    case COLLAB_CAP_CSOUND: return collab_allow_csound;
+    case COLLAB_CAP_HYDRA: return collab_allow_hydra;
     }
     return NULL;
 }
@@ -734,13 +754,12 @@ static int collab_consent_has(CollabCap cap, const char *room,
 static int collab_consent_save_json(cJSON *root) {
     cJSON *allow=NULL, *capobj=NULL, *roomobj=NULL;
     int c, i, j;
-    static const CollabCap caps[]={COLLAB_CAP_OSC,COLLAB_CAP_MIDI_OUT};
     if (!root) return 0;
     cJSON_DeleteItemFromObjectCaseSensitive(root,"allow");
     allow=cJSON_CreateObject();
     if (!allow) return 0;
-    for (c=0;c<2;c++) {
-        CollabAllowRoom *table=collab_allow_table(caps[c]);
+    for (c=0;c<(int)(sizeof(collab_stored_caps)/sizeof(collab_stored_caps[0]));c++) {
+        CollabAllowRoom *table=collab_allow_table(collab_stored_caps[c]);
         capobj=cJSON_CreateObject();
         if (!capobj) {
             cJSON_Delete(allow);
@@ -769,7 +788,7 @@ static int collab_consent_save_json(cJSON *root) {
                 return 0;
             }
         }
-        if (!cJSON_AddItemToObject(allow,collab_cap_key(caps[c]),capobj)) {
+        if (!cJSON_AddItemToObject(allow,collab_cap_key(collab_stored_caps[c]),capobj)) {
             cJSON_Delete(capobj);
             cJSON_Delete(allow);
             return 0;
@@ -784,6 +803,10 @@ static int collab_consent_save_json(cJSON *root) {
 static void collab_consent_clear(void) {
     memset(collab_allow_osc,0,sizeof(collab_allow_osc));
     memset(collab_allow_midi,0,sizeof(collab_allow_midi));
+    memset(collab_allow_lv2,0,sizeof(collab_allow_lv2));
+    memset(collab_allow_samples,0,sizeof(collab_allow_samples));
+    memset(collab_allow_csound,0,sizeof(collab_allow_csound));
+    memset(collab_allow_hydra,0,sizeof(collab_allow_hydra));
     collab_join_confirm=1;
     collab_join_host_count=0;
     memset(collab_join_hosts,0,sizeof(collab_join_hosts));
@@ -816,7 +839,6 @@ static void collab_consent_load(void) {
     char *text=NULL;
     cJSON *root=NULL, *allow=NULL;
     int c;
-    static const CollabCap caps[]={COLLAB_CAP_OSC,COLLAB_CAP_MIDI_OUT};
     collab_consent_clear();
     collab_consent_loaded=1;
     if (!collab_json_path(path,sizeof(path))) return;
@@ -831,10 +853,10 @@ static void collab_consent_load(void) {
         cJSON_Delete(root);
         return;
     }
-    for (c=0;c<2;c++) {
-        CollabAllowRoom *table=collab_allow_table(caps[c]);
+    for (c=0;c<(int)(sizeof(collab_stored_caps)/sizeof(collab_stored_caps[0]));c++) {
+        CollabAllowRoom *table=collab_allow_table(collab_stored_caps[c]);
         const cJSON *capobj=cJSON_GetObjectItemCaseSensitive(allow,
-            collab_cap_key(caps[c]));
+            collab_cap_key(collab_stored_caps[c]));
         const cJSON *roomobj=NULL;
         if (!cJSON_IsObject(capobj)) continue;
         cJSON_ArrayForEach(roomobj,capobj) {
@@ -1113,6 +1135,31 @@ int collab_deny(CollabCap cap, const char *room, const char *target) {
 const char *collab_room_tag(void) {
     return collab_url;
 }
+int collab_samples_host(const char *in, char *out, size_t cap) {
+    size_t i, n;
+    int prev_dot=0;
+    if (!in || !out || cap<2) return 0;
+    n=strlen(in);
+    if (!n || n>253 || n>=cap) return 0;
+    if (in[0]=='.' || in[0]=='-' || in[n-1]=='.' || in[n-1]=='-') return 0;
+    for (i=0;i<n;i++) {
+        unsigned char c=(unsigned char)in[i];
+        if (c=='.') {
+            if (prev_dot) return 0;
+            prev_dot=1;
+            out[i]='.';
+            continue;
+        }
+        prev_dot=0;
+        if (c=='-' || isalnum(c)) {
+            out[i]=(char)tolower(c);
+            continue;
+        }
+        return 0;
+    }
+    out[n]=0;
+    return 1;
+}
 int collab_slot_from_id(const char *id) {
     long slot;
     char *end;
@@ -1148,6 +1195,46 @@ typedef struct {
 } CollabRoomSlot;
 static CollabRoomSlot collab_room[COLLAB_ROOM_SLOTS_MAX];
 static int collab_room_n=0;
+int collab_remote_code(void) {
+    int i;
+    for (i=0;i<collab_room_n;i++)
+        if (collab_room[i].remote) return 1;
+    return 0;
+}
+int collab_hydra_source(char *out, size_t cap) {
+    int i, any_remote=0, allow_all;
+    size_t at=0;
+    if (collab_room_n<=0 || !out || cap==0) return 0;
+    for (i=0;i<collab_room_n;i++)
+        if (collab_room[i].remote) any_remote=1;
+    /* Slot 0 is never gated by collab_capability_allowed, so the hydra
+       grant is checked as slot 1 with the stored target "render". */
+    allow_all=!any_remote ||
+        collab_capability_allowed(1,COLLAB_CAP_HYDRA,"render");
+    out[0]=0;
+    for (i=0;i<collab_room_n;i++) {
+        const char *body=collab_room[i].body;
+        size_t n, room;
+        if (!allow_all && (collab_room[i].remote || collab_room[i].slot==0))
+            continue;
+        if (!body || !body[0]) continue;
+        n=strlen(body);
+        if (at>=cap-1) break;
+        room=cap-1-at;
+        if (at) {
+            if (room<1) break;
+            out[at++]='\n';
+            room--;
+        }
+        if (n>room) n=room;
+        if (n) {
+            memcpy(out+at,body,n);
+            at+=n;
+        }
+    }
+    out[at]=0;
+    return 1;
+}
 /* Owner's room-wide solo override (§12.6), from joined/room_updated;
    defined with the session state below. */
 static int collab_solos_off_flag;

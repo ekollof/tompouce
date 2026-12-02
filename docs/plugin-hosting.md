@@ -130,20 +130,23 @@ physical leg.
 
 ## Supported classes and the UI ceiling
 
-Today the supported plugin classes are exactly those the separate Carla process
-supports: LADSPA, DSSI, LV2, VST2, VST3, SF2 and SFZ, plus whatever Wine bridges
-the user has configured. Tompouce itself has no native plugin loader, no `lilv`
-dependency and no VST3 SDK; it neither scans nor instantiates plugins, and it
-never loads plugin code into the engine process. Do not claim native LV2/VST3
-support from the Carla path.
+Managed Carla supports the classes that separate process supports: LADSPA,
+DSSI, LV2, VST2, VST3, SF2 and SFZ, plus whatever Wine bridges the user has
+configured. That path does not load plugin code into the engine. Do not
+describe it as native LV2 or VST3 hosting.
+
+Live LV2 instruments are a separate path. `lilv` reads metadata, and a
+confined worker instantiates the plugin outside the engine. The engine never
+dlopens plugin code. There is no native VST3 loader. See
+[LV2 and Carla implementation details](#lv2-and-carla-implementation-details).
 
 There is no embedded plugin UI. The terminal UI cannot host `suil`/X11 editors,
 and this project does not add a browser-based plugin window. In the zero-code
-path, control happens in Carla's own window (or its project file), not in
-Tompouce's F1–F6 panes or the companion. The planned native LV2 host would expose
-generic parameter sliders only, mapped to the existing slider system; it would
-still have no editor embedding. That is the ceiling by design, not a temporary
-gap to be filled with X11 or browser UI code.
+Carla path, control happens in Carla's own window (or its project file), not in
+Tompouce's F1–F6 panes or the companion. Live LV2 exposes generic controls
+through `.lv2param`, `.lv2preset` and `.lv2state`, mapped onto the existing
+slider system. It still has no editor embedding. That is the ceiling by
+design, not a temporary gap to be filled with X11 or browser UI code.
 
 ## Per-user setup
 
@@ -179,13 +182,20 @@ back to `$XDG_CONFIG_HOME/tompouce/carla`); traversal, symlinks escaping that
 root, non-regular files and files over 512 KiB are rejected. The engine never
 loads plugin code: it starts the fixed `/usr/bin/carla -n <project>` command in
 its own process group (override with an absolute `TOMPOUCE_CARLA` for tests)
-and a background thread waits up to 20 seconds for the project node.
+and a background thread keeps waiting for the project node. After 20 seconds
+it warns once and leaves the process running; only a dead process, transport
+stop or engine shutdown ends the wait.
 
 Once the project node exists, the thread links the engine's existing ALSA MIDI
 output, exposed by PipeWire's Midi-Bridge as
-`Midi-Bridge:<client>:out (capture)`, to `<target>:events-in`. Combine the
-method with `.midi()`; notes, CC, program changes, bend, touch and NRPN then use
-the normal MIDI dispatcher with no separate protocol:
+`Midi-Bridge:<client>:out (capture)`, to `<target>:events-in`. Both ends are
+resolved from one `pw-dump` snapshot and linked by numeric port id, because
+multi-colon names do not survive `pw-link`'s client:port split. A side that
+cannot be resolved keeps its name. Combine the method with `.midi()`; notes,
+CC, program changes, bend, touch and NRPN then use the normal MIDI dispatcher
+with no separate protocol. With no `.midiport()`, that pattern is sent to ALSA
+subscribers so the Midi-Bridge capture actually carries it. An explicit port
+still selects that destination:
 
 ```js
 note("c4 e4 g4").ccn(7).ccv(0.8).midi().carla('sf2.carxp', 'sf2synth')
@@ -227,18 +237,17 @@ Notes on making it work:
   `.gain()` still applies — it scales MIDI velocity (`gain * 0.9 * 127`, so
   `.gain(.9)` plays around velocity 103; out-of-range gain rejects the event
   with a `midi velocity` console warning).
-- A bare `.midi()` sends to the default ALSA destination, which is usually
-  the Midi Through loopback: notes flow (watch with `aseqdump -p 14:0`) but
-  nothing audible happens. Explicit routing is required.
-- The engine links `Midi-Bridge:<client>:out (capture)` to
-  `<target>:events-in` with `pw-link`, but Midi-Bridge nodes for a client
-  typically appear 10–30 seconds after it starts, while the engine gives up
-  after 20 seconds (`CARLA_START_TIMEOUT_MS`) and kills its Carla on failure.
-  Start the engine first, confirm the node with
-  `pw-link -o | grep Midi-Bridge`, then play.
-- `pw-link` cannot resolve multi-colon port names: link by numeric port id
-  instead (resolve both ends with `pw-dump`, then `pw-link <src-id> <dst-id>`)
-  and confirm with `pw-link -l`.
+- A bare `.midi()` with no Carla project sends to the default ALSA
+  destination, which is usually the Midi Through loopback: notes flow (watch
+  with `aseqdump -p 14:0`) but nothing audible happens. `.midi().carla(...)`
+  with no port instead sends to ALSA subscribers, which is the stream
+  Midi-Bridge exposes as `Midi-Bridge:<client>:out (capture)`. An explicit
+  port, such as `.midi('PipeWire')`, still selects that destination.
+- The engine links that capture port to `<target>:events-in` by numeric id
+  from one `pw-dump` snapshot. Midi-Bridge nodes for a new client can take
+  10–30 seconds to appear. The host warns after 20 seconds and keeps waiting;
+  it does not kill a slow Carla. Transport stop and engine shutdown still
+  reap it. Confirm the link with `pw-link -l`.
 - Carla's audio outputs need an explicit route to a sink. The project's
   ExternalPatchbay restores its own links where the endpoints exist; otherwise
   link them by hand, e.g. `pw-link <Carla:output id>
@@ -248,8 +257,8 @@ Notes on making it work:
 - Verify each leg independently: `aseqdump -p 14:0` proves the engine emits
   (note, channel, velocity); `pw-link -l` proves the routes exist;
   `music_health` should report `carla=1/1` once linked (it stays `carla=1/0`
-  while starting and goes silent-failed on timeout — check the console for
-  `carla: starting`, `carla: linked` or `carla: … did not provide …`).
+  while starting). A dead process reports failure. The console shows
+  `carla: … still starting`, `carla: linked` or `carla: … did not provide …`.
   `pw-record` against a tapped sink proves audio end to end.
 
 ## LV2 and Carla implementation details

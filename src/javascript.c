@@ -5,6 +5,7 @@
 #include "midi.h"
 #include "prebake_store.h"
 #include "websamp.h"
+#include "collab.h"
 #include "rational.h"
 #include "signal_wave.h"
 #include <quickjs.h>
@@ -738,9 +739,17 @@ int javascript_prepare_csound_from(JsProgram *p, const cJSON *metadata,
 }
 CsoundProgram *javascript_csound(JsProgram *p) { return p ? p->csound : NULL; }
 static JSValue host_csound(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
-    (void)self;
     JsProgram *p=JS_GetContextOpaque(ctx);
-    if (!p->profile.allow_csound)
+    int csound_ok;
+    (void)self;
+    csound_ok=p->profile.allow_csound;
+#ifdef HAVE_COLLAB
+    /* The !HAVE_COLLAB stub reports every capability allowed, which would
+       skip this deny. The grant is slot 1: slot 0 is never gated. */
+    if (!csound_ok)
+        csound_ok=collab_capability_allowed(1,COLLAB_CAP_CSOUND,"csound");
+#endif
+    if (!csound_ok)
         return room_denied(ctx,"Csound is disabled for room code (see /collab allow)");
     if (!p->loading_allowed || now_seconds()>p->deadline || p->orchestra_calls>=16)
         return JS_ThrowTypeError(ctx,"load Csound only during evaluation (16 loads maximum)");

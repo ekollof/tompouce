@@ -627,6 +627,9 @@ Lv2Worker *lv2_worker_start(const char *plugin_uri, double sample_rate,
         }
         dup2(to_child[0],STDIN_FILENO); dup2(from_child[1],STDOUT_FILENO);
         close(to_child[0]); close(to_child[1]); close(from_child[0]); close(from_child[1]);
+        /* Plugin code keeps only the worker pipes. Inherited engine
+           descriptors (config, tokens, audio) are not part of the job. */
+        closefrom(3);
         if (!getenv("TOMPOUCE_LV2_WORKER_SANITIZE")) {
             int devnull=open("/dev/null",O_WRONLY);
             if (devnull>=0) { dup2(devnull,STDERR_FILENO); close(devnull); }

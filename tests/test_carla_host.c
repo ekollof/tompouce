@@ -57,6 +57,32 @@ int main(void) {
     assert(carla_active_count()==0);
     unlink(project);
     rmdir(root);
+
+    const char *dump=
+        "["
+        "{\"id\":10,\"type\":\"PipeWire:Interface:Node\",\"info\":{\"props\":{\"node.name\":\"Midi-Bridge\"}}},"
+        "{\"id\":11,\"type\":\"PipeWire:Interface:Port\",\"info\":{\"direction\":\"output\",\"props\":{"
+        "\"node.id\":10,\"port.name\":\"Midi-Bridge:tompouce:out (capture)\","
+        "\"port.alias\":\"Midi-Bridge:tompouce:out\"}}},"
+        "{\"id\":12,\"type\":\"PipeWire:Interface:Port\",\"info\":{\"direction\":\"input\",\"props\":{"
+        "\"node.id\":10,\"port.name\":\"Midi-Bridge:tompouce:out (playback)\","
+        "\"port.alias\":\"Midi-Bridge:tompouce:out\"}}},"
+        "{\"id\":20,\"type\":\"PipeWire:Interface:Node\",\"info\":{\"props\":{\"node.name\":\"sf2synth\"}}},"
+        "{\"id\":21,\"type\":\"PipeWire:Interface:Port\",\"info\":{\"direction\":\"input\",\"props\":{"
+        "\"node.id\":20,\"port.name\":\"events-in\",\"port.alias\":[\"other\",\"sf2synth:events-in\"]}}},"
+        "{\"id\":30,\"type\":\"PipeWire:Interface:Node\",\"info\":{\"props\":{\"node.name\":\"solo-out\"}}},"
+        "{\"id\":31,\"type\":\"PipeWire:Interface:Port\",\"info\":{\"direction\":\"output\",\"props\":{"
+        "\"node.id\":30,\"port.name\":\"capture_0\"}}},"
+        "{\"id\":32,\"type\":\"PipeWire:Interface:Port\",\"info\":{\"direction\":\"output\",\"props\":{"
+        "\"node.id\":30,\"port.name\":\"capture_1\"}}}"
+        "]";
+    long source=-1, target=-1;
+    assert(carla_pw_port_ids(dump,
+        "Midi-Bridge:tompouce:out (capture)","sf2synth:events-in",&source,&target));
+    assert(source==11 && target==21);
+    assert(carla_pw_port_ids(dump,"solo-out","missing:events-in",&source,&target));
+    assert(source==-1 && target==-1); /* two outputs: do not guess */
+    assert(!carla_pw_port_ids("{", "a", "b", &source, &target));
     puts("managed Carla project bounds and process lifecycle ok");
     return 0;
 }

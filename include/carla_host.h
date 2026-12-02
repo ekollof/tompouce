@@ -16,5 +16,10 @@ void carla_stop_all(void);
 void carla_shutdown(void);
 int carla_active_count(void);
 int carla_ready_count(void);
+/* Resolve both ends of a PipeWire link from one pw-dump document. A side
+   stays -1 when it is missing or ambiguous. Returns 1 when the document
+   parsed. */
+int carla_pw_port_ids(const char *dump, const char *source, const char *target,
+    long *source_id, long *target_id);
 
 #endif

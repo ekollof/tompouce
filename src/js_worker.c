@@ -368,6 +368,7 @@ JsWorker *js_worker_start(const char *node_path, const char *script_path,
         close(in_pipe[0]); close(in_pipe[1]); close(out_pipe[0]); close(out_pipe[1]);
         int devnull = open("/dev/null", O_WRONLY);
         if (devnull >= 0) { dup2(devnull, STDERR_FILENO); close(devnull); }
+        closefrom(3);
         char *node_argv[] = {node_exe, "--max-old-space-size=256", script, NULL};
         char *native_argv[] = {native_exe, NULL};
         char **argv = native ? native_argv : node_argv;

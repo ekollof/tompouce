@@ -149,6 +149,18 @@ static void test_commit_routing(void) {
         assert(notes[i].note==60+i*2);
     }
     event_queue_clear();
+    assert(track_load_from_code("note(60).midi().carla('patch.carxp','probe')"));
+    schedule_loaded(1);
+    assert(qhead && qhead->ev.midi_only && !strcmp(qhead->ev.midi_port,"*"));
+    event_queue_clear();
+    assert(track_load_from_code("note(60).midi('PipeWire').carla('patch.carxp','probe')"));
+    schedule_loaded(1);
+    assert(qhead && !strcmp(qhead->ev.midi_port,"PipeWire"));
+    event_queue_clear();
+    assert(track_load_from_code("note(60).midi()"));
+    schedule_loaded(1);
+    assert(qhead && qhead->ev.midi_port[0]==0);
+    event_queue_clear();
     assert(track_load_from_code("note(60).midichan(3).midi()"));
     schedule_loaded(1);
     assert(collect_committed(notes,16)==1);

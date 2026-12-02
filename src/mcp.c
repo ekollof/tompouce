@@ -14,6 +14,7 @@
 #include "banks.h"
 #include "songfile.h"
 #include "sounds.h"
+#include "collab.h"
 #include "sound_store.h"
 #include "terminal_graphics.h"
 #include <cjson/cJSON.h>
@@ -818,12 +819,30 @@ void handle_request(cJSON *req) {
             break;
         }
         case TOOL_GET_CODE: {
-            size_t ncode = current_code ? strlen(current_code) : 0;
-            if (ncode + 1 > outcap) ncode = outcap ? outcap - 1 : 0;
-            if (outcap > 0) {
-                if (ncode) memcpy(out, current_code, ncode);
-                out[ncode] = 0;
+            /* In a room this is the Hydra source, never current_code: that
+               buffer can be the unfiltered composite. An empty filter is
+               still a filter. Outside a room, keep the editor buffer. */
+            char probe[1];
+            char *filtered=NULL;
+            const char *src=current_code;
+            size_t ncode;
+            int in_room=collab_hydra_source(probe,sizeof(probe));
+            if (in_room) {
+                filtered=malloc(65536);
+                if (!filtered || !collab_hydra_source(filtered,65536)) {
+                    if (outcap>0) out[0]=0;
+                    free(filtered);
+                    break;
+                }
+                src=filtered;
             }
+            ncode=src?strlen(src):0;
+            if (ncode+1>outcap) ncode=outcap?outcap-1:0;
+            if (outcap>0) {
+                if (ncode && src) memcpy(out,src,ncode);
+                out[ncode]=0;
+            }
+            free(filtered);
             break;
         }
         case TOOL_GET_CONSOLE: {

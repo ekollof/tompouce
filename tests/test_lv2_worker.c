@@ -3,6 +3,8 @@
 #include "js_audio.h"
 #include "live_lv2.h"
 #include "sampler.h"
+#include "collab.h"
+#include "dsp.h"
 #include <cjson/cJSON.h>
 #include <assert.h>
 #include <math.h>
@@ -304,7 +306,47 @@ static void test_engine_resolution(void) {
         frames,energy,(unsigned long long)hash);
 }
 
+/* Remote authorship is the hap id. Slot 0 keeps Carla, LV2 and named
+   outputs. A remote slot loses all three, and preparation must not start
+   a worker for an LV2 sound the local slot can load. */
+static void test_remote_plugins(void) {
+    cJSON *hap, *value;
+    AudioEvent event, remote, local;
+    assert(setenv("TOMPOUCE_OUTPUT_NAMES","speakers",1)==0);
+    hap=cJSON_Parse("{\"begin\":0,\"end\":1,\"value\":{\"id\":\"4/h\",\"note\":60,"
+        "\"s\":\"sawtooth\",\"carlaProject\":\"patch.carxp\",\"carlaTarget\":\"probe\","
+        "\"_out\":\"speakers\"}}");
+    assert(hap && js_audio_event(hap,0,1,&event));
+    assert(event.slot==4 && !event.carla_project[0] && event.out_target==0);
+    cJSON_Delete(hap);
+    hap=cJSON_Parse("{\"begin\":0,\"end\":1,\"value\":{\"note\":60,\"s\":\"sawtooth\","
+        "\"carlaProject\":\"patch.carxp\",\"carlaTarget\":\"probe\",\"_out\":\"speakers\"}}");
+    assert(hap && js_audio_event(hap,0,1,&event));
+    assert(event.slot==0 && !strcmp(event.carla_project,"patch.carxp"));
+    assert(!strcmp(event.carla_target,"probe") && event.out_target==1);
+    cJSON_Delete(hap);
+    value=cJSON_CreateObject();
+    cJSON_AddStringToObject(value,"s","lv2:urn:tompouce:test:midi-synth");
+    cJSON_AddNumberToObject(value,"gain",1);
+    memset(&remote,0,sizeof(remote));
+    dsp_params_init(&remote.dsp); remote.dsp.enabled=1;
+    remote.slot=1; remote.freq=220; remote.duration=.2;
+    remote.smp=-1; remote.wt=-1; remote.smp_speed=1;
+    assert(!js_audio_resolve_sample(&remote,value));
+    assert(remote.live_lv2==0 && remote.smp<0);
+    memset(&local,0,sizeof(local));
+    dsp_params_init(&local.dsp); local.dsp.enabled=1;
+    local.freq=220; local.duration=.2; local.smp=-1; local.wt=-1; local.smp_speed=1;
+    if (js_audio_resolve_sample(&local,value)) {
+        assert(local.live_lv2>0);
+        assert(remote.live_lv2==0);
+    }
+    cJSON_Delete(value);
+    puts("remote LV2 and Carla stay unloaded");
+}
+
 int main(void) {
+    test_remote_plugins();
     test_midi();
     test_midi_timing();
     test_control_metadata();

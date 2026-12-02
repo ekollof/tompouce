@@ -13,6 +13,7 @@
 #include "../src/scheduler.c"
 #include "collab.h"
 #include "track.h"
+#include "websamp.h"
 #define TEST_OWNER_ROOM "mfrggzdfmztwq2lknnwg23tpoo"
 static void run_gen(double now) {
     pthread_mutex_lock(&tracks_lock);
@@ -103,6 +104,19 @@ static void test_consent_store(void) {
     /* Persistence roundtrip through collab.json. */
     assert(collab_deny(COLLAB_CAP_MIDI_OUT,"test-room-osc","hw:1,0"));
     assert(collab_allow(COLLAB_CAP_MIDI_OUT,"test-room-midi","hw:1,0"));
+    assert(collab_allow(COLLAB_CAP_LV2,"test-room-lv2","urn:example:synth"));
+    assert(!collab_capability_allowed(1,COLLAB_CAP_LV2,"urn:example:synth"));
+    assert(collab_allow(COLLAB_CAP_SAMPLES,"test-room-samples","example.com"));
+    assert(collab_allow(COLLAB_CAP_SAMPLES,"test-room-samples","other.example"));
+    assert(collab_allow(COLLAB_CAP_CSOUND,"test-room-csound","csound"));
+    assert(collab_allow(COLLAB_CAP_HYDRA,"test-room-hydra","render"));
+    /* Stored grants do not apply to the empty room tag, and one host
+       does not open another. */
+    assert(!collab_capability_allowed(1,COLLAB_CAP_SAMPLES,"example.com"));
+    assert(!collab_capability_allowed(1,COLLAB_CAP_SAMPLES,"other.example"));
+    assert(!collab_capability_allowed(1,COLLAB_CAP_SAMPLES,"example.com.evil"));
+    assert(!collab_capability_allowed(1,COLLAB_CAP_CSOUND,"csound"));
+    assert(!collab_capability_allowed(1,COLLAB_CAP_HYDRA,"render"));
     snprintf(path,sizeof(path),"%s/tompouce/collab.json",getenv("XDG_CONFIG_HOME"));
     file=fopen(path,"rb");
     assert(file);
@@ -115,6 +129,11 @@ static void test_consent_store(void) {
     fclose(file);
     text[length]=0;
     assert(strstr(text,"\"test-room-midi\"") && strstr(text,"hw:1,0"));
+    assert(strstr(text,"\"lv2\"") && strstr(text,"urn:example:synth"));
+    assert(strstr(text,"\"samples\"") && strstr(text,"example.com"));
+    assert(strstr(text,"other.example") && !strstr(text,"example.com.evil"));
+    assert(strstr(text,"\"csound\"") && strstr(text,"\"hydra\""));
+    assert(strstr(text,"\"render\""));
     free(text);
     collab_consent_reload();
     file=fopen(path,"rb");
@@ -122,11 +141,94 @@ static void test_consent_store(void) {
     fclose(file);
     /* Deny removes the entry again. */
     assert(collab_deny(COLLAB_CAP_MIDI_OUT,"test-room-midi","hw:1,0"));
+    assert(collab_deny(COLLAB_CAP_LV2,"test-room-lv2","urn:example:synth"));
     assert(collab_deny(COLLAB_CAP_OSC,"test-room-osc","127.0.0.1:57120"));
+    assert(collab_deny(COLLAB_CAP_SAMPLES,"test-room-samples","example.com"));
+    assert(collab_deny(COLLAB_CAP_SAMPLES,"test-room-samples","other.example"));
+    assert(collab_deny(COLLAB_CAP_CSOUND,"test-room-csound","csound"));
+    assert(collab_deny(COLLAB_CAP_HYDRA,"test-room-hydra","render"));
     assert(!collab_capability_allowed(1,COLLAB_CAP_OSC,"127.0.0.1:57120"));
     /* Slot 0 is never gated. */
     assert(collab_capability_allowed(0,COLLAB_CAP_OSC,NULL));
     puts("room consent ok");
+}
+/* A remote slot may play ordinary notes. It must not keep a Carla project,
+   an LV2 URI, or a named output: those start local plugin code or reroute
+   the stream. */
+/* samples() is composite-wide, so the gate follows "any remote slot",
+   not the hap slot. Hydra drops remote bodies and slot 0 until the
+   display grant (the test hook stands in for a connected room allow). */
+static void test_hydra_and_samples(void) {
+    char buf[128];
+    char *text;
+    assert(!collab_remote_code());
+    assert(!collab_hydra_source(buf,sizeof(buf)));
+    assert(websamp_fetch_permitted("https://example.com/kick.wav"));
+    assert(collab_room_set_slot(0,"LOCAL0",6,0));
+    assert(collab_room_set_slot(2,"LOCAL2",6,0));
+    assert(!collab_remote_code());
+    assert(collab_hydra_source(buf,sizeof(buf)));
+    assert(strstr(buf,"LOCAL0") && strstr(buf,"LOCAL2"));
+    assert(collab_room_set_slot(1,"REMOTE1",7,1));
+    assert(collab_remote_code());
+    assert(collab_hydra_source(buf,sizeof(buf)));
+    assert(!strcmp(buf,"LOCAL2"));
+    assert(!websamp_fetch_permitted("https://example.com/kick.wav"));
+    assert(!websamp_fetch_permitted("https://other.example/kick.wav"));
+    /* Policy-legal host that must not be contacted. A broken gate would
+       open a socket; .invalid does not answer, and the deny returns first. */
+    text=websamp_fetch_text("https://consent-denied.invalid/a.txt");
+    assert(!text);
+    collab_room_reset();
+    assert(collab_room_set_slot(0,"ONLY0",5,0));
+    assert(collab_room_set_slot(1,"ONLY1",5,1));
+    assert(collab_hydra_source(buf,sizeof(buf)));
+    assert(!buf[0]);
+    collab_capability_set_test(1);
+    assert(websamp_fetch_permitted("https://example.com/kick.wav"));
+    assert(collab_hydra_source(buf,sizeof(buf)));
+    assert(strstr(buf,"ONLY0") && strstr(buf,"ONLY1"));
+    {
+        char tiny[8];
+        assert(collab_hydra_source(tiny,sizeof(tiny)));
+        assert(strlen(tiny)<sizeof(tiny));
+    }
+    collab_capability_set_test(0);
+    assert(!websamp_fetch_permitted("https://example.com/kick.wav"));
+    collab_room_reset();
+    assert(!collab_remote_code());
+    assert(!collab_hydra_source(buf,sizeof(buf)));
+    assert(websamp_fetch_permitted("https://example.com/kick.wav"));
+    puts("hydra and samples consent ok");
+}
+static void test_remote_plugins(void) {
+    char err[256]="";
+    QNode *node;
+    int n=0, remote=0;
+    const char *code=
+        "$: note(60).s('sine').out('speakers').carla('patch.carxp','probe')";
+    double at;
+    setenv("TOMPOUCE_CARLA","/no/such/carla",1);
+    reset("silence");
+    assert(collab_room_set_slot(1,code,strlen(code),1));
+    at=music_cursor_now()+2.0;
+    assert(collab_room_apply(at,1,err,sizeof(err)));
+    assert(!collab_room_slot_error(1));
+    run_ticks(100.5,40);
+    pthread_mutex_lock(&tracks_lock);
+    for (node=qhead;node;node=node->next) {
+        n++;
+        if (node->ev.slot!=1) continue;
+        remote++;
+        assert(!node->ev.carla_project[0]);
+        assert(!node->ev.lv2_uri[0]);
+        assert(node->ev.live_lv2==0);
+        assert(node->ev.out_target==0);
+    }
+    pthread_mutex_unlock(&tracks_lock);
+    assert(remote>0);
+    event_queue_clear();
+    printf("remote plugin gate ok (%d events)\n",n);
 }
 static void test_room_apply(void) {
     char err[256]="";
@@ -242,6 +344,8 @@ static void test_room_reject(void) {
 int main(void) {
     test_slot_from_id();
     test_consent_store();
+    test_hydra_and_samples();
+    test_remote_plugins();
     test_room_apply();
     test_room_last_good();
     test_room_reject();

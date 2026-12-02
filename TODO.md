@@ -1213,7 +1213,8 @@ green, docs updated. Milestones map to brief §19 phases.
       profiles are always sealed, and the director rejects a plaintext
       `body` with `e2e_required`, now covered by a flow wire test).
 - [x] MIDI output target plumbing (done: gate resolves the exact port —
-      `midiport` value, `#N` number, or `broadcast` default — and the flow
+      `midiport` value, `#N` number, `*` for a managed Carla project with no
+      port, or `broadcast` for the default destination — and the flow
       test proves deny-by-default plus allow-`hw:1,0` end to end; caught a
       real test bug where double-quoted mini-parsed strings mangled the
       port).

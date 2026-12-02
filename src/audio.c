@@ -28,6 +28,7 @@
 #include "delay_simd.h"
 #include "live_lv2.h"
 #include "carla_host.h"
+#include "collab.h"
 #ifdef TOMPOUCE_RENDER_PROFILE
 static _Atomic unsigned long long section_voice, section_fx, section_master;
 static unsigned long long audio_cycles(void) {
@@ -2320,6 +2321,20 @@ static int oldest_full_pool_voice(void) {
 
 void audio_trigger_event(AudioEvent *ev) {
     if (!playing && !atomic_load(&reference_mode)) return;
+    /* Last line before a process or a plugin worker. The generator
+       already strips these for a remote slot; this covers any other
+       queue path. */
+    if (ev->slot && ev->carla_project[0] && !collab_capability_allowed(ev->slot,
+            COLLAB_CAP_LV2,ev->carla_project))
+        ev->carla_project[0]=0;
+    if (ev->slot && ev->lv2_uri[0] && !collab_capability_allowed(ev->slot,
+            COLLAB_CAP_LV2,ev->lv2_uri)) {
+        ev->lv2_uri[0]=0;
+        ev->lv2_preset[0]=0;
+        ev->lv2_state[0]=0;
+        ev->lv2_param_count=0;
+        ev->live_lv2=0;
+    }
     if (ev->carla_project[0]) {
         char error[128];
         carla_acquire(ev->carla_project,ev->carla_target,error,sizeof(error));

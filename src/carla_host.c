@@ -228,24 +228,56 @@ static int carla_spawn(CarlaInstance *slot) {
 #define CARLA_PW_DUMP_MAX (2u*1024u*1024u)
 #define CARLA_PW_WAIT_MS 3000
 
-/* Capture bounded stdout of a fixed program with a deadline, without a
-   shell. Returns bytes stored (< cap, NUL-terminated) or -1 on any failure.
-   argv[0] is resolved with the same /usr/bin-then-PATH rule as run_pw_link. */
+/* Fixed absolute locations only. PATH lookup would let the environment
+   choose which pw-dump or pw-link runs. */
+static int helper_program(const char *name, char *out, size_t cap) {
+    const char *dirs[]={"/usr/bin","/usr/local/bin"};
+    int i;
+    for (i=0;i<2;i++) {
+        int n=snprintf(out,cap,"%s/%s",dirs[i],name);
+        if (n>0 && (size_t)n<cap && access(out,X_OK)==0) return 1;
+    }
+    return 0;
+}
+static int spawn_grouped(const char *program, posix_spawn_file_actions_t *actions,
+    char *const argv[], pid_t *pid) {
+    posix_spawnattr_t attributes;
+    int ok;
+    if (posix_spawnattr_init(&attributes)) return 0;
+    ok=!posix_spawnattr_setflags(&attributes,POSIX_SPAWN_SETPGROUP) &&
+        !posix_spawnattr_setpgroup(&attributes,0) &&
+        !posix_spawn(pid,program,actions,&attributes,argv,environ);
+    posix_spawnattr_destroy(&attributes);
+    return ok && *pid>0;
+}
+/* Capture bounded stdout of a fixed absolute program with a deadline,
+   without a shell. Returns bytes stored (< cap, NUL-terminated) or -1.
+   The child is its own process group and inherits no extra descriptors. */
 static long run_capture_output(const char *program, char *const argv[],
     char *out, size_t cap, long timeout_ms) {
-    if (!program || !argv || !out || cap<2 || timeout_ms<=0) return -1;
-    if (access(program,X_OK)!=0) program=argv[0];
-    int fds[2];
+    posix_spawn_file_actions_t actions;
+    int fds[2], devnull=-1, spawned=0;
+    pid_t pid=-1;
+    if (!program || program[0]!='/' || !argv || !out || cap<2 || timeout_ms<=0)
+        return -1;
+    if (access(program,X_OK)!=0) return -1;
     if (pipe2(fds,O_CLOEXEC)!=0) return -1;
-    pid_t pid=fork();
-    if (pid<0) { close(fds[0]); close(fds[1]); return -1; }
-    if (pid==0) {
-        dup2(fds[1],STDOUT_FILENO);
-        close(fds[0]); close(fds[1]);
-        execvp(program,argv);
-        _exit(127);
+    if (posix_spawn_file_actions_init(&actions)) {
+        close(fds[0]); close(fds[1]); return -1;
     }
+    devnull=open("/dev/null",O_RDWR|O_CLOEXEC);
+    spawned=devnull>=0;
+    if (spawned) spawned=!posix_spawn_file_actions_adddup2(&actions,devnull,STDIN_FILENO);
+    if (spawned) spawned=!posix_spawn_file_actions_adddup2(&actions,fds[1],STDOUT_FILENO);
+    if (spawned) spawned=!posix_spawn_file_actions_adddup2(&actions,devnull,STDERR_FILENO);
+#ifdef __GLIBC__
+    if (spawned) spawned=!posix_spawn_file_actions_addclosefrom_np(&actions,3);
+#endif
+    if (spawned) spawned=spawn_grouped(program,&actions,argv,&pid);
+    posix_spawn_file_actions_destroy(&actions);
+    if (devnull>=0) close(devnull);
     close(fds[1]);
+    if (!spawned) { close(fds[0]); return -1; }
     size_t used=0;
     long long deadline=monotonic_ms()+timeout_ms;
     int done=0, failed=0;
@@ -274,6 +306,7 @@ static long run_capture_output(const char *program, char *const argv[],
     close(fds[0]);
     int status=0;
     if (failed) {
+        kill(-pid,SIGKILL);
         kill(pid,SIGKILL);
         while (waitpid(pid,&status,0)<0 && errno==EINTR) {}
         return -1;
@@ -284,6 +317,7 @@ static long run_capture_output(const char *program, char *const argv[],
         if (got==pid) break;
         if (got<0 && errno!=EINTR) break;
         if (monotonic_ms()>deadline) {
+            kill(-pid,SIGKILL);
             kill(pid,SIGKILL);
             while (waitpid(pid,&status,0)<0 && errno==EINTR) {}
             return -1;
@@ -295,74 +329,153 @@ static long run_capture_output(const char *program, char *const argv[],
     return (long)used;
 }
 
-/* Resolve a PipeWire port full name ("node:port") or alias to its numeric
-   id via pw-dump, so multi-colon names (Midi-Bridge:...:... (...)) link
-   reliably. Returns the id or -1 when unresolvable; the caller falls back
-   to names. Bounded, shell-free, and silent on failure. */
-static long pw_port_id(const char *name) {
-    if (!name || !*name) return -1;
-    char *dump=malloc(CARLA_PW_DUMP_MAX+1);
-    if (!dump) return -1;
-    char *argv[]={(char *)"pw-dump",NULL};
-    long bytes=run_capture_output("/usr/bin/pw-dump",argv,dump,
-        CARLA_PW_DUMP_MAX+1,CARLA_PW_WAIT_MS);
-    long id=-1;
-    if (bytes>0) {
-        cJSON *roots=cJSON_Parse(dump);
-        if (cJSON_IsArray(roots)) {
-            const cJSON *item=NULL;
-            cJSON_ArrayForEach(item,roots) {
-                const cJSON *info=cJSON_GetObjectItemCaseSensitive(item,"info");
-                const cJSON *props=info?cJSON_GetObjectItemCaseSensitive(info,"props"):NULL;
-                const cJSON *port=cJSON_GetObjectItemCaseSensitive(props,"port.name");
-                const cJSON *alias=cJSON_GetObjectItemCaseSensitive(props,"port.alias");
-                if ((cJSON_IsString(port) && !strcmp(port->valuestring,name)) ||
-                    (cJSON_IsString(alias) && !strcmp(alias->valuestring,name))) {
-                    const cJSON *pidval=cJSON_GetObjectItemCaseSensitive(item,"id");
-                    if (cJSON_IsNumber(pidval) && pidval->valuedouble>=0 &&
-                        pidval->valuedouble<INT_MAX) id=(long)pidval->valuedouble;
-                    break;
-                }
-            }
-        }
-        cJSON_Delete(roots);
+static int alias_matches(const cJSON *alias, const char *name) {
+    if (cJSON_IsString(alias)) return !strcmp(alias->valuestring,name);
+    if (!cJSON_IsArray(alias)) return 0;
+    const cJSON *item=NULL;
+    cJSON_ArrayForEach(item,alias)
+        if (cJSON_IsString(item) && !strcmp(item->valuestring,name)) return 1;
+    return 0;
+}
+
+static long json_id(const cJSON *item) {
+    const cJSON *id=cJSON_GetObjectItemCaseSensitive(item,"id");
+    if (!cJSON_IsNumber(id) || !isfinite(id->valuedouble) ||
+        id->valuedouble<0 || id->valuedouble>INT_MAX ||
+        id->valuedouble!=floor(id->valuedouble)) return -1;
+    return (long)id->valuedouble;
+}
+
+/* Score one port against a pw-link name. Higher is more specific:
+   4 port.name, 3 alias, 2 node.name:port.name, 1 the node's only
+   graph-output port when the name is the node itself. */
+static int port_score(const cJSON *item, const char *name, const cJSON *nodes) {
+    const cJSON *info=cJSON_GetObjectItemCaseSensitive(item,"info");
+    const cJSON *props=info?cJSON_GetObjectItemCaseSensitive(info,"props"):NULL;
+    const cJSON *port=cJSON_GetObjectItemCaseSensitive(props,"port.name");
+    const cJSON *alias=cJSON_GetObjectItemCaseSensitive(props,"port.alias");
+    if (cJSON_IsString(port) && !strcmp(port->valuestring,name)) return 4;
+    if (alias_matches(alias,name)) return 3;
+    const cJSON *node_id=cJSON_GetObjectItemCaseSensitive(props,"node.id");
+    if (!cJSON_IsNumber(node_id) || !cJSON_IsString(port) || !port->valuestring[0])
+        return 0;
+    char key[32];
+    long node_num=(long)node_id->valuedouble;
+    if (node_num<0 || node_id->valuedouble!=floor(node_id->valuedouble)) return 0;
+    snprintf(key,sizeof(key),"%ld",node_num);
+    const cJSON *node_name=cJSON_GetObjectItemCaseSensitive(nodes,key);
+    if (!cJSON_IsString(node_name) || !node_name->valuestring[0]) return 0;
+    char combined[768];
+    int wrote=snprintf(combined,sizeof(combined),"%s:%s",
+        node_name->valuestring,port->valuestring);
+    if (wrote>0 && (size_t)wrote<sizeof(combined) && !strcmp(combined,name)) return 2;
+    if (strcmp(node_name->valuestring,name)) return 0;
+    const cJSON *direction=cJSON_GetObjectItemCaseSensitive(info,"direction");
+    return cJSON_IsString(direction) && !strcmp(direction->valuestring,"output");
+}
+
+int carla_pw_port_ids(const char *dump, const char *source, const char *target,
+    long *source_id, long *target_id) {
+    if (source_id) *source_id=-1;
+    if (target_id) *target_id=-1;
+    if (!dump || !source || !*source || !target || !*target) return 0;
+    cJSON *roots=cJSON_Parse(dump);
+    if (!cJSON_IsArray(roots)) { cJSON_Delete(roots); return 0; }
+    cJSON *nodes=cJSON_CreateObject();
+    if (!nodes) { cJSON_Delete(roots); return 0; }
+    const cJSON *item=NULL;
+    cJSON_ArrayForEach(item,roots) {
+        const cJSON *type=cJSON_GetObjectItemCaseSensitive(item,"type");
+        if (!cJSON_IsString(type) || !strstr(type->valuestring,"Interface:Node"))
+            continue;
+        long id=json_id(item);
+        const cJSON *info=cJSON_GetObjectItemCaseSensitive(item,"info");
+        const cJSON *props=info?cJSON_GetObjectItemCaseSensitive(info,"props"):NULL;
+        const cJSON *name=cJSON_GetObjectItemCaseSensitive(props,"node.name");
+        if (id<0 || !cJSON_IsString(name) || !name->valuestring[0]) continue;
+        char key[32];
+        snprintf(key,sizeof(key),"%ld",id);
+        cJSON_AddStringToObject(nodes,key,name->valuestring);
     }
+    long best_source=-1, best_target=-1;
+    int source_score=0, target_score=0, source_ties=0, target_ties=0;
+    cJSON_ArrayForEach(item,roots) {
+        const cJSON *type=cJSON_GetObjectItemCaseSensitive(item,"type");
+        if (!cJSON_IsString(type) || !strstr(type->valuestring,"Interface:Port"))
+            continue;
+        long id=json_id(item);
+        if (id<0) continue;
+        int got=port_score(item,source,nodes);
+        if (got>source_score) { best_source=id; source_score=got; source_ties=1; }
+        else if (got && got==source_score) source_ties++;
+        got=port_score(item,target,nodes);
+        if (got>target_score) { best_target=id; target_score=got; target_ties=1; }
+        else if (got && got==target_score) target_ties++;
+    }
+    /* A bare node name is only safe when that node has one graph output. */
+    if (source_id && source_score>1) *source_id=best_source;
+    else if (source_id && source_score==1 && source_ties==1) *source_id=best_source;
+    if (target_id && target_score>1) *target_id=best_target;
+    else if (target_id && target_score==1 && target_ties==1) *target_id=best_target;
+    cJSON_Delete(nodes);
+    cJSON_Delete(roots);
+    return 1;
+}
+
+/* Resolve both ports from one pw-dump so ids cannot be reused between two
+   snapshots. Multi-colon names do not survive pw-link's client:port split. */
+static void pw_port_ids(const char *source, const char *target,
+    long *source_id, long *target_id) {
+    if (source_id) *source_id=-1;
+    if (target_id) *target_id=-1;
+    char *dump=malloc(CARLA_PW_DUMP_MAX+1);
+    char program[64];
+    if (!dump) return;
+    if (!helper_program("pw-dump",program,sizeof(program))) { free(dump); return; }
+    char *argv[]={program,NULL};
+    long bytes=run_capture_output(program,argv,dump,
+        CARLA_PW_DUMP_MAX+1,CARLA_PW_WAIT_MS);
+    if (bytes>0) carla_pw_port_ids(dump,source,target,source_id,target_id);
     free(dump);
-    return id;
 }
 
 static int run_pw_link(const char *source, const char *target, atomic_int *stop) {
     /* Prefer numeric ids: multi-colon display names do not survive pw-link's
-       client:port split, while ids link exactly. Fall back to names. */
+       client:port split, while ids link exactly. An unresolved side keeps
+       its name. */
     char source_id[32], target_id[32];
     const char *source_arg=source, *target_arg=target;
-    long source_num=pw_port_id(source), target_num=pw_port_id(target);
-    if (source_num>=0 && target_num>=0) {
+    long source_num=-1, target_num=-1;
+    pw_port_ids(source,target,&source_num,&target_num);
+    if (source_num>=0) {
         snprintf(source_id,sizeof(source_id),"%ld",source_num);
+        source_arg=source_id;
+    }
+    if (target_num>=0) {
         snprintf(target_id,sizeof(target_id),"%ld",target_num);
-        source_arg=source_id; target_arg=target_id;
+        target_arg=target_id;
     }
-    const char *program="/usr/bin/pw-link";
-    if (access(program,X_OK)) program="pw-link";
+    char program[64];
     posix_spawn_file_actions_t actions;
-    posix_spawnattr_t attributes;
-    if (posix_spawn_file_actions_init(&actions)) return 0;
-    if (posix_spawnattr_init(&attributes)) {
-        posix_spawn_file_actions_destroy(&actions);
-        return 0;
-    }
-    int devnull=open("/dev/null",O_RDWR|O_CLOEXEC);
-    if (devnull<0) {
-        posix_spawnattr_destroy(&attributes);
-        posix_spawn_file_actions_destroy(&actions);
-        return 0;
-    }
-    posix_spawn_file_actions_adddup2(&actions,devnull,STDOUT_FILENO);
-    posix_spawn_file_actions_adddup2(&actions,devnull,STDERR_FILENO);
-    char *argv[]={(char *)program,(char *)source_arg,(char *)target_arg,NULL};
+    int devnull, spawned;
     pid_t pid=-1;
-    int spawned=posix_spawnp(&pid,program,&actions,&attributes,argv,environ)==0;
-    posix_spawnattr_destroy(&attributes);
+    if (!helper_program("pw-link",program,sizeof(program))) return 0;
+    if (posix_spawn_file_actions_init(&actions)) return 0;
+    devnull=open("/dev/null",O_RDWR|O_CLOEXEC);
+    if (devnull<0) {
+        posix_spawn_file_actions_destroy(&actions);
+        return 0;
+    }
+    spawned=!posix_spawn_file_actions_adddup2(&actions,devnull,STDIN_FILENO);
+    if (spawned) spawned=!posix_spawn_file_actions_adddup2(&actions,devnull,STDOUT_FILENO);
+    if (spawned) spawned=!posix_spawn_file_actions_adddup2(&actions,devnull,STDERR_FILENO);
+#ifdef __GLIBC__
+    if (spawned) spawned=!posix_spawn_file_actions_addclosefrom_np(&actions,3);
+#endif
+    {
+        char *argv[]={program,(char *)source_arg,(char *)target_arg,NULL};
+        if (spawned) spawned=spawn_grouped(program,&actions,argv,&pid);
+    }
     posix_spawn_file_actions_destroy(&actions);
     close(devnull);
     if (!spawned || pid<=0) return 0;
@@ -373,6 +486,7 @@ static int run_pw_link(const char *source, const char *target, atomic_int *stop)
         if (got==pid) break;
         if (got<0 && errno!=EINTR) { status=-1; break; }
         if (atomic_load(stop) || monotonic_ms()>deadline) {
+            kill(-pid,SIGKILL);
             kill(pid,SIGKILL);
             while (waitpid(pid,&status,0)<0 && errno==EINTR) {}
             return 0;

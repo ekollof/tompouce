@@ -53,6 +53,9 @@ void websamp_prefetch_stats(int *calls, int *ok);
    samples() call does not change it. Index is the slot, not wrapped. */
 int websamp_github_to_url(const char *spec, int as_json, char *out, int outlen);
 int websamp_url_allowed(const char *url);
+/* 1 when a fetch of url may open a connection. Public-address denial and
+   remote-room samples consent both return 0 before any socket. */
+int websamp_fetch_permitted(const char *url);
 int websamp_resolve(const char *base, const char *rel, char *out, int outlen);
 int websamp_name_count(void);
 int websamp_slot_count(const char *name);

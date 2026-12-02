@@ -18,17 +18,17 @@ through 22 interactive lessons inspired by vimtutor. Press **F2**, enter
 ## Why?
 
 Writing Strudel shouldn't require running a full browser or Electron app.
-Tompouce embeds Strudel's JavaScript runtime in QuickJS and generates audio in C,
+Tompouce embeds Strudel's JavaScript runtime and generates audio in C,
 bringing the editor, sound engine and live visualizations into your terminal.
+Pattern queries use a native V8 worker when that binary is installed beside
+the engine; QuickJS is the fallback.
 The aim is parity with the web REPL: the same patterns, and the same performance
 keys. Native audio does not reproduce every browser waveform or parameter.
 
 - **A small memory footprint.** More RAM stays available for samples, effects
   and other music tools. Effect, room and orbit buffers are allocated only when
-  a session actually uses them: a measured live session (piano plus drums with
-  room and delay, playing) peaked around 66 MiB of resident RAM, and the whole
-  binary reserves 23 MiB of static storage. Usage varies with the composition
-  and loaded samples.
+  a session actually uses them. Usage varies with the composition, the query
+  worker and the loaded samples.
 - **A keyboard-driven workflow.** Write, evaluate, browse sounds and watch patterns
   in one place, with vi editing and your terminal's colors. Ctrl+Enter or Alt+Enter
   evaluates and starts, and Ctrl+. or Alt+. stops, matching the Strudel REPL.
@@ -160,10 +160,9 @@ at a time. F1 remains the Tompouce keybinding reference.
 
 Jam mode — several Tompouces playing together over the network, everyone
 hearing the same mix at the same shared instant — is under active
-development and **isn't close to working yet**. Today you can run the room
-server and watch a client complete the encrypted handshake, set a nickname,
-and stage a program activation; there are no joinable rooms, no shared
-editing, and no roster UI yet.
+development and is not for a live set. Rooms, owner-signed invites and
+shared editing exist. Clock sync, the web invitation pages and the Flok
+bridge are still being built. The wiki page below has the current list.
 
 - The public room server lives at [Bakery](https://bakery.andrath.nl/), with
   setup guides for the intended flow (hosting, joining, nicknames, LAN play).
@@ -636,6 +635,25 @@ AI uses `OPENAI_API_KEY` (and optional `OPENAI_BASE_URL`, `OPENAI_MODEL`). Witho
 ### AI data egress
 When `OPENAI_API_KEY` is set and the network library initializes, the AI prompt **and the current code buffer** are sent to the configured `OPENAI_BASE_URL` endpoint. Do not put secrets in the code buffer. Point `OPENAI_BASE_URL` at a local model if you need to keep data on-host. If curl initialization fails, AI silently falls back to offline templates.
 
+## Headless and daemon mode
+
+The engine can run as a systemd user service and be driven from another
+shell. Audio stays on the machine that runs it. This is a Linux x86_64
+service, not a Raspberry Pi build.
+
+```sh
+python3 scripts/install-daemon.py
+systemctl --user start tompouce-daemon
+python3 scripts/tompoucectl.py --name music_get_status
+python3 scripts/tompoucectl.py --name music_set_code --args '{"code":"note(60).s(\"sine\")"}'
+```
+
+The unit is installed disabled and uses its own token and socket under
+`$XDG_RUNTIME_DIR/tompouce`. It does not touch an interactive session's
+source, playback or audio routing. A one-shot without systemd is
+`tompouce --mcp-socket PATH --code 'note(60).s("sine")'`. Token handling,
+the socket mode and the tool list are in the next section.
+
 ## MCP (external agents)
 
 Run as an MCP server over stdio:
@@ -659,8 +677,8 @@ the MCP capability. TCP rejects HTTP preambles and unauthenticated frames,
 expires unauthenticated connections after two seconds and idle clients after
 ten seconds, and disconnects peers that cannot accept a response promptly.
 
-For an isolated resident instance (testing, a long-lived harness client), use a
-named Unix socket instead of a TCP port:
+For a resident engine on this machine, use a named Unix socket instead of a
+TCP port. The systemd user unit listens on the same kind of socket:
 
 ```sh
 export TOMPOUCE_MCP_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"

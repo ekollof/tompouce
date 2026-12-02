@@ -75,28 +75,48 @@ cd tompouce
       </article>
     </section>
 
-    <section class="points">
-      <h2>Jam together (experimental)</h2>
-      <ul>
-        <li>Jam mode aims to let Tompouces play together over the network at one shared musical instant. It is work in progress and not ready for a live set.</li>
-        <li>The director and client are in the tree; rooms, invites, clock sync and sample sharing are being built incrementally. See the <a href="https://github.com/ekollof/tompouce#jam-together-work-in-progress">current build status</a>.</li>
-        <li>Rooms are designed to be end-to-end encrypted and account-free. The eventual invite landing pages will keep secrets in the URL fragment.</li>
-      </ul>
-      <p class="links">
-        <a class="button" href="https://github.com/ekollof/tompouce#jam-together-work-in-progress">Jam status</a>
-        <a class="button ghost" href="https://bakery.andrath.nl/guides/">Guides</a>
-      </p>
+    <section class="cards">
+      <article>
+        <h2>Learn in the terminal</h2>
+        <p>Strudeltutor is vimtutor for Strudel: 22 lessons inside the client. Press F2 and enter <code>/tutor</code>. Lesson 01 starts silent; change <code>gain(0)</code> to <code>gain(0.5)</code> and press F5.</p>
+        <p class="links"><a class="button ghost" href="https://github.com/ekollof/tompouce/wiki/Live-Coding-and-Strudeltutor">Tutor guide</a></p>
+      </article>
+      <article>
+        <h2>Song mode</h2>
+        <p>F7 plays saved track buffers in order, F8 holds the current track, and F9 is the set list. The same transport is available over MCP.</p>
+      </article>
+      <article>
+        <h2>Hardware</h2>
+        <p><code>midin()</code> and <code>midikeys()</code> read an ALSA keyboard. MIDI clock, start and stop can drive other gear; following an incoming clock is not built. <code>.osc()</code> sends SuperDirt bundles. <code>s('lv2:…')</code> hosts an instrument in a confined worker, and <code>.midi().carla(…)</code> drives a managed Carla project.</p>
+        <p class="links"><a class="button ghost" href="https://github.com/ekollof/tompouce/blob/master/docs/plugin-hosting.md">Plugin hosting</a></p>
+      </article>
+      <article>
+        <h2>Headless</h2>
+        <p>Run the engine as a systemd user service on a Linux x86_64 machine and drive it from another shell with <code>tompoucectl.py</code>. Audio stays on that machine.</p>
+        <p class="links"><a class="button ghost" href="https://github.com/ekollof/tompouce#headless-and-daemon-mode">Daemon setup</a></p>
+      </article>
     </section>
 
     <section class="points">
       <h2>In the terminal</h2>
       <ul>
-        <li>Strudel parity is the target. Patterns run in QuickJS, and the REPL keys match the web editor. Audio is rendered in C.</li>
+        <li>Strudel parity is the target, and the REPL keys match the web editor. Pattern queries use a native V8 worker when that binary is installed beside the engine; QuickJS is the fallback. Audio is rendered in C.</li>
         <li>Write, evaluate and listen in one keyboard-driven session, with vi editing.</li>
-        <li>Output goes through PipeWire, PulseAudio, JACK or ALSA. MIDI notes and controller input use ALSA. <code>.osc()</code> sends timestamped SuperDirt bundles over UDP.</li>
-        <li>Convolution uses AVX2, AVX, SSE2 or portable C, chosen before playback from what the CPU supports.</li>
-        <li>A Chromium companion is optional. The engine keeps running natively.</li>
+        <li>Output goes through PipeWire, PulseAudio, JACK or ALSA. A Chromium companion is optional. The engine keeps running natively.</li>
       </ul>
+    </section>
+
+    <section class="points">
+      <h2>Jam together (work in progress)</h2>
+      <ul>
+        <li>Several Tompouces can share a room. It is early and not for a live set.</li>
+        <li>Rooms, invites and shared editing exist. Clock sync and the web invitation pages are still being built. See the <a href="https://github.com/ekollof/tompouce#jam-together-work-in-progress">current build status</a>.</li>
+        <li>Rooms are end-to-end encrypted and account-free. Invite secrets stay in the URL fragment.</li>
+      </ul>
+      <p class="links">
+        <a class="button ghost" href="https://github.com/ekollof/tompouce#jam-together-work-in-progress">Jam status</a>
+        <a class="button ghost" href="https://bakery.andrath.nl/guides/">Guides</a>
+      </p>
     </section>
   </main>
 

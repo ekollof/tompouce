@@ -22,6 +22,10 @@ See the [MCP setup](https://github.com/ekollof/tompouce/blob/master/README.md#mc
 
 The native backend supports MIDI notes and `midichan` through ALSA output. Check F4 or MCP health for MIDI readiness and the project reference for current startup/device configuration. This is separate from `gm_` synths, which play the web's per-instrument sample packs to audio (FluidSynth is only their offline fallback).
 
+`midin()` reads controller values from a connected ALSA keyboard into a pattern (`cc(0)` is 0..1, and stays 0 when nothing is connected). `midikeys()` plays live notes from that keyboard. Connect a sender with `aconnect`. A missing device is an error for `midikeys`; `midin` without one keeps the default readers.
+
+`midicmd("clock")`, `"start"`, `"stop"` and `"continue"` send MIDI transport to hardware. Following an incoming clock is not implemented. The [JavaScript reference](https://github.com/ekollof/tompouce/blob/master/docs/javascript.md) has the input and transport details.
+
 Use `.midi({midichannel:[1,3]})` to send notes and channel controls to an ordered
 channel list, or `.midi({midichannel:'all'})` for all 16 channels. Duplicates
 remain duplicate sends; an empty list suppresses channel messages. Lists are

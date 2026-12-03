@@ -354,11 +354,36 @@ class InstallerTest(unittest.TestCase):
             self.assertIn('Lobby idle reset: 120s', result.stdout)
             self.assertFalse((Path(root) / 'uncreated').exists())
 
+    def test_director_debug_listen(self):
+        room = 'mbrwwopp2isntkwmqcu6hvzhsm'
+        self.assertEqual(installer.parse_debug_listen('17420'), '127.0.0.1:17420')
+        self.assertEqual(installer.parse_debug_listen('127.0.0.1:17420'), '127.0.0.1:17420')
+        self.assertEqual(installer.parse_debug_listen('localhost:1'), 'localhost:1')
+        self.assertEqual(installer.parse_debug_listen('[::1]:7420'), '::1:7420')
+        for bad in ('', ':', ':8080', '0.0.0.0:1', '192.168.1.1:1',
+                    'example.com:1', '10.0.0.1:1', '[::1]', '::1',
+                    '127.0.0.1:0', '127.0.0.1:65536', '127.0.0.1:x',
+                    'a b', '127.0.0.1:1:2', None, 8080):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                installer.parse_debug_listen(bad)
+        with tempfile.TemporaryDirectory() as root:
+            base = ['bash', 'install.sh', '--director', '--dry-run', '--skip-deps', '--prefix', root + '/uncreated',
+                    '--lobby', f'tokyo={room}', '--debug-listen', '17420']
+            result = subprocess.run(base, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('Debug introspection: 127.0.0.1:17420 (loopback only)', result.stdout)
+            self.assertFalse((Path(root) / 'uncreated').exists())
+            for extra in (['--debug-listen', '0.0.0.0:1'], ['--debug-listen', ':1'],
+                          ['--debug-listen', 'example.com:1'], ['--debug-listen', 'x']):
+                result = subprocess.run(base + extra, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0, extra)
+
     def test_director_templates_render(self):
         root = Path(__file__).resolve().parents[1] / 'packaging/director'
         mapping = {'@BIN@': '/usr/local/bin/tompouce-director', '@LISTEN@': '127.0.0.1:7420',
                    '@STATE_DIR@': '/var/lib/tompouce-director', '@SERVICE_USER@': 'tompouce-director',
-                   '@LOBBY_ARGS@': ' --lobby tokyo=mbrwwopp2isntkwmqcu6hvzhsm --lobby-idle 120'}
+                   '@LOBBY_ARGS@': ' --lobby tokyo=mbrwwopp2isntkwmqcu6hvzhsm --lobby-idle 120',
+                   '@DEBUG_ARGS@': ' --debug-listen 127.0.0.1:17420'}
         for name in installer.DIRECTOR_TEMPLATES:
             text = installer.render_template((root / name).read_text(), mapping)
             self.assertIsNone(re.search(r'@[A-Z_]+@', text), name)
@@ -372,6 +397,7 @@ class InstallerTest(unittest.TestCase):
             target = name + ('.in' if name.endswith('.service') else '')
             text = installer.render_template((root / target).read_text(), mapping)
             self.assertIn('--lobby tokyo=mbrwwopp2isntkwmqcu6hvzhsm --lobby-idle 120', text, name)
+            self.assertIn('--debug-listen 127.0.0.1:17420', text, name)
         with self.assertRaises(ValueError):
             installer.render_template('ExecStart=@BIN@ --x @MISSING@', mapping)
 

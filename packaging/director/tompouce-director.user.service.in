@@ -3,7 +3,7 @@ Description=Tompouce collab director (user)
 
 [Service]
 Type=simple
-ExecStart=@BIN@ --listen @LISTEN@ --state-dir @STATE_DIR@@LOBBY_ARGS@
+ExecStart=@BIN@ --listen @LISTEN@ --state-dir @STATE_DIR@@LOBBY_ARGS@@DEBUG_ARGS@
 NoNewPrivileges=yes
 ProtectSystem=strict
 PrivateTmp=yes

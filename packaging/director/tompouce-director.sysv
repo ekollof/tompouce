@@ -12,7 +12,7 @@
 # prefer the native unit instead of this file.
 
 DAEMON=@BIN@
-ARGS="--listen @LISTEN@ --state-dir @STATE_DIR@@LOBBY_ARGS@"
+ARGS="--listen @LISTEN@ --state-dir @STATE_DIR@@LOBBY_ARGS@@DEBUG_ARGS@"
 # NOTE: $ARGS below is deliberately unquoted so the flags split into
 # separate arguments (quoting it would pass one broken argument).
 USER=@SERVICE_USER@

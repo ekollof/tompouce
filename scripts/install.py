@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import fcntl
 import hashlib
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -39,8 +40,9 @@ DIRECTOR_PACKAGES = {
     'freebsd': ['bash', 'cmake', 'ninja', 'pkgconf', 'libwebsockets', 'libsodium', 'cjson', 'ca-certificates'],
 }
 # Service templates rendered by --director. Placeholders are @BIN@ (installed
-# binary), @LISTEN@, @STATE_DIR@, @SERVICE_USER@ and @LOBBY_ARGS@ (empty or
-# ' --lobby name=id ... --lobby-idle SECONDS'); render_template refuses
+# binary), @LISTEN@, @STATE_DIR@, @SERVICE_USER@, @LOBBY_ARGS@ (empty or
+# ' --lobby name=id ... --lobby-idle SECONDS') and @DEBUG_ARGS@ (empty or
+# ' --debug-listen HOST:PORT'); render_template refuses
 # to write while any @NAME@ placeholder remains.
 DIRECTOR_TEMPLATES = ('tompouce-director.service.in', 'tompouce-director.user.service.in',
                       'tompouce_director.openbsd', 'tompouce_director.freebsd', 'tompouce-director.sysv')
@@ -88,6 +90,38 @@ def lobby_room_ok(value):
             have -= 8
             out += 1
     return out == 16 and have == 2 and (window & 3) == 0
+
+
+def parse_debug_listen(value):
+    """Split --debug-listen [HOST:]PORT, enforcing the loopback-only rule
+    the director itself applies (docs/hosting.md section 10): a bare port
+    binds 127.0.0.1, an explicit host must be numeric loopback or
+    localhost, and anything else fails closed here instead of at boot."""
+    if not isinstance(value, str) or not value or not re.fullmatch(
+            r'[A-Za-z0-9_.\-:\[\]]+', value):
+        raise ValueError(f'invalid debug listen address: {value!r}')
+    if value.count(':') > 1 and not (value.startswith('[') and ']:' in value):
+        raise ValueError(f'invalid debug listen address: {value!r}')
+    host, sep, port = value.rpartition(':') if ':' in value else ('', '', value)
+    if host.startswith('[') and host.endswith(']'):
+        host = host[1:-1]
+    if sep and not host:
+        raise ValueError(f'debug listen must not be a wildcard: {value!r}')
+    if not host:
+        host = '127.0.0.1'
+    try:
+        numeric = ipaddress.ip_address(host)
+    except ValueError:
+        numeric = None
+    if host != 'localhost' and (numeric is None or not numeric.is_loopback):
+        raise ValueError(f'debug listen must be loopback: {value!r}')
+    try:
+        port_nr = int(port)
+    except ValueError:
+        raise ValueError(f'invalid debug listen port: {value!r}')
+    if not 1 <= port_nr <= 65535:
+        raise ValueError(f'invalid debug listen port: {value!r}')
+    return f'{host}:{port_nr}'
 
 
 def parse_lobbies(flags):
@@ -649,6 +683,14 @@ def run_director(args, parser, prefix):
     lobby_args = ''.join(f' --lobby {name}={room}' for name, room in lobbies)
     if lobbies:
         lobby_args += f' --lobby-idle {args.lobby_idle}'
+    debug_args = ''
+    debug_listen_addr = ''
+    if args.debug_listen is not None:
+        try:
+            debug_listen_addr = parse_debug_listen(args.debug_listen)
+        except ValueError as error:
+            parser.error(str(error))
+        debug_args = f' --debug-listen {debug_listen_addr}'
     system = platform.system()
     kind = director_service_kind(args.service, system)
     if system == 'Linux' and kind == 'systemd' and os.geteuid() != 0:
@@ -696,6 +738,8 @@ def run_director(args, parser, prefix):
         print(f'Lobby: {name} = {room}')
     if lobbies:
         print(f'Lobby idle reset: {args.lobby_idle}s')
+    if args.debug_listen is not None:
+        print(f'Debug introspection: {debug_listen_addr} (loopback only)')
     if xxd:
         print(f'xxd override: {xxd}')
     if lws_prefix:
@@ -735,7 +779,7 @@ def run_director(args, parser, prefix):
         directory(binary.parent)
         atomic_bytes(binary, built.read_bytes(), 0o755)
     mapping = {'@BIN@': str(binary), '@LISTEN@': args.listen, '@STATE_DIR@': str(state), '@SERVICE_USER@': user,
-               '@LOBBY_ARGS@': lobby_args}
+               '@LOBBY_ARGS@': lobby_args, '@DEBUG_ARGS@': debug_args}
     rendered = {}
     for name in DIRECTOR_TEMPLATES:
         rendered[name] = render_template((SOURCE / 'packaging/director' / name).read_text(), mapping)
@@ -857,6 +901,7 @@ def main(argv=None):
     parser.add_argument('--lobby', action='append', default=[],
                         help='public lobby as NAME=ID or bare ID (repeatable, max 8; baked into the service files, see docs/hosting.md section 4)')
     parser.add_argument('--lobby-idle', type=int, default=300, help='lobby empty-room reset timeout in seconds (default: 300, range 60..86400)')
+    parser.add_argument('--debug-listen', default=None, help='loopback-only operator introspection listener as [HOST:]PORT (default: off; baked into the service files, see docs/hosting.md section 10)')
     parser.add_argument('--xxd', type=Path, help='xxd binary for asset embedding (default: first xxd on PATH; only "xxd -i -n SYMBOL" is used, so a minimal shim suffices)')
     parser.add_argument('--lws-prefix', type=Path, help='prefix of a hand-built libwebsockets >= 4.5.8 (adds <prefix>/lib/pkgconfig to PKG_CONFIG_PATH and CMAKE_PREFIX_PATH)')
     parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 2, 4), help='parallel build/download jobs, 1..16')

@@ -498,6 +498,14 @@ tompouce-director ... --listen 127.0.0.1:7420 \
 ssh castor curl -s http://127.0.0.1:17420/debug/rooms
 ```
 
+When the director is deployed through `install.sh --director`, bake the
+port in instead of editing the unit afterwards: append
+`--debug-listen 127.0.0.1:17420` to the install invocation (it lands in
+the rendered `daemon_flags`/`ExecStart` via `@DEBUG_ARGS@`; anything but
+numeric loopback or `localhost` is refused at install time, same as the
+director itself). Re-run the installer, restart the service
+(`rcctl restart tompouce_director` on OpenBSD), and re-check both curls.
+
 `GET /debug/rooms` returns every used room with its lobby name (or
 `false`), member ids, certificate roles, listener flags, seconds since
 last activity, used slots, pending invites, epoch, clock/key epochs,

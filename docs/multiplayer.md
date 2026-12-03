@@ -871,7 +871,7 @@ announce/browse round-trip (part of the §17.2 integration family).
 | Binary update payload | 64 KiB |
 | Snapshot payload | 1 MiB per slot on self-hosted directors; capped at `store_slot_bytes` (256 KiB on the public instance, §18.4), so a snapshot always fits the store |
 | JSON nesting depth | 8 |
-| String fields | room id = 26 characters `[a-z2-7]` (opaque); nicks are sealed (≤ 32 bytes inside the seal); reason ≤ 200 bytes |
+| String fields | room id = 26 characters `[a-z2-7]` with zero trailing pad bits (final char in `[aeimquy4]`), so every id decodes to 16 bytes and round-trips through persistence and links; nicks are sealed (≤ 32 bytes inside the seal); reason ≤ 200 bytes |
 | Members per room | 16 |
 | Slots per room | 16 (ids 0–15; 0 = shared) |
 | Rooms per director | 256 self-hosted default, 20000 on the public instance (§18.4) |
@@ -3280,6 +3280,44 @@ overrides of the §18.3 self-hosted defaults above):
 - **Self-hosting remains first-class:** the same binary and a three-line
   config (`listen`, `public_url`, `room_creation`) run a private instance, with
   no public-instance quotas needed. Plaintext debug is available there.
+
+### 18.5 Public lobbies (always-live open rooms)
+
+Four rooms on the public instance are public lobbies: anyone can join,
+no invite, no proof-of-work, no account. They exist so a newcomer can
+make sound with strangers within a minute of installing. Lobbies are
+**plaintext, not end-to-end encrypted** — anyone can join at any time,
+so encryption would protect nothing; treat everything played there as
+public. Clients must warn before joining (TUI notice on the `lobby`
+flag, web banner, and the warning on the bakery lobby list below).
+
+- **Identity.** `--lobby ROOMID` (repeatable, max 8) marks a room id as
+  a lobby; `--lobby-idle SECONDS` sets the empty-room reset timeout
+  (default 300, min 60, max 86400). Lobbies are created at startup and
+  re-created on demand, so they are always joinable.
+- **Open auth.** A signed `auth` with only `room` and `pk`/`sig` joins
+  as a plain editor; no owner proof, no invite, no admission key.
+  `owner: true` on a lobby id is rejected (`lobbies have no owner`),
+  which also squats the id against takeover. There is no owner, so
+  locking, invites, tempo grants, room update/delete and rekey are all
+  refused by the existing owner-only gates.
+- **Reset.** When the last member has left (explicit leave, or a bare
+  disconnect — lobby membership is ephemeral and carries no resume) and
+  the room then idles past the lobby timeout, the director wipes slots,
+  invites and pending state and restarts the room empty under the same
+  id. The lobby slot itself is never reaped. Restarts wipe lobby
+  content the same way.
+- **Protocol.** `joined.room` carries `e2e: 0`, `lobby: true` and
+  `lobby_idle_s`. `e2e: 0` tells the client to send plaintext frames,
+  which the director accepts in lobbies without the global
+  `--allow-plaintext` (still refused everywhere else).
+- **Abuse.** Public by design: flooding is rate-limited per member, but
+  anyone may join and play anything. The operator's recourse is the
+  reset (empty rooms self-clean in minutes) or rotating the lobby ids.
+- **The four bakery lobbies** (also listed on the site with the same
+  warning): `zjyvrutwenxlbn4tg7vm5ltlz4`,
+  `fzeox4piiu52iat4d45cptoggm`, `6sln23hpc3wi2sbdtova463jza`,
+  `im4sbpg6g6mkhszgtqa3tf5wne`.
 
 ## 19. Milestones and acceptance criteria
 

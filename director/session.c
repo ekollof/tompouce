@@ -418,6 +418,48 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
         return;
     }
     room=director_room_find(room_id);
+    if (room ? room->is_lobby : director_room_is_lobby_id(room_id)) {
+        /* Public lobby (§18.4): no owner, no invite, no proof. Anyone
+           with a valid signature joins as a plain editor. Lobbies are
+           plaintext by design, reset when empty and idle, and advertise
+           both facts in `joined` so clients warn. */
+        const cJSON *owner_node=cJSON_GetObjectItemCaseSensitive(
+            (const cJSON *)obj,"owner");
+        DirectorMember *member;
+        unsigned count=0, i;
+        if (!room) {
+            room=director_room_create(room_id,NULL,director_now_us());
+            if (!room) {
+                send_error(s,CP_E_ROOM_FULL,"no room slots",
+                    msg->has_id,msg->id);
+                return;
+            }
+            room->is_lobby=1;
+        }
+        if (owner_node && cJSON_IsTrue(owner_node)) {
+            send_error(s,CP_E_AUTH,"lobbies have no owner",
+                msg->has_id,msg->id);
+            return;
+        }
+        member=director_member_by_pk(room,pk);
+        if (!member) {
+            for (i=0;i<DIRECTOR_MEMBERS_MAX;i++)
+                if (room->members[i].used) count++;
+            if (count>=room->max_members) {
+                send_error(s,CP_E_ROOM_FULL,"room is full",
+                    msg->has_id,msg->id);
+                return;
+            }
+            member=director_member_add(room,pk,0,director_now_us());
+            if (!member) {
+                send_error(s,CP_E_ROOM_FULL,"room is full",
+                    msg->has_id,msg->id);
+                return;
+            }
+        }
+        auth_success(s,room,member,msg);
+        return;
+    }
     {
         const cJSON *node=cJSON_GetObjectItemCaseSensitive(
             (const cJSON *)obj,"owner");
@@ -873,7 +915,12 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
     json_add_cycle(robj,"quantum",room->quantum_num,room->quantum_den);
     cJSON_AddBoolToObject(robj,"locked",room->locked);
     cJSON_AddBoolToObject(robj,"solos_off",room->solos_off);
-    cJSON_AddBoolToObject(robj,"e2e",1);
+    cJSON_AddBoolToObject(robj,"e2e",room->is_lobby?0:1);
+    if (room->is_lobby) {
+        cJSON_AddBoolToObject(robj,"lobby",1);
+        cJSON_AddNumberToObject(robj,"lobby_idle_s",
+            (double)(director_lobby_idle_us()/1000000u));
+    }
     cJSON_AddNumberToObject(robj,"epoch",(double)room->key_epoch);
     if (room->has_opk) {
         cp_b64_encode(room->opk,sizeof(room->opk),opk,sizeof(opk));
@@ -2531,7 +2578,9 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
         return;
     }
     if (hdr.flags&CP_BIN_FLAG_PLAINTEXT) {
-        if (!config->allow_plaintext) {
+        /* Public lobbies are plaintext by design (§18.4); everywhere
+           else plaintext frames need the global --allow-plaintext. */
+        if (!config->allow_plaintext && !s->room->is_lobby) {
             if (director_strike(s->room,s->member,director_now_us())>=3)
                 close_with(s,1008,"plaintext not allowed");
             else
@@ -2746,6 +2795,11 @@ void director_session_closed(DirectorSession *session, int keep_member) {
         DirectorRoom *room=session->room;
         DirectorMember *member=session->member;
         unsigned slot;
+        /* Lobby membership is ephemeral by design: re-auth is free
+           (open auth, no proof), so a disconnect is a leave. Without
+           this the 10-minute resume window would hold the room
+           non-empty long past the lobby idle timeout. */
+        if (room->is_lobby) keep_member=0;
         for (slot=0;slot<DIRECTOR_SLOTS_MAX;slot++) {
             DirectorSlot *state=&room->slots[slot];
             if (state->snapshot_req_pending &&
@@ -2819,7 +2873,27 @@ void director_sweep_rooms(uint64_t now_us) {
                 room->dirty=1;
             }
         }
-        /* Reclaim memberless rooms (anonymous squats, abandoned lobbies):
+        if (room->is_lobby) {
+            /* Public lobbies are never reclaimed: once the last member
+               has left and the room idles past the lobby timeout, the
+               room resets to a fresh empty lobby under the same id, so
+               it stays joinable at all times. */
+            if (director_lobby_idle_due(room,now_us,
+                director_lobby_idle_us())) {
+                unsigned s;
+                for (s=0;s<DIRECTOR_SESSIONS_MAX;s++) {
+                    DirectorSession *st=sessions[s];
+                    if (st && st->room==room) {
+                        st->room=NULL;
+                        st->member=NULL;
+                        close_with(st,1000,"lobby reset");
+                    }
+                }
+                director_room_reset_lobby(room,now_us);
+            }
+            continue;
+        }
+        /* Reclaim memberless rooms (anonymous squats):
            section 18.4 deletes unused rooms, so the table cannot fill. */
         if (director_room_expired(room,now_us)) {
             unsigned s;

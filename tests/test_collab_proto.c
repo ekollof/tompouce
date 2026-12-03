@@ -98,8 +98,8 @@ static void test_control_reject(void) {
 }
 static void test_fields(void) {
     CpMsg msg={0};
-    const char *text="{\"t\":\"auth\",\"room\":\"abcdefghijklmnopqrstuvwxyz\","
-        "\"n\":[513,2],\"bad\":[1,3],\"f\":1.5,\"b\":true}";
+    const char *text="{\"t\":\"auth\",\"room\":\"abcdefghijklmnopqrstuvwxya\","
+        "\"n\":[513,2],\"bad\":[1,3],\"f\":1.5,\"b\":true,\"pad\":\"abcdefghijklmnopqrstuvwxyz\"}";
     const char *room=NULL, *missing=NULL;
     uint64_t num=0;
     unsigned den=0;
@@ -109,6 +109,8 @@ static void test_fields(void) {
     assert(cp_get_room_id(msg.owned,"room",&room));
     assert(!cp_get_room_id(msg.owned,"absent",&missing));
     assert(!cp_get_room_id(msg.owned,"f",&missing));
+    /* Nonzero trailing pad bits are rejected even with a clean alphabet. */
+    assert(!cp_get_room_id(msg.owned,"pad",&missing));
     assert(cp_get_cycle(msg.owned,"n",&num,&den) && num==513 && den==2);
     assert(!cp_get_cycle(msg.owned,"bad",&num,&den));
     assert(!cp_get_cycle(msg.owned,"f",&num,&den));

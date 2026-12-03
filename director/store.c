@@ -203,6 +203,7 @@ int director_store_save(const DirectorRoom *room) {
     }
     cJSON_AddNumberToObject(root,"key_epoch",(double)room->key_epoch);
     cJSON_AddNumberToObject(root,"eval_seq",(double)room->eval_seq);
+    cJSON_AddBoolToObject(root,"lobby",room->is_lobby?1:0);
     {
         cJSON *epoch=cJSON_CreateArray();
         if (!epoch) goto done;
@@ -499,6 +500,9 @@ static int store_load_room(const char *room_id, const char *path,
     room->key_epoch=v;
     if (!store_get_u64(root,"eval_seq",&v,9007199254740992ULL)) goto done;
     room->eval_seq=v;
+    /* Absent on pre-lobby files; a missing flag means a normal room. */
+    item=cJSON_GetObjectItemCaseSensitive(root,"lobby");
+    room->is_lobby=cJSON_IsTrue(item);
     {
         const cJSON *clock=cJSON_GetObjectItemCaseSensitive(root,"clock");
         const cJSON *c, *den_item;

@@ -1,6 +1,7 @@
 #include "collab_proto.h"
 #include <cjson/cJSON.h>
 #include <math.h>
+#include <sodium.h>
 #include <string.h>
 typedef struct { const char *name; CpType type; } CpTypeName;
 static const CpTypeName type_names[] = {
@@ -147,14 +148,15 @@ int cp_get_string(const void *obj, const char *key, const char **value,
 }
 int cp_get_room_id(const void *obj, const char *key, const char **value) {
     const char *text;
-    size_t i;
+    uint8_t raw[16];
+    size_t outlen=0;
     if (!cp_get_string(obj,key,&text,CP_ROOM_ID_LEN)) return 0;
     if (strlen(text)!=CP_ROOM_ID_LEN) return 0;
-    for (i=0;i<CP_ROOM_ID_LEN;i++) {
-        char c=text[i];
-        int lower=c>='a' && c<='z', digit=c>='2' && c<='7';
-        if (!lower && !digit) return 0;
-    }
+    /* Strict base32: lowercase alphabet with zero trailing pad bits, so
+       every accepted id round-trips through persistence and links. */
+    if (!cp_b32_decode(text,raw,sizeof(raw),&outlen) || outlen!=sizeof(raw))
+        return 0;
+    sodium_memzero(raw,sizeof(raw));
     *value=text;
     return 1;
 }

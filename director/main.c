@@ -127,7 +127,7 @@ static void usage(const char *program) {
         "usage: %s [--listen [HOST:]PORT] [--admission-key-file PATH]\n"
         "       [--state-dir DIR] [--cert PATH --key PATH]\n"
         "       [--client-ca PATH] [--insecure-lan] [--allow-plaintext]\n"
-        "       [--version]\n"
+        "       [--lobby ROOMID] [--lobby-idle SECONDS] [--version]\n"
         "\n"
         "  --listen            bind address, default 127.0.0.1:7420\n"
         "  --admission-key-file  32-byte admission key for LAN bootstrap\n"
@@ -146,6 +146,11 @@ static void usage(const char *program) {
         "  --insecure-lan      allow plaintext on a non-loopback bind (warns\n"
         "                      every minute; intended for explicit LAN mode)\n"
         "  --allow-plaintext   accept binary frames with the plaintext bit\n"
+        "  --lobby ROOMID      public lobby room (26-char base32 id, always\n"
+        "                      live, open auth, plaintext; repeatable, max 8)\n"
+        "  --lobby-idle SECONDS\n"
+        "                      wipe an empty lobby after this long idle\n"
+        "                      (default 300, min 60, max 86400)\n"
         "  --version           print the version and exit\n",
         program);
 }
@@ -257,6 +262,25 @@ int main(int argc, char **argv) {
             config.allow_plaintext=1;
             continue;
         }
+        if (!strcmp(argv[i],"--lobby") && i+1<argc) {
+            if (!director_lobby_add(argv[++i])) {
+                fprintf(stderr,"tompouce-director: bad --lobby id "
+                    "(26-char base32, max 8)\n");
+                return 1;
+            }
+            continue;
+        }
+        if (!strcmp(argv[i],"--lobby-idle") && i+1<argc) {
+            char *end=NULL;
+            unsigned long idle=strtoul(argv[++i],&end,10);
+            if (!end || *end || idle<60 || idle>86400) {
+                fprintf(stderr,"tompouce-director: --lobby-idle takes "
+                    "60..86400 seconds\n");
+                return 1;
+            }
+            director_lobby_set_idle((uint64_t)idle*1000000u);
+            continue;
+        }
         if (!strcmp(argv[i],"--blob-store")) {
             config.blob_store=1;
             continue;
@@ -359,6 +383,7 @@ int main(int argc, char **argv) {
         fprintf(stderr,"tompouce-director: warning: plaintext non-loopback "
             "listener enabled by --insecure-lan\n");
     director_store_load_all();
+    director_lobbies_reconcile(director_now_us());
     service_context=context;
     lws_sul_schedule(context,0,&sweep_sul,sweep_cb,1000000u);
     while (!stop_service) {

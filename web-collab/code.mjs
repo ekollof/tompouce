@@ -16,7 +16,7 @@ function add(key, value) {
 async function unwrap(code, passphrase, reply) {
   const kdf=reply?.kdf;
   if (!kdf || kdf.alg!=='argon2id13' || !kdf.salt || !reply.w ||
-      !reply.room || !/^[a-z2-7]{26}$/.test(reply.room) ||
+      !reply.room || !/^[a-z2-7]{25}[aeimquy4]$/.test(reply.room) ||
       !Number.isInteger(kdf.memlimit) || !Number.isInteger(kdf.ops) ||
       kdf.memlimit<MEM_MIN || kdf.memlimit>MEM_MAX ||
       kdf.ops<1 || kdf.ops>10)

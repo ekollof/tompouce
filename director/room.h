@@ -160,6 +160,11 @@ typedef struct {
     double next_cps;
     DirectorMember members[DIRECTOR_MEMBERS_MAX];
     DirectorSlot slots[DIRECTOR_SLOTS_MAX];
+    /* Public lobby (§18.4): always live, open auth, plaintext, wiped when
+       the last member has left and the room idles past the lobby timeout.
+       Set at startup from --lobby ids (and persisted); never destroyed by
+       the memberless-room sweep, only reset. */
+    int is_lobby;
     DirectorInvite invites[DIRECTOR_INVITES_MAX];
     DirectorPendingRekey pending_rekey;
     uint64_t created_us;
@@ -197,6 +202,15 @@ void director_room_destroy(DirectorRoom *room);
 /* True when a used room has no members and has been memberless longer
    than DIRECTOR_ROOM_IDLE_US: its slot can be destroyed and reused. */
 int director_room_expired(const DirectorRoom *room, uint64_t now_us);
+int director_lobby_idle_due(const DirectorRoom *room, uint64_t now_us,
+    uint64_t idle_us);
+void director_room_reset_lobby(DirectorRoom *room, uint64_t now_us);
+#define DIRECTOR_LOBBIES_MAX 8
+int director_lobby_add(const char *id);
+void director_lobby_set_idle(uint64_t idle_us);
+uint64_t director_lobby_idle_us(void);
+int director_room_is_lobby_id(const char *id);
+void director_lobbies_reconcile(uint64_t now_us);
 /* Member slots: 0..members-1, stable while used. */
 DirectorMember *director_member_add(DirectorRoom *room, const uint8_t *pk,
     int is_owner, uint64_t now_us);

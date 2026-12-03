@@ -146,6 +146,26 @@ automatically:
   [--state-dir /var/lib/tompouce-director] [--service auto]
 ```
 
+Public lobbies (§18.4) are extra flags on the same binary, not
+installer options (add them to the service file's `ExecStart` line or
+restart the director with them):
+
+```
+tompouce-director --listen 127.0.0.1:7420 \
+  --state-dir /var/lib/tompouce-director \
+  --lobby zjyvrutwenxlbn4tg7vm5ltlz4 \
+  --lobby fzeox4piiu52iat4d45cptoggm \
+  --lobby 6sln23hpc3wi2sbdtova463jza \
+  --lobby im4sbpg6g6mkhszgtqa3tf5wne \
+  --lobby-idle 300
+```
+
+`--lobby ROOMID` is repeatable (max 8, 26-char base32 with zero pad
+bits — the strict form in §7.1, which the installer and the join
+validation enforce); `--lobby-idle SECONDS` is the empty-room reset
+timeout (default 300, 60–86400). Lobbies are plaintext and reset when
+empty and idle — see §18.5 before exposing them.
+
 `--service` takes `systemd`, `systemd-user`, `openbsd`, `freebsd`,
 `sysv` or `none` (`auto` picks by platform; a non-root Linux install
 falls back to the user unit). System locations are only written as root;

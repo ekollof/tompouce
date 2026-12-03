@@ -3,8 +3,8 @@
   "files": {
     "join.js": {
       "path": "/j/dist/join.js",
-      "integrity": "sha384-ZP5g8VhfLDFJY7stESdDwQF6x8pOCbEbrpsbmGEaVohQDq3JkmN+N3ukSFbWv67K",
-      "bytes": 3992
+      "integrity": "sha384-LxPCD0txecG7KE1edh/3DrGCb48gIjtqoLTJlzHl3nZDX75Bm/INv8ySU7JL6iyN",
+      "bytes": 4002
     },
     "qr.js": {
       "path": "/j/dist/qr.js",
@@ -13,8 +13,8 @@
     },
     "code.js": {
       "path": "/j/dist/code.js",
-      "integrity": "sha384-0m72RpcuttV1Y+905tuPHKV4yn7VnhMA8OrI4WF9RLoSV/KE+QBh+uq74zoMWSCP",
-      "bytes": 1109205
+      "integrity": "sha384-REM2bokEs7n4S0RlL5sMibypVqMtXs2Gs8siXTNXAHWWGAMUuHTnN8RDnPpTSRot",
+      "bytes": 1109225
     },
     "create.js": {
       "path": "/j/dist/create.js",
@@ -23,8 +23,8 @@
     },
     "owner.js": {
       "path": "/j/dist/owner.js",
-      "integrity": "sha384-X5cJbCtQAMwL2P6RUu3l+zbMgXdxBkViIKToNvwgEAexv8xkQ+T1Ib1pl2BYe2mU",
-      "bytes": 1110375
+      "integrity": "sha384-qJgRXMo5+8ty+F5xAAyNTTjOyZweshYyMN3zkkos181/yFL/L9ameV/puYQP0eOb",
+      "bytes": 1110385
     },
     "join.css": {
       "path": "/j/dist/join.css",
@@ -33,7 +33,7 @@
     },
     "join.html": {
       "path": "/j/dist/join.html",
-      "integrity": "sha384-HgknpWJAiiDHKuDtI3fcz/F3RFAByJzSvZpmU4Rrmz9hg2cvT5tn6aMqh0CnduiT",
+      "integrity": "sha384-RWk4m7LTjaeusrzA+S3NW6WvN7h6Bwl6PUIV+FLyM9l0vsA3FdVcf22+iD2jxkmJ",
       "bytes": 1838
     },
     "create.html": {
@@ -43,7 +43,7 @@
     },
     "owner.html": {
       "path": "/j/dist/owner.html",
-      "integrity": "sha384-dAqypruYhq8EUUxNjqU6lbgy1aRkEsz+Pnt8FlfM0Fb8rzietN43oJvWHpKcyI1W",
+      "integrity": "sha384-3pcTeSD9gyaOk3cPCtKZ+IQYetwgbV66gZRLVtNk1sDfZmXPHUuc9PCb2StK3PE8",
       "bytes": 1070
     },
     "licenses.txt": {

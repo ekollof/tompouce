@@ -1,7 +1,9 @@
 #include "room.h"
 #include "blob_store.h"
+#include "collab_proto.h"
 #include <math.h>
 #include <sodium.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -88,6 +90,118 @@ int director_room_expired(const DirectorRoom *room, uint64_t now_us) {
         if (room->members[i].used) return 0;
     return now_us>=room->active_us &&
         now_us-room->active_us>DIRECTOR_ROOM_IDLE_US;
+}
+/* A lobby room is due for a reset once it is memberless and has sat
+   empty past the lobby idle timeout. Pure predicate for the sweep and
+   the unit test; the sweep performs the reset. */
+int director_lobby_idle_due(const DirectorRoom *room, uint64_t now_us,
+    uint64_t idle_us) {
+    unsigned i;
+    if (!room || !room->used || !room->is_lobby || !idle_us) return 0;
+    for (i=0;i<DIRECTOR_MEMBERS_MAX;i++)
+        if (room->members[i].used) return 0;
+    return now_us>=room->active_us && now_us-room->active_us>idle_us;
+}
+/* Wipe a lobby room back to a fresh empty room under the same id: free
+   all slot, member, invite and rekey state, drop its blobs, restart the
+   clock and epochs. The slot stays claimed so the lobby is always live
+   and joinable, including across the reset itself. */
+void director_room_reset_lobby(DirectorRoom *room, uint64_t now_us) {
+    unsigned slot, k;
+    char id[27];
+    if (!room || !room->used) return;
+    memcpy(id,room->id,sizeof(id));
+    for (slot=0;slot<DIRECTOR_SLOTS_MAX;slot++) {
+        DirectorSlot *state=&room->slots[slot];
+        free(state->snapshot.data);
+        free(state->name_enc);
+        free(state->last_enc);
+        if (state->log) {
+            for (k=0;k<state->log_count;k++)
+                free(state->log[(state->log_start+k)%DIRECTOR_LOG_CAP].data);
+            free(state->log);
+        }
+    }
+    memset(room,0,sizeof(*room));
+    memcpy(room->id,id,sizeof(id));
+    room->used=1;
+    room->is_lobby=1;
+    room->epoch_num=0;
+    room->epoch_den=1;
+    room->epoch_us=now_us;
+    room->epoch_cps=0.5;
+    room->running=0;
+    room->active_us=now_us;
+    room->created_us=now_us;
+    room->quantum_num=0;
+    room->quantum_den=1;
+    room->max_members=DIRECTOR_MEMBERS_MAX;
+    room->dirty=1;
+    /* Ciphertext blobs die with the reset: post-reset history starts clean. */
+    director_blob_drop_room(id);
+}
+/* Public lobbies (§18.4): room ids from --lobby, wiped when the last
+   member has left and the room idles past lobby_idle_us (default 5 min).
+   The sweep never destroys them, only resets; auth stays open. */
+#define DIRECTOR_LOBBIES_MAX 8
+static char lobby_ids[DIRECTOR_LOBBIES_MAX][27];
+static unsigned n_lobbies=0;
+static uint64_t lobby_idle_us=300u*1000000u;
+int director_lobby_add(const char *id) {
+    uint8_t raw[16];
+    size_t outlen=0;
+    unsigned i;
+    if (!id || strlen(id)!=26) return 0;
+    /* Strict base32 so every configured lobby is actually joinable:
+       the protocol and the store both require zero trailing pad bits. */
+    if (!cp_b32_decode(id,raw,sizeof(raw),&outlen) || outlen!=sizeof(raw))
+        return 0;
+    sodium_memzero(raw,sizeof(raw));
+    for (i=0;i<n_lobbies;i++)
+        if (!strcmp(lobby_ids[i],id)) return 1;
+    if (n_lobbies>=DIRECTOR_LOBBIES_MAX) return 0;
+    memcpy(lobby_ids[n_lobbies],id,27);
+    n_lobbies++;
+    return 1;
+}
+void director_lobby_set_idle(uint64_t idle_us) {
+    if (idle_us) lobby_idle_us=idle_us;
+}
+uint64_t director_lobby_idle_us(void) {
+    return lobby_idle_us;
+}
+int director_room_is_lobby_id(const char *id) {
+    unsigned i;
+    if (!id) return 0;
+    for (i=0;i<n_lobbies;i++)
+        if (!strcmp(lobby_ids[i],id)) return 1;
+    return 0;
+}
+/* Bring the live table in line with the configured lobby set: missing
+   lobbies are created fresh, present ones are re-flagged and wiped to a
+   clean start, and rooms that stopped being lobbies keep their content
+   but lose the flag. Runs once after the store load. */
+void director_lobbies_reconcile(uint64_t now_us) {
+    unsigned r, i;
+    for (i=0;i<n_lobbies;i++) {
+        DirectorRoom *room=director_room_find(lobby_ids[i]);
+        if (!room) {
+            room=director_room_create(lobby_ids[i],NULL,now_us);
+            if (!room) {
+                fprintf(stderr,"tompouce-director: no room slot for lobby %s\n",
+                    lobby_ids[i]);
+                continue;
+            }
+        }
+        room->is_lobby=1;
+        director_room_reset_lobby(room,now_us);
+    }
+    for (r=0;r<DIRECTOR_ROOMS_MAX;r++) {
+        DirectorRoom *room=director_room_at(r);
+        if (room && room->used && room->is_lobby &&
+            !director_room_is_lobby_id(room->id))
+            room->is_lobby=0;
+    }
 }
 DirectorMember *director_member_add(DirectorRoom *room, const uint8_t *pk,
     int is_owner, uint64_t now_us) {

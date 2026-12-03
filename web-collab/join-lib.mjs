@@ -89,7 +89,7 @@ export function parseLink(href) {
   } else {
     if (decode64url(params.get('o')).length !== 32 ||
         decode64url(params.get('i')).length !== 64 ||
-        !/^[a-z2-7]{26}$/.test(params.get('n')))
+        !/^[a-z2-7]{25}[aeimquy4]$/.test(params.get('n')))
       throw new Error('bad invite fields');
   }
   const authority = port === 443 ? host : `${host}:${port}`;

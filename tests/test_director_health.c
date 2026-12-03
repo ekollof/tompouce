@@ -47,12 +47,12 @@ int main(void) {
         ln=director_web_lobbies(lbody,sizeof(lbody));
         assert(ln>0 && ln<sizeof(lbody));
         assert(!strcmp(lbody,"{\"lobbies\":[]}"));
-        assert(director_lobby_add("oven","aaaaaaaaaaaaaaaaaaaaaaaaaa")==1);
-        assert(director_lobby_add("crust","mbrwwopp2isntkwmqcu6hvzhsm")==1);
+        assert(director_lobby_add("tokyo","aaaaaaaaaaaaaaaaaaaaaaaaaa")==1);
+        assert(director_lobby_add("paris","mbrwwopp2isntkwmqcu6hvzhsm")==1);
         ln=director_web_lobbies(lbody,sizeof(lbody));
         assert(ln>0 && ln<sizeof(lbody));
-        assert(!strcmp(lbody,"{\"lobbies\":[{\"name\":\"oven\",\"room\":"
-            "\"aaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"name\":\"crust\",\"room\":"
+        assert(!strcmp(lbody,"{\"lobbies\":[{\"name\":\"tokyo\",\"room\":"
+            "\"aaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"name\":\"paris\",\"room\":"
             "\"mbrwwopp2isntkwmqcu6hvzhsm\"}]}"));
         assert(director_web_lobbies(lbody,16)==0);
         assert(director_web_lobbies(NULL,sizeof(lbody))==0);

@@ -3319,10 +3319,10 @@ flag, web banner, and the warning on the bakery lobby list below).
   reset (empty rooms self-clean in minutes) or rotating the lobby ids.
 - **The four bakery lobbies** (also listed on the site with the same
   warning), all with the 5-minute reset:
-  `oven` = `zjyvrutwenxlbn4tg7vm5ltlz4`,
-  `crust` = `fzeox4piiu52iat4d45cptoggm`,
-  `crumb` = `6sln23hpc3wi2sbdtova463jza`,
-  `hearth` = `im4sbpg6g6mkhszgtqa3tf5wne`.
+  `tokyo` = `zjyvrutwenxlbn4tg7vm5ltlz4`,
+  `paris` = `fzeox4piiu52iat4d45cptoggm`,
+  `cairo` = `6sln23hpc3wi2sbdtova463jza`,
+  `lima` = `im4sbpg6g6mkhszgtqa3tf5wne`.
 
 ## 19. Milestones and acceptance criteria
 

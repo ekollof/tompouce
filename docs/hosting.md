@@ -153,10 +153,10 @@ restart the director with them):
 ```
 tompouce-director --listen 127.0.0.1:7420 \
   --state-dir /var/lib/tompouce-director \
-  --lobby oven=zjyvrutwenxlbn4tg7vm5ltlz4 \
-  --lobby crust=fzeox4piiu52iat4d45cptoggm \
-  --lobby crumb=6sln23hpc3wi2sbdtova463jza \
-  --lobby hearth=im4sbpg6g6mkhszgtqa3tf5wne \
+  --lobby tokyo=zjyvrutwenxlbn4tg7vm5ltlz4 \
+  --lobby paris=fzeox4piiu52iat4d45cptoggm \
+  --lobby cairo=6sln23hpc3wi2sbdtova463jza \
+  --lobby lima=im4sbpg6g6mkhszgtqa3tf5wne \
   --lobby-idle 300
 ```
 

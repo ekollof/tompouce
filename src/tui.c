@@ -743,10 +743,9 @@ static int editor_delta_count(const cJSON *item, size_t *value) {
     *value=(size_t)v;
     return 1;
 }
-/* Applies one accumulated Yjs delta array. A validation pass precedes any
+/* Applies one Yjs delta array. A validation pass precedes any
    buffer mutation, so malformed operations cannot leave a partial edit. */
-static int editor_apply_delta_json(const char *json) {
-    cJSON *ops=cJSON_Parse(json?json:"");
+static int editor_apply_delta(const cJSON *ops) {
     const cJSON *item=NULL;
     char *content=NULL;
     size_t len, pos=0;
@@ -798,7 +797,6 @@ static int editor_apply_delta_json(const char *json) {
     ok=1;
 done:
     free(content);
-    cJSON_Delete(ops);
     if (!ok) snprintf(status_msg,sizeof(status_msg),"invalid remote edit");
     return ok;
 }
@@ -4500,6 +4498,16 @@ static void collab_editor_load_slot(int slot) {
     editor_bypass_readonly--;
     free(collab_shadow);
     collab_shadow=text;
+    /* The replaced buffer already shows the current doc, so any deltas
+       queued before this load describe content that is already rendered:
+       applying them again would duplicate it (seen on rejoin, when the
+       join replay is both merged and still queued). Drop them; later
+       frames queue afresh. */
+    {
+        char *stale=NULL;
+        while (collab_doc_deltas(slot,&stale))
+            free(stale);
+    }
     collab_ui_slot=slot;
     editor_read_only=!collab_editor_can_write(slot);
     snprintf(status_msg,sizeof(status_msg),"room slot %d%s",slot,
@@ -4542,16 +4550,20 @@ static void collab_editor_reload(void) {
         free(content);
         return;
     }
-    if (!strcmp(doc,content)) {
-        free(doc);
-        free(content);
-        return;
-    }
-    if (editor_minimal_diff(content,doc,&a,&b,&insert) &&
-        editor_apply_remote((int)a,(int)b,insert)) {
+    if (!strcmp(doc,content) ||
+        (editor_minimal_diff(content,doc,&a,&b,&insert) &&
+        editor_apply_remote((int)a,(int)b,insert))) {
         free(collab_shadow);
         collab_shadow=doc;
         doc=NULL;
+        /* A full replace renders the whole current doc, so queued
+           deltas (including the batch whose failure triggered this
+           reload) would double-apply on top of it. */
+        {
+            char *stale=NULL;
+            while (collab_doc_deltas(collab_ui_slot,&stale))
+                free(stale);
+        }
     }
     free(insert);
     free(doc);
@@ -4559,20 +4571,25 @@ static void collab_editor_reload(void) {
 }
 static void collab_editor_apply_deltas(void) {
     char *json=NULL, *doc=NULL;
-    int applied=0, valid=1;
+    int applied=0;
     if (!collab_editor_active) return;
     while (collab_doc_deltas(collab_ui_slot,&json)) {
-        int ok=editor_apply_delta_json(json);
+        cJSON *batches=cJSON_Parse(json);
+        const cJSON *batch;
+        int ok=cJSON_IsArray(batches);
         free(json);
         json=NULL;
+        cJSON_ArrayForEach(batch,batches) {
+            if (!ok || !(ok=editor_apply_delta(batch))) break;
+        }
+        cJSON_Delete(batches);
         if (!ok) {
-            valid=0;
-            break;
+            collab_editor_reload();
+            return;
         }
         applied=1;
     }
     if (applied) {
-        if (!valid) collab_editor_reload();
         doc=collab_doc_text(collab_ui_slot);
         if (doc) {
             free(collab_shadow);
@@ -5219,7 +5236,6 @@ static void collab_status_console(void) {
     uint32_t members[16];
     int slots[16];
     int i, n, ns;
-    char nick[64];
     log_console("Jam: state %s room %s self %u",
         collab_state_string(collab_state()),
         collab_room_id()[0]?collab_room_id():"-",
@@ -5256,8 +5272,7 @@ static void collab_status_console(void) {
     }
     n=collab_member_ids(members,16);
     for (i=0;i<n;i++) {
-        collab_member_nick(members[i],nick,sizeof(nick));
-        log_console("Jam: member %u %s%s%s",members[i],nick,
+        log_console("Jam: member %u%s%s",members[i],
             collab_member_verified(members[i])?"":" UNVERIFIED",
             collab_samples_bank_mismatch(members[i])?
             " banks!=local":"");
@@ -5274,9 +5289,8 @@ static void collab_status_console(void) {
             int mi[32], k, got;
             got=collab_samples_entry_mismatches(mm,mn,mi,32);
             for (k=0;k<got;k++) {
-                collab_member_nick(mm[k],nick,sizeof(nick));
-                log_console("Jam: samples mismatch %s:%d from %s",
-                    mn[k],mi[k],nick);
+                log_console("Jam: samples mismatch %s:%d from member-%u",
+                    mn[k],mi[k],mm[k]);
             }
         }
         {
@@ -5287,9 +5301,8 @@ static void collab_status_console(void) {
                 collab_samples_missing_count());
             gotn=collab_samples_missing(mm,mn,mi,32);
             for (k=0;k<gotn;k++) {
-                collab_member_nick(mm[k],nick,sizeof(nick));
-                log_console("Jam: missing sound %s:%d from %s",
-                    mn[k],mi[k],nick);
+                log_console("Jam: missing sound %s:%d from member-%u",
+                    mn[k],mi[k],mm[k]);
             }
         }
     }
@@ -6077,7 +6090,8 @@ static void do_command_or_ai(const char *text) {
                 if (!*rest) {
                     char current[64];
                     if (collab_nick_get(current,sizeof(current)))
-                        log_console("nick is %s",current);
+                        snprintf(status_msg,sizeof(status_msg),"nick is %s",
+                            current);
                     else log_console("usage: /nick <name>");
                 } else if (collab_nick_set(rest,err,sizeof(err))) {
                     snprintf(status_msg,sizeof(status_msg),"nick %s",

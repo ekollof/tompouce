@@ -167,9 +167,10 @@ static int store_load_frame(const cJSON *obj, uint32_t *member,
        which is exactly what those stores only ever held. */
     *flags=0;
     item=cJSON_GetObjectItemCaseSensitive(obj,"flags");
-    if (cJSON_IsNumber(item)) {
+    if (item) {
+        if (!cJSON_IsNumber(item)) return 0;
         v=item->valuedouble;
-        if (!(v>=0) || v>255 || v!=(double)(uint8_t)v) return 0;
+        if (v!=0 && v!=CP_BIN_FLAG_PLAINTEXT) return 0;
         *flags=(uint8_t)v;
     }
     item=cJSON_GetObjectItemCaseSensitive(obj,"data");

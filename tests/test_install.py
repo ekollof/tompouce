@@ -359,7 +359,7 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(installer.parse_debug_listen('17420'), '127.0.0.1:17420')
         self.assertEqual(installer.parse_debug_listen('127.0.0.1:17420'), '127.0.0.1:17420')
         self.assertEqual(installer.parse_debug_listen('localhost:1'), 'localhost:1')
-        self.assertEqual(installer.parse_debug_listen('[::1]:7420'), '::1:7420')
+        self.assertEqual(installer.parse_debug_listen('[::1]:7420'), '[::1]:7420')
         for bad in ('', ':', ':8080', '0.0.0.0:1', '192.168.1.1:1',
                     'example.com:1', '10.0.0.1:1', '[::1]', '::1',
                     '127.0.0.1:0', '127.0.0.1:65536', '127.0.0.1:x',

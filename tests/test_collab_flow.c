@@ -390,10 +390,8 @@ static cJSON *raw_expect(RawClient *c, const char *want, int timeout_ms,
             }
             if (strcmp(want,"sealed_msg") && cJSON_IsString(type) &&
                 !strcmp(type->valuestring,"sealed_msg") && skips<20) {
-                char *dump=cJSON_PrintUnformatted(obj);
-                fprintf(stderr,"flow: skipping async sealed_msg (line %d): %.120s\n",
-                    line,dump?dump:"null");
-                free(dump);
+                fprintf(stderr,"flow: skipping async sealed_msg (line %d)\n",
+                    line);
                 cJSON_Delete(obj);
                 skips++;
                 continue;
@@ -409,10 +407,8 @@ static cJSON *raw_expect(RawClient *c, const char *want, int timeout_ms,
                 continue;
             }
             {
-                char *dump=cJSON_PrintUnformatted(obj);
-                fprintf(stderr,"expected %s, got %s (line %d)\n",want,
-                    dump?dump:"null",line);
-                free(dump);
+                fprintf(stderr,"expected %s, got another message (line %d)\n",
+                    want,line);
                 cJSON_Delete(obj);
                 exit(1);
             }
@@ -2160,7 +2156,7 @@ int main(void) {
         free(text);
         text=NULL;
         CHECK(collab_doc_deltas(0,&deltas),"bob edit has UI delta");
-        CHECK(!strcmp(deltas,"[{\"retain\":7},{\"insert\":\"B\"}]"),
+        CHECK(!strcmp(deltas,"[[{\"retain\":7},{\"insert\":\"B\"}]]"),
             "byte-offset UI delta");
         free(deltas);
         deltas=NULL;
@@ -2213,7 +2209,7 @@ int main(void) {
         free(text);
         text=NULL;
         CHECK(collab_doc_deltas(0,&deltas),"snapshot has UI delta");
-        CHECK(!strcmp(deltas,"[{\"retain\":8},{\"insert\":\"S\"}]"),
+        CHECK(!strcmp(deltas,"[[{\"retain\":8},{\"insert\":\"S\"}]]"),
             "snapshot byte-offset UI delta");
         free(deltas);
         deltas=NULL;

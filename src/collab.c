@@ -1842,9 +1842,9 @@ static int collab_replay_add(int slot, uint8_t *update, size_t len) {
 }
 /* Append remote delta batches without losing an earlier batch the UI has
    not consumed. Each batch is relative to the state after the previous
-   one, so concatenating their operation arrays preserves wire order. */
+   one, so preserve the operation arrays as separate batches. */
 static int collab_doc_stash_deltas(int slot, const char *deltas) {
-    cJSON *pending=NULL, *incoming=NULL, *walk=NULL, *item=NULL;
+    cJSON *pending=NULL, *incoming=NULL;
     char *flat=NULL;
     size_t oldlen, newlen, cap;
     int ok=0;
@@ -1866,13 +1866,8 @@ static int collab_doc_stash_deltas(int slot, const char *deltas) {
         pending=cJSON_CreateArray();
         if (!pending) goto done;
     }
-    cJSON_ArrayForEach(walk,incoming) {
-        item=cJSON_Duplicate(walk,1);
-        if (!item || !cJSON_AddItemToArray(pending,item)) {
-            if (item) cJSON_Delete(item);
-            goto done;
-        }
-    }
+    if (!cJSON_AddItemToArray(pending,incoming)) goto done;
+    incoming=NULL;
     flat=cJSON_PrintUnformatted(pending);
     if (!flat) goto done;
     cap=strlen(flat)+1;
@@ -2341,6 +2336,10 @@ static int collab_member_find(uint32_t id) {
     }
     return -1;
 }
+static int collab_get_member_id(const cJSON *object, uint32_t *id) {
+    return cJSON_IsObject(object) && cp_get_u32(object,"member",id) &&
+        *id>0 && *id<=COLLAB_MAX_MEMBERS;
+}
 /* Verify a sealed type-2 profile against the member key and store the
    nick (validated) or drop it. Forged renames never render. In a public
    lobby the profile is base64 of the raw JSON instead (see
@@ -2353,8 +2352,6 @@ static void collab_member_profile(int index, const char *sealed_b64) {
     char nick[64], color[64];
     if (index<0 || index>=collab_nmembers || !sealed_b64) return;
     member=&collab_members[index];
-    member->has_nick=0;
-    member->nick[0]=0;
     b64len=strlen(sealed_b64);
     if (!b64len || b64len>2*CP_COMPOSITE_MAX) return;
     enc=malloc(b64len*3/4+4);
@@ -2367,7 +2364,8 @@ static void collab_member_profile(int index, const char *sealed_b64) {
         plain=enc;
         plainlen=enclen;
         enc=NULL;
-    } else if (ccr_open_ctrl_typed(collab_sub_ctrl,collab_roomid,
+    } else if (!collab_have_roomkey ||
+        ccr_open_ctrl_typed(collab_sub_ctrl,collab_roomid,
             collab_key_epoch_value,CCR_CTRL_PROFILE,0,member->pk,enc,
             enclen,&plain,&plainlen,NULL,NULL,NULL)!=1) {
         free(enc);
@@ -2398,6 +2396,8 @@ static void collab_member_add(uint32_t id, const uint8_t *pk,
     }
     member=&collab_members[at];
     if (!same_identity) {
+        member->has_nick=0;
+        member->nick[0]=0;
         if (member->has_awareness)
             cd_awareness_remove(member->awareness_client,NULL,0);
         member->awareness_client=0;
@@ -2411,8 +2411,6 @@ static void collab_member_add(uint32_t id, const uint8_t *pk,
     member->id=id;
     memcpy(member->pk,pk,CCR_PK_BYTES);
     snprintf(member->role,sizeof(member->role),"%s",role?role:"editor");
-    member->has_nick=0;
-    member->nick[0]=0;
     member->verified=0;
     member->is_owner=0;
     member->has_cert=0;
@@ -3344,7 +3342,8 @@ static int collab_handle_binary(const uint8_t *frame, size_t len) {
     /* Sealed rooms reject plaintext outright. Lobbies accept it: every
        frame is public by design, and the sender is verified as a joined
        member with write rights below. */
-    if ((hdr.flags&CP_BIN_FLAG_PLAINTEXT) && !collab_lobby_mode) return 1;
+    if (!!(hdr.flags&CP_BIN_FLAG_PLAINTEXT)!=collab_lobby_mode)
+        return 1;
     if (hdr.kind==2) {
         uint32_t client=0;
         if (hdr.slot!=CP_AWARENESS_SLOT || hdr.member==collab_self_member)
@@ -3643,7 +3642,6 @@ static void collab_samples_note(uint32_t member,
     int i, at=-1;
     char banks[1024], gm[1024];
     uint8_t mine[32];
-    char nick[64];
     int have_mine=cs_bank_paths(banks,sizeof(banks),gm,sizeof(gm)) &&
         cs_bank_digest(banks,gm,mine);
     for (i=0;i<COLLAB_MAX_MEMBERS;i++)
@@ -3675,15 +3673,13 @@ static void collab_samples_note(uint32_t member,
     if (!memcmp(digest,mine,sizeof(mine))) {
         if (collab_bank_digests[at].mismatch) {
             collab_bank_digests[at].mismatch=0;
-            collab_member_nick(member,nick,sizeof(nick));
-            log_console("Jam: samples: bank set now matches %s",nick);
+            log_console("Jam: samples: bank set now matches member-%u",member);
         }
         return;
     }
     collab_bank_digests[at].mismatch=1;
-    collab_member_nick(member,nick,sizeof(nick));
-    log_console("Jam: samples: bank set differs from %s; "
-        "default sounds may not match",nick);
+    log_console("Jam: samples: bank set differs from member-%u; "
+        "default sounds may not match",member);
 }
 int collab_samples_bank_mismatch(uint32_t member) {
     int i;
@@ -3756,7 +3752,6 @@ int collab_samples_publish(const CsManifestEntry *entries, size_t n) {
 static void collab_samples_store(uint32_t member,
     const CsManifestEntry *entries, size_t n) {
     int i, at=-1;
-    char nick[64];
     for (i=0;i<COLLAB_MAX_MEMBERS;i++)
         if (collab_file_manifests[i].used &&
             collab_file_manifests[i].id==member)
@@ -3790,8 +3785,7 @@ static void collab_samples_store(uint32_t member,
     /* A fresh manifest supersedes old per-entry verdicts for the member;
        the pre-activation hook re-evaluates them against local files. */
     collab_samples_forget_member(member);
-    collab_member_nick(member,nick,sizeof(nick));
-    log_console("Jam: samples: manifest from %s: %u %s",nick,
+    log_console("Jam: samples: manifest from member-%u: %u %s",member,
         (unsigned)n,n==1?"entry":"entries");
 }
 int collab_samples_manifest_count(uint32_t member) {
@@ -3880,7 +3874,6 @@ int collab_samples_publish_blobs(const CsBlobEntry *entries, size_t n) {
 static void collab_samples_store_blobs(uint32_t member,
     const CsBlobEntry *entries, size_t n) {
     int i, at=-1;
-    char nick[64];
     for (i=0;i<COLLAB_MAX_MEMBERS;i++)
         if (collab_blob_maps[i].used &&
             collab_blob_maps[i].id==member)
@@ -3911,8 +3904,7 @@ static void collab_samples_store_blobs(uint32_t member,
         collab_blob_maps[at].entries=copy;
         collab_blob_maps[at].n=n;
     }
-    collab_member_nick(member,nick,sizeof(nick));
-    log_console("Jam: samples: blob map from %s: %u %s",nick,
+    log_console("Jam: samples: blob map from member-%u: %u %s",member,
         (unsigned)n,n==1?"entry":"entries");
 }
 int collab_samples_blobmap_count(uint32_t member) {
@@ -4719,7 +4711,11 @@ static int collab_handle_rekey(cJSON *obj) {
     size_t outlen=0, n=0, i;
     cJSON *ack;
     int epoch=-1, found=-1, ok=0;
-    if (!cJSON_IsNumber(epoch_item) || !cJSON_IsArray(entries_item) ||
+    if (!collab_have_roomkey || !collab_have_opk || collab_lobby_mode ||
+        !cJSON_IsNumber(epoch_item) || !(epoch_item->valuedouble>=0) ||
+        epoch_item->valuedouble>65535 ||
+        epoch_item->valuedouble!=(double)(int)epoch_item->valuedouble ||
+        !cJSON_IsArray(entries_item) ||
         !cJSON_IsString(osig_item) ||
         !cp_b64_decode(osig_item->valuestring,sig,sizeof(sig),&outlen) ||
         outlen!=sizeof(sig))
@@ -4783,8 +4779,6 @@ static int collab_handle_text(cJSON *obj) {
     if (!strcmp(name,"sealed_msg")) return collab_handle_sealed_msg(obj);
     if (!strcmp(name,"member_joined") || !strcmp(name,"member_updated")) {
         const cJSON *member=cJSON_GetObjectItemCaseSensitive(obj,"member");
-        const cJSON *mid=cJSON_IsObject(member)?
-            cJSON_GetObjectItemCaseSensitive(member,"member"):NULL;
         const cJSON *mpk=cJSON_IsObject(member)?
             cJSON_GetObjectItemCaseSensitive(member,"pk"):NULL;
         const cJSON *role=cJSON_IsObject(member)?
@@ -4794,8 +4788,7 @@ static int collab_handle_text(cJSON *obj) {
         uint8_t pk[CCR_PK_BYTES];
         size_t outlen=0;
         uint32_t id;
-        if (!cJSON_IsNumber(mid)) return 1;
-        id=(uint32_t)mid->valuedouble;
+        if (!collab_get_member_id(member,&id)) return 1;
         if (!cJSON_IsString(mpk) ||
             !cp_b64_decode(mpk->valuestring,pk,sizeof(pk),&outlen) ||
             outlen!=sizeof(pk)) {
@@ -4832,11 +4825,9 @@ static int collab_handle_text(cJSON *obj) {
     }
     if (!strcmp(name,"member_left")) {
         const cJSON *member=cJSON_GetObjectItemCaseSensitive(obj,"member");
-        const cJSON *mid=cJSON_IsObject(member)?
-            cJSON_GetObjectItemCaseSensitive(member,"member"):NULL;
-        int at;
-        if (!cJSON_IsNumber(mid)) return 1;
-        at=collab_member_find((uint32_t)mid->valuedouble);
+        uint32_t id;
+        if (!collab_get_member_id(member,&id)) return 1;
+        int at=collab_member_find(id);
         if (at>=0) {
             if (collab_members[at].has_awareness)
                 cd_awareness_remove(collab_members[at].awareness_client,
@@ -5350,6 +5341,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         collab_session_reset();
         collab_room_reset();
         if (!same_room) {
+            track_clear_pending();
             collab_doc_session_reset();
             for (i=0;i<CP_SLOTS_MAX;i++) {
                 collab_author_seq[i]=0;
@@ -5467,13 +5459,15 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         return 0;
     }
     if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(room,"e2e"))) {
-        if (use_lobby) {
+        if (use_lobby ||
+            cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(room,"lobby"))) {
             cJSON_Delete(joined);
             collab_fail(err,errlen,"collab: lobby expected plaintext");
             collab_session_reset();
             return 0;
         }
     } else if (use_lobby &&
+        cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(room,"e2e")) &&
         cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(room,"lobby"))) {
         const cJSON *lname=cJSON_GetObjectItemCaseSensitive(room,
             "lobby_name");
@@ -5495,7 +5489,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         if (cJSON_IsNumber(epoch) && epoch->valuedouble>=0 &&
             epoch->valuedouble<65536)
             collab_key_epoch_value=(uint16_t)epoch->valuedouble;
-        if (cJSON_IsString(opk) && opk->valuestring &&
+        if (!collab_lobby_mode && cJSON_IsString(opk) && opk->valuestring &&
             cp_b64_decode(opk->valuestring,collab_opk,sizeof(collab_opk),
                 &outlen) &&
             outlen==sizeof(collab_opk)) {
@@ -5520,44 +5514,41 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         }
     }
     {
-        const cJSON *mid=cJSON_IsObject(you)?
-            cJSON_GetObjectItemCaseSensitive(you,"member"):NULL;
         const cJSON *role=cJSON_IsObject(you)?
             cJSON_GetObjectItemCaseSensitive(you,"role"):NULL;
-        if (!cJSON_IsNumber(mid)) {
+        if (!collab_get_member_id(you,&collab_self_member)) {
             cJSON_Delete(joined);
             collab_fail(err,errlen,"collab: no member id");
             collab_session_reset();
             return 0;
         }
-        collab_self_member=(uint32_t)mid->valuedouble;
         collab_have_self=1;
-        collab_am_owner=cJSON_IsString(role) &&
+        collab_am_owner=!collab_lobby_mode && cJSON_IsString(role) &&
             !strcmp(role->valuestring,"owner");
     }
     members=cJSON_GetObjectItemCaseSensitive(joined,"members");
     if (cJSON_IsArray(members)) {
         const cJSON *entry=NULL;
         cJSON_ArrayForEach(entry,members) {
-            const cJSON *mid=cJSON_GetObjectItemCaseSensitive(entry,
-                "member");
             const cJSON *mpk=cJSON_GetObjectItemCaseSensitive(entry,"pk");
             const cJSON *role=cJSON_GetObjectItemCaseSensitive(entry,
                 "role");
             const cJSON *profile=cJSON_GetObjectItemCaseSensitive(entry,
                 "profile");
             uint8_t pk[CCR_PK_BYTES];
+            uint32_t id;
             size_t outlen=0;
-            if (!cJSON_IsNumber(mid) || !cJSON_IsString(mpk) ||
+            if (!collab_get_member_id(entry,&id) ||
+                !cJSON_IsString(mpk) ||
                 !cp_b64_decode(mpk->valuestring,pk,sizeof(pk),&outlen) ||
                 outlen!=sizeof(pk)) {
                 continue;
             }
-            collab_member_add((uint32_t)mid->valuedouble,pk,
+            collab_member_add(id,pk,
                 cJSON_IsString(role)?role->valuestring:"editor",
                 cJSON_IsString(profile)?profile->valuestring:NULL);
             {
-                int at=collab_member_find((uint32_t)mid->valuedouble);
+                int at=collab_member_find(id);
                 const cJSON *cert=cJSON_GetObjectItemCaseSensitive(entry,
                     "cert");
                 if (at>=0 && cJSON_IsObject(cert))
@@ -6649,6 +6640,7 @@ int collab_leave_room(void) {
     /* Explicit leave drops the member record server-side, so there is
        nothing to resume and no offline document state to carry. */
     collab_last_clear();
+    track_clear_pending();
     collab_doc_session_reset();
     collab_disconnect();
     return 1;

@@ -503,21 +503,6 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
                 return;
             }
         }
-        /* Lobby nicks travel as plaintext base64 profiles (no key to
-           seal with); stored verbatim like sealed ones and re-emitted
-           in joined/member_joined. Length-checked, never parsed here. */
-        {
-            const cJSON *profile_node=cJSON_GetObjectItemCaseSensitive(
-                (const cJSON *)obj,"profile");
-            if (cJSON_IsString(profile_node) && profile_node->valuestring &&
-                strlen(profile_node->valuestring)<=DIRECTOR_PROFILE_MAX) {
-                size_t n=strlen(profile_node->valuestring);
-                free(member->profile);
-                member->profile=malloc(n+1);
-                if (member->profile)
-                    memcpy(member->profile,profile_node->valuestring,n+1);
-            }
-        }
         auth_success(s,room,member,msg);
         return;
     }
@@ -949,10 +934,11 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
     }
     if (cp_get_string(obj,"profile",&profile,DIRECTOR_PROFILE_MAX) &&
         profile) {
-        size_t n=strlen(profile);
-        free(s->member->profile);
-        s->member->profile=malloc(n+1);
-        if (s->member->profile) memcpy(s->member->profile,profile,n+1);
+        char *copy=strdup(profile);
+        if (copy) {
+            free(s->member->profile);
+            s->member->profile=copy;
+        }
     }
     out=cJSON_CreateObject();
     robj=cJSON_CreateObject();
@@ -2652,6 +2638,10 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
        including listeners. Document writes retain the slot ACL. */
     if (hdr.kind!=2 && !slot_writable(s->room,s->member,hdr.slot)) {
         send_error(s,CP_E_PERM,"slot owner or room owner",0,0);
+        return;
+    }
+    if (s->room->is_lobby && !(hdr.flags&CP_BIN_FLAG_PLAINTEXT)) {
+        send_error(s,CP_E_PERM,"lobby frames must be plaintext",0,0);
         return;
     }
     if (hdr.flags&CP_BIN_FLAG_PLAINTEXT) {

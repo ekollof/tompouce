@@ -261,8 +261,10 @@ static void client_alice(int port, const char *homedir) {
     cur=collab_doc_text(0);
     len=cur?strlen(cur):0;
     free(cur);
-    if (!collab_submit_edit(0,len,len,"lobby-sync-probe",err,
-            sizeof(err))) {
+    if (!collab_submit_edit(0,len,len,"// lobby-sync-probe\n",err,
+            sizeof(err)) ||
+        !collab_submit_edit(0,0,0,"// second update\n",err,sizeof(err)) ||
+        !collab_eval_send(0,"$: note(\"e4\").s(\"sine\")",err,sizeof(err))) {
         fprintf(stderr,"alice submit failed: %s\n",err[0]?err:"?");
         collab_leave_room();
         collab_disconnect();
@@ -298,8 +300,21 @@ static void client_bob(int port, const char *homedir) {
         collab_disconnect();
         _exit(1);
     }
-    ok=wait_for_text("lobby-sync-probe");
+    ok=wait_for_text("// second update\n// lobby-sync-probe\n");
     if (!ok) fprintf(stderr,"bob never saw the live probe\n");
+    if (ok) {
+        char *deltas=NULL;
+        ok=collab_doc_deltas(0,&deltas) && deltas &&
+            strstr(deltas,"}],[{")!=NULL;
+        free(deltas);
+        if (!ok) fprintf(stderr,"bob did not receive distinct delta batches\n");
+    }
+    if (ok) {
+        for (int attempt=0;attempt<30 && !collab_last_eval_seq();attempt++)
+            collab_poll(200);
+        ok=collab_last_eval_seq()>0;
+        if (!ok) fprintf(stderr,"bob never staged the lobby eval\n");
+    }
     collab_leave_room();
     collab_disconnect();
     _exit(ok?0:1);
@@ -324,7 +339,7 @@ static void client_carol(int port, const char *homedir) {
         _exit(1);
     }
     cl_link_clear(&link);
-    ok=wait_for_text("lobby-sync-probe");
+    ok=wait_for_text("// second update\n// lobby-sync-probe\n");
     if (!ok) fprintf(stderr,"carol never saw the replayed probe\n");
     collab_leave_room();
     collab_disconnect();

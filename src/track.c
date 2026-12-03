@@ -26,7 +26,11 @@ int current_code_set(const char *s) {
 }
 
 static void free_tracks(void) {
-    for (int i=0;i<track_count;i++) javascript_free(tracks[i].javascript);
+    for (int i=0;i<track_count;i++) {
+        javascript_free(tracks[i].javascript);
+        javascript_free(tracks[i].pending);
+        cJSON_Delete(tracks[i].pending_metadata);
+    }
     track_count=0;
 }
 
@@ -147,7 +151,7 @@ int track_stage_program(JsProgram *program, cJSON *metadata,
     char *samples;
     if (!program || !isfinite(activate_cycle)) return 0;
     pthread_mutex_lock(&tracks_lock);
-    if (track_count!=1 || !tracks[0].javascript) {
+    if (track_count>1) {
         pthread_mutex_unlock(&tracks_lock);
         return 0;
     }
@@ -156,6 +160,12 @@ int track_stage_program(JsProgram *program, cJSON *metadata,
     samples=cJSON_PrintUnformatted(cJSON_GetObjectItemCaseSensitive(metadata,"samples"));
     websamp_load_arguments(samples);
     free(samples);
+    if (track_count==0) {
+        memset(&tracks[0],0,sizeof(tracks[0]));
+        tracks[0].active=1;
+        tracks[0].compile_generation=event_queue_generation();
+        track_count=1;
+    }
     if (tracks[0].pending) {
         javascript_free(tracks[0].pending);
         cJSON_Delete(tracks[0].pending_metadata);

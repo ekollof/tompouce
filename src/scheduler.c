@@ -44,7 +44,7 @@ void scheduler_collab_reanchor_stats(unsigned long long *count,
 static void reanchor_log_throttled(const char *line, double e_ms,
     double now) {
     double mag=e_ms<0?-e_ms:e_ms;
-    char buf[256];
+    char buf[384];
     if (!cc_reanchor_log_step(&schedule_reanchor_log,now,mag)) return;
     if (schedule_reanchor_log.suppressed)
         snprintf(buf,sizeof(buf),"collab: %s (+%llu in %.0fs, worst %.0f ms)",
@@ -850,7 +850,7 @@ static double query_segment(JsProgram *program, double begin, double end,
         .anchor_time=*anchor_time,.end=end};
     /* Like Cyclist, an error in one callback must not stop the driver's
        later windows. Keep any tempo checkpoint already accepted. */
-    if (phase>=now && audible && isfinite(*seconds))
+    if (program && phase>=now && audible && isfinite(*seconds))
         (void)js_audio_schedule_clock(program,&clock,begin,end,phase+.15,generation);
     if (clock.seconds!=*seconds || clock.anchor_cycle!=*anchor_cycle ||
         clock.anchor_time!=*anchor_time) *event_tempo=1;
@@ -868,6 +868,7 @@ static double query_segment(JsProgram *program, double begin, double end,
 static void activate_staged_locked(JsProgram **program, unsigned *generation,
     unsigned *transport_revision, double boundary) {
     JsProgram *staged=tracks[0].pending;
+    JsProgram *old=tracks[0].javascript;
     cJSON *meta=tracks[0].pending_metadata;
     unsigned seq=tracks[0].pending_seq;
     double cycle=tracks[0].pending_cycle;
@@ -877,6 +878,7 @@ static void activate_staged_locked(JsProgram **program, unsigned *generation,
     event_queue_new_program(HUGE_VAL);
     javascript_free(*program);
     track_activate_locked(staged,meta,cycle,boundary,tick,1);
+    javascript_free(old);
     *program=tracks[0].javascript;
     javascript_retain(*program);
     *generation=tracks[0].compile_generation;
@@ -885,7 +887,8 @@ static void activate_staged_locked(JsProgram **program, unsigned *generation,
 }
 
 static int schedule_live_javascript(double now) {
-    if (track_count!=1 || !tracks[0].javascript) return 0;
+    if (track_count!=1 || (!tracks[0].javascript && !tracks[0].pending))
+        return 0;
     if (!audio_is_playing()) return 1;
     /* M4 room-clock alignment (§8.4-8.6): one (m, a) pair per generator
        iteration while joined, both in microseconds so the fit skew rho
@@ -900,6 +903,7 @@ static int schedule_live_javascript(double now) {
         tracks[0].collab_clock=0;
     Track *track=&tracks[0];
     if (track->js_seconds<=0) {
+        if (!track->javascript) track->next_cycle=now+.11;
         track->js_seconds=audio_sec_per_cycle();
         track->js_origin=track->next_cycle-track->cycle_index*track->js_seconds;
         track->js_cursor=track->cycle_index;
@@ -951,6 +955,10 @@ static int schedule_live_javascript(double now) {
                 anchor_time=a_at;
                 origin=a_at-anchor*seconds;
                 begin=end=c_now;
+                if (!program) {
+                    phase=a_at+(c_now-anchor)*seconds;
+                    track->js_tick=now;
+                }
                 track->collab_clock=1;
                 audio_set_bpm(cps*240.0);
             }
@@ -977,6 +985,7 @@ static int schedule_live_javascript(double now) {
                        Snap to room-now like the initial anchor instead. */
                     double c_now=0.0;
                     double rcps=collab_room_cps_now();
+                    double was_begin=begin;
                     if (rcps>0 && collab_room_cycle_now(&c_now) &&
                         collab_audio_time_for_cycle(floor(c_now),
                             collab_latency_total_us(),&at)) {
@@ -988,9 +997,18 @@ static int schedule_live_javascript(double now) {
                         begin=end=anchor;
                         phase=at;
                         track->js_tick=at+.1;
+                        track->js_origin=origin;
+                        track->js_seconds=seconds;
+                        track->js_anchor_cycle=anchor_cycle;
+                        track->js_anchor_time=anchor_time;
+                        track->js_cursor=begin;
+                        track->js_phase=phase;
+                        track->cycle_index=begin>=INT_MAX?INT_MAX:
+                            begin<=0?0:(int)begin;
+                        track->next_cycle=origin+track->cycle_index*seconds;
                         snprintf(line,sizeof(line),
-                            "re-acquired room cycle (was %+.0f ms off)",
-                            e_ms);
+                            "re-acquired room cycle %.0f (was %+.0f ms off; "
+                            "cursor was %.0f)",anchor,e_ms,was_begin);
                         reanchor_log_throttled(line,e_ms,now);
                     }
                 } else if (collab_audio_time_for_cycle(anchor,
@@ -1024,6 +1042,8 @@ static int schedule_live_javascript(double now) {
             }
         }
     }
+    if (!program && collab_joined() && !track->collab_clock)
+        return 1;
     int query=now+1e-9>=track->js_tick;
     if (query) track->js_tick=now+.1;
     int audible=track->active && !track->mute;
@@ -1049,7 +1069,13 @@ static int schedule_live_javascript(double now) {
            so the whole window belongs to the new program. */
         if (have_pending && pending_cycle<=begin) {
             pthread_mutex_lock(&tracks_lock);
-            if (track_count==1 && tracks[0].pending) {
+            if (track_count!=1 || tracks[0].compile_generation!=generation ||
+                tracks[0].transport_revision!=transport_revision) {
+                pthread_mutex_unlock(&tracks_lock);
+                break;
+            }
+            if (tracks[0].pending && tracks[0].pending_seq==pending_seq &&
+                tracks[0].pending_cycle==pending_cycle) {
                 boundary=isfinite(seconds)?anchor_time+(pending_cycle-anchor_cycle)*seconds:anchor_time;
                 activate_staged_locked(&program,&generation,
                     &transport_revision,boundary);
@@ -1069,11 +1095,18 @@ static int schedule_live_javascript(double now) {
             &event_tempo);
         if (split) {
             pthread_mutex_lock(&tracks_lock);
-            if (track_count==1 && tracks[0].pending) {
-                boundary=isfinite(seconds)?anchor_time+(pending_cycle-anchor_cycle)*seconds:anchor_time;
-                activate_staged_locked(&program,&generation,
-                    &transport_revision,boundary);
+            if (track_count!=1 || tracks[0].compile_generation!=generation ||
+                tracks[0].transport_revision!=transport_revision ||
+                !tracks[0].pending || tracks[0].pending_seq!=pending_seq ||
+                tracks[0].pending_cycle!=pending_cycle) {
+                pthread_mutex_unlock(&tracks_lock);
+                if (isfinite(seconds)) phase+=(end-begin)*seconds;
+                begin=end;
+                break;
             }
+            boundary=isfinite(seconds)?anchor_time+(pending_cycle-anchor_cycle)*seconds:anchor_time;
+            activate_staged_locked(&program,&generation,
+                &transport_revision,boundary);
             pthread_mutex_unlock(&tracks_lock);
             if (end<window_end+.05/seconds && end<pending_cycle+.05/seconds) {
                 double tail_end=begin+.05/seconds;
@@ -1082,14 +1115,14 @@ static int schedule_live_javascript(double now) {
                     generation,&seconds,&anchor_cycle,&anchor_time,&origin,
                     &event_tempo);
             }
-            (void)pending_seq;
         }
         begin=end; phase+=.05;
     }
     if (isfinite(seconds)) javascript_update_visuals(program,now,origin,seconds);
     javascript_free(program);
     pthread_mutex_lock(&tracks_lock);
-    if (track_count==1 && tracks[0].compile_generation==generation && tracks[0].transport_revision==transport_revision) {
+    if (track_count==1 && tracks[0].compile_generation==generation &&
+        tracks[0].transport_revision==transport_revision) {
         tracks[0].js_origin=origin; tracks[0].js_seconds=seconds;
         tracks[0].js_anchor_cycle=anchor_cycle;
         tracks[0].js_anchor_time=anchor_time; tracks[0].js_phase=phase;
@@ -1151,7 +1184,8 @@ void scheduler_transport_set(int on) {
     audio_toggle_play(on);
     if (!on || !was) {
         double now=audio_time_now();
-        for (int i=0;i<track_count;i++) if (tracks[i].javascript) {
+        for (int i=0;i<track_count;i++) if (tracks[i].javascript ||
+            tracks[i].pending) {
             Track *track=&tracks[i];
             track->transport_revision++;
             track->js_cursor=track->js_anchor_cycle=0;

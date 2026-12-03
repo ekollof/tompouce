@@ -127,6 +127,7 @@ int main(void) {
         uint8_t pk[32];
         char dir[]="/tmp/tpc-lobby-store-XXXXXX";
         char path[128];
+        const uint8_t body[]={1,2,3};
         memset(pk,11,sizeof(pk));
         assert(mkdtemp(dir));
         assert(director_store_set_dir(dir));
@@ -134,7 +135,10 @@ int main(void) {
         assert(room);
         room->is_lobby=1;
         assert(director_member_add(room,pk,0,1000000u));
-        room->slots[1].used=1;
+        assert(director_store_frame(room,1,1,42,7,3,
+            CP_BIN_FLAG_PLAINTEXT,body,sizeof(body),1)==1);
+        assert(director_store_frame(room,1,1,43,7,4,
+            CP_BIN_FLAG_PLAINTEXT,body,sizeof(body),0)==1);
         room->dirty=1;
         assert(director_store_save(room));
         director_room_destroy(room);
@@ -144,6 +148,35 @@ int main(void) {
         assert(room && room->used && room->is_lobby);
         assert(!strcmp(room->id,L4));
         assert(room->slots[1].used);
+        {
+            DirectorSlot *slot=&room->slots[1];
+            const DirectorStored *entries[]={&slot->snapshot,&slot->log[0]};
+            assert(slot->has_snapshot && slot->log_count==1);
+            for (unsigned index=0;index<2;index++) {
+                const DirectorStored *frame=entries[index];
+                assert(frame->flags==CP_BIN_FLAG_PLAINTEXT);
+                assert(frame->member==1 && frame->seq==42+index &&
+                    frame->epoch==7 && frame->kind==3+index);
+                assert(frame->len==sizeof(body) &&
+                    !memcmp(frame->data,body,sizeof(body)));
+            }
+            cJSON *legacy=store_frame(&slot->snapshot);
+            uint32_t member, seq;
+            uint16_t epoch;
+            uint8_t kind, flags, *raw=NULL;
+            size_t len;
+            assert(legacy);
+            cJSON_DeleteItemFromObjectCaseSensitive(legacy,"flags");
+            assert(store_load_frame(legacy,&member,&seq,&epoch,&kind,
+                &flags,&raw,&len));
+            assert(flags==0 && member==1 && seq==42 && epoch==7 && kind==3 &&
+                len==sizeof(body) && !memcmp(raw,body,len));
+            free(raw);
+            assert(cJSON_AddStringToObject(legacy,"flags","1"));
+            assert(!store_load_frame(legacy,&member,&seq,&epoch,&kind,
+                &flags,&raw,&len));
+            cJSON_Delete(legacy);
+        }
         {
             unsigned i, members=0;
             for (i=0;i<DIRECTOR_MEMBERS_MAX;i++)

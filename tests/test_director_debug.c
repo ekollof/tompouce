@@ -71,6 +71,8 @@ static void check_rooms_lobby(void) {
     room->quantum_den=1;
     member=director_member_add(room,pk,0,900000u);
     assert(member && member->id==1);
+    member->profile=strdup("fixture-private-profile");
+    assert(member->profile);
     body=director_web_debug_rooms(1000000u);
     assert(body);
     assert(strstr(body,"\"id\":\"mfrggzdfmztwq2lknnwg23tpoa\""));
@@ -80,6 +82,8 @@ static void check_rooms_lobby(void) {
     assert(strstr(body,"\"listener\":false"));
     assert(strstr(body,"\"slots_used\":0"));
     assert(strstr(body,"\"cps\":0.500000"));
+    assert(!strstr(body,"fixture-private-profile") &&
+        !strstr(body,"\"pk\"") && !strstr(body,"\"resume\""));
     /* last_seen 900000us at now 1000000us: 0.1s, prints 0s. */
     assert(strstr(body,"\"last_seen_s\":0"));
     free(body);
@@ -139,8 +143,8 @@ static void wait_tcp(int port) {
     }
     assert(0 && "debug TCP listener");
 }
-static int http_get(int port, const char *path, char *out, size_t cap,
-    int *status) {
+static int http_request(int port, const char *method, const char *path,
+    const char *headers, char *out, size_t cap, int *status) {
     int fd=socket(AF_INET,SOCK_STREAM,0);
     struct sockaddr_in addr;
     char req[256];
@@ -153,8 +157,8 @@ static int http_get(int port, const char *path, char *out, size_t cap,
     addr.sin_port=htons((uint16_t)port);
     addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     assert(connect(fd,(struct sockaddr *)&addr,sizeof(addr))==0);
-    n=snprintf(req,sizeof(req),"GET %s HTTP/1.0\r\nHost: 127.0.0.1\r\n"
-        "Connection: close\r\n\r\n",path);
+    n=snprintf(req,sizeof(req),"%s %s HTTP/1.0\r\n%s"
+        "Connection: close\r\n\r\n",method,path,headers);
     assert(n>0 && (size_t)n<sizeof(req));
     assert(write(fd,req,(size_t)n)==n);
     for (;;) {
@@ -172,6 +176,11 @@ static int http_get(int port, const char *path, char *out, size_t cap,
     *status=0;
     if (sscanf(out,"HTTP/1.%*d %d",status)!=1) *status=0;
     return used>0;
+}
+static int http_get(int port, const char *path, char *out, size_t cap,
+    int *status) {
+    return http_request(port,"GET",path,"Host: 127.0.0.1\r\n",
+        out,cap,status);
 }
 static void check_live(void) {
     const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
@@ -217,6 +226,20 @@ static void check_live(void) {
     assert(status==200 && strstr(out,"\"lobby\":\"tokyo\"") &&
         strstr(out,"mfrggzdfmztwq2lknnwg23tpoa") &&
         strstr(out,"\"members\":[]"));
+    assert(!strcasestr(out,"access-control-allow-origin:"));
+    assert(http_request(dport,"GET","/debug/rooms","Host: external.invalid\r\n",
+        out,sizeof(out),&status) && status==404);
+    assert(http_request(dport,"GET","/debug/rooms","",
+        out,sizeof(out),&status) && status==404);
+    assert(http_request(dport,"GET","/debug/rooms",
+        "Host: 127.0.0.1\r\nOrigin: https://external.invalid\r\n",
+        out,sizeof(out),&status) && status==404);
+    assert(http_request(dport,"PUT","/debug/rooms",
+        "Host: 127.0.0.1\r\nContent-Length: 0\r\n",
+        out,sizeof(out),&status) && status==404);
+    (void)http_get(port,"/debug/rooms",out,sizeof(out),&status);
+    int public_status=status;
+    int public_census=strstr(out,"\"rooms\":[")!=NULL;
     /* The debug listener serves nothing else: main-surface paths 404. */
     assert(http_get(dport,"/",out,sizeof(out),&status));
     assert(status==404);
@@ -226,25 +249,28 @@ static void check_live(void) {
     assert(status==404);
     kill(pid,SIGTERM);
     assert(waitpid(pid,NULL,0)==pid);
+    assert(public_status==404 && !public_census);
     printf("debug live       ok\n");
 }
 static void check_refuse(void) {
     const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
-    char daddr[64];
+    char addr[64], daddr[64];
     pid_t pid;
-    int status=0, dport, done=0, tries=0;
+    int status=0, port, dport, done=0, tries=0;
     if (!binary || !*binary) binary="./build/tompouce-director";
     if (access(binary,X_OK)!=0) {
         printf("debug refuse     skipped (no director binary)\n");
         return;
     }
     dport=free_port(17911);
-    assert(dport>0);
+    port=free_port(17831);
+    assert(port>0 && dport>0);
+    snprintf(addr,sizeof(addr),"127.0.0.1:%d",port);
     snprintf(daddr,sizeof(daddr),"0.0.0.0:%d",dport);
     pid=fork();
     assert(pid>=0);
     if (pid==0) {
-        char *args[]={(char *)binary,"--listen","127.0.0.1:1",
+        char *args[]={(char *)binary,"--listen",addr,
             "--debug-listen",daddr,NULL};
         execv(binary,args);
         _exit(127);

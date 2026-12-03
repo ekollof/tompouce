@@ -115,13 +115,12 @@ def parse_debug_listen(value):
         numeric = None
     if host != 'localhost' and (numeric is None or not numeric.is_loopback):
         raise ValueError(f'debug listen must be loopback: {value!r}')
-    try:
-        port_nr = int(port)
-    except ValueError:
+    if not port.isdecimal() or len(port) > 5:
         raise ValueError(f'invalid debug listen port: {value!r}')
+    port_nr = int(port)
     if not 1 <= port_nr <= 65535:
         raise ValueError(f'invalid debug listen port: {value!r}')
-    return f'{host}:{port_nr}'
+    return f'[{host}]:{port_nr}' if ':' in host else f'{host}:{port_nr}'
 
 
 def parse_lobbies(flags):

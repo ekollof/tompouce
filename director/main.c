@@ -189,9 +189,13 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
         }
         if (reason==LWS_CALLBACK_HTTP) {
             char uri[1024];
-            if (lws_hdr_copy(wsi,uri,sizeof(uri),WSI_TOKEN_GET_URI)>0 &&
-                director_codes_http(wsi,reason,uri))
-                return -1;
+            if (lws_hdr_copy(wsi,uri,sizeof(uri),WSI_TOKEN_GET_URI)>0) {
+                if (!strncmp(uri,"/debug/",7)) {
+                    lws_return_http_status(wsi,HTTP_STATUS_NOT_FOUND,NULL);
+                    return -1;
+                }
+                if (director_codes_http(wsi,reason,uri)) return -1;
+            }
             if (director_web_http(wsi,reason,in,len))
                 return -1;
         }
@@ -240,6 +244,20 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
     return 0;
 }
 static struct lws_protocols protocols[2];
+static int debug_host_ok(struct lws *wsi) {
+    char authority[128], host[128];
+    int port;
+    int len=lws_hdr_copy(wsi,authority,sizeof(authority),WSI_TOKEN_HOST);
+    if (len<=0 || (size_t)len!=strlen(authority)) return 0;
+    if (authority[0]=='[' && authority[len-1]==']') {
+        authority[len-1]=0;
+        return listen_is_loopback(authority+1);
+    }
+    if (strchr(authority,':'))
+        return parse_listen(authority,host,sizeof(host),&port) &&
+            listen_is_loopback(host);
+    return listen_is_loopback(authority);
+}
 /* Debug-only listener: plain HTTP, loopback-bound, no sessions, no
    assets, no blob endpoint. Unknown paths 404. */
 static int debug_callback(struct lws *wsi, enum lws_callback_reasons reason,
@@ -249,12 +267,13 @@ static int debug_callback(struct lws *wsi, enum lws_callback_reasons reason,
     (void)in;
     (void)len;
     if (reason!=LWS_CALLBACK_HTTP) return 0;
-    if (lws_hdr_copy(wsi,uri,sizeof(uri),WSI_TOKEN_GET_URI)<=0 &&
-        lws_hdr_copy(wsi,uri,sizeof(uri),WSI_TOKEN_PUT_URI)<=0)
-        return 0;
+    if (lws_hdr_copy(wsi,uri,sizeof(uri),WSI_TOKEN_GET_URI)<=0 ||
+        !debug_host_ok(wsi) || lws_hdr_total_length(wsi,WSI_TOKEN_ORIGIN)) {
+        lws_return_http_status(wsi,HTTP_STATUS_NOT_FOUND,NULL);
+        return -1;
+    }
     query=strchr(uri,'?');
     if (query) *query=0;
-    if (!uri[0]) return 0;
     if (director_web_debug(wsi,uri)) return -1;
     lws_return_http_status(wsi,HTTP_STATUS_NOT_FOUND,NULL);
     return -1;

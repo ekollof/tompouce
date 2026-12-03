@@ -5,6 +5,37 @@
 #include <math.h>
 #include <string.h>
 #include "../src/audio.c"
+#include "collab.h"
+#ifdef HAVE_COLLAB
+static int reanchor_test;
+static int stop_during_tick;
+static int test_joined(void) { return reanchor_test; }
+static double test_room_cps(void) { return reanchor_test?0.5:0.0; }
+static int test_room_cycle(double *cycle) {
+    *cycle=10.25;
+    return reanchor_test;
+}
+static int test_room_audio(double cycle, double latency, double *time) {
+    (void)latency;
+    *time=100.0+(cycle-10)*2;
+    return reanchor_test;
+}
+static void test_update_visuals(JsProgram *program, double now, double origin,
+    double seconds) {
+    if (stop_during_tick) {
+        assert(tracks[0].js_cursor==10 && tracks[0].js_anchor_time==100);
+        scheduler_transport_set(0);
+    } else {
+        javascript_update_visuals(program,now,origin,seconds);
+    }
+}
+#define collab_joined test_joined
+#define collab_audio_trusted test_joined
+#define collab_room_cps_now test_room_cps
+#define collab_room_cycle_now test_room_cycle
+#define collab_audio_time_for_cycle test_room_audio
+#define javascript_update_visuals test_update_visuals
+#endif
 #include "../src/scheduler.c"
 #include "track.h"
 #define PROG_A "$: note(\"c4*8\").s(\"sine\")"
@@ -121,6 +152,22 @@ int main(void) {
     int n1, n2, i;
     JsProgram *staged=NULL;
     cJSON *meta=NULL;
+    audio_set_bpm(120.0);
+    audio_time=100.0;
+    assert(track_count==0 && compile_slot(PROG_B,&staged,&meta));
+    assert(track_stage_program(staged,meta,0.25,1));
+    scheduler_transport_set(1);
+    run_ticks(100.0,2);
+    assert(!tracks[0].javascript && tracks[0].pending==staged);
+    assert(!qhead);
+    run_ticks(100.2,5);
+    assert(tracks[0].javascript==staged && !tracks[0].pending);
+    n1=drain(first,4096);
+    assert(n1>0);
+    for (i=0;i<n1;i++) {
+        assert(first[i].time>=100.6-1e-9);
+        assert(fabs(first[i].freq-329.63)<1.0);
+    }
     /* Late path matches an immediate load event for event. */
     reset(PROG_A);
     run_ticks(100.0,1);
@@ -194,6 +241,16 @@ int main(void) {
     n1=drain(first,4096);
     assert(n1>0);
     for (i=0;i<n1;i++) assert(fabs(first[i].freq-261.63)<1.0);
+#ifdef HAVE_COLLAB
+    reset(PROG_A);
+    tracks[0].collab_clock=1;
+    tracks[0].js_cursor=200;
+    reanchor_test=stop_during_tick=1;
+    run_gen(100.0);
+    assert(!audio_is_playing() && tracks[0].js_cursor==0 &&
+        tracks[0].js_anchor_cycle==0 && tracks[0].js_tick==HUGE_VAL &&
+        tracks[0].js_phase==0 && tracks[0].next_cycle==0);
+#endif
     puts("scheduler collab ok");
     return 0;
 }

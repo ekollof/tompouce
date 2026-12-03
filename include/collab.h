@@ -143,8 +143,8 @@ int collab_eval_send(int slot, const char *body, char *err, size_t errlen);
    No-ops (empty edits) succeed without sending. */
 int collab_submit_edit(int slot, size_t a_byte, size_t b_byte,
     const char *text_utf8, char *err, size_t errlen);
-/* Remote-edit outbox for the UI: pops accumulated pending deltas JSON for
-   slot ([{"retain":n},{"insert":"s"},{"delete":n},...], byte offsets,
+/* Remote-edit outbox for the UI: pops a JSON array of pending delta batches
+   for slot ([[{"retain":n},{"insert":"s"},{"delete":n},...],...], byte offsets,
    malloc'd) or returns 0 leaving *json_out NULL when there is nothing new. */
 int collab_doc_deltas(int slot, char **json_out);
 /* Whole current doc text for slot (malloc'd UTF-8, "" when unknown).

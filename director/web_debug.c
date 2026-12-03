@@ -30,15 +30,10 @@ int director_web_rip_loopback(const char *rip) {
     return 0;
 }
 int director_web_peer_loopback(struct lws *wsi) {
-    char name[64], rip[64];
-    lws_sockfd_type fd;
+    char rip[64]="";
     if (!wsi) return 0;
-    fd=lws_get_socket_fd(wsi);
-    name[0]=0;
-    rip[0]=0;
-    lws_get_peer_addresses(wsi,fd,name,sizeof(name),rip,sizeof(rip));
-    /* Undeterminable addresses come back empty and refuse below. */
-    return director_web_rip_loopback(rip);
+    return lws_get_peer_simple(wsi,rip,sizeof(rip)) &&
+        director_web_rip_loopback(rip);
 }
 size_t director_web_debug_health(char *out, size_t cap) {
     static const char body[]="{\"status\":\"ok\",\"debug\":1}";
@@ -157,9 +152,7 @@ static int debug_send(struct lws *wsi, const char *body, size_t len) {
     size_t sent=0;
     if (lws_add_http_header_status(wsi,HTTP_STATUS_OK,&p,end))
         return -1;
-    /* No CORS here, ever: unlike /healthz and /metrics this endpoint
-       carries per-room data, so a public page must not read it even
-       from loopback (DNS-rebinding shield). */
+    /* No CORS for per-room data. The debug callback also checks Host. */
     if (lws_add_http_header_content_length(wsi,(lws_filepos_t)len,
             &p,end) ||
         lws_add_http_header_by_name(wsi,
@@ -177,12 +170,12 @@ static int debug_send(struct lws *wsi, const char *body, size_t len) {
             LWS_WRITE_HTTP_HEADERS)!=(int)(p-(buf+LWS_PRE)))
         return -1;
     while (sent<len) {
-        size_t chunk=len-sent, do_write;
+        size_t chunk=len-sent;
         int flags;
         if (chunk>sizeof(buf)-LWS_PRE) chunk=sizeof(buf)-LWS_PRE;
         flags=(sent+chunk==len)?LWS_WRITE_HTTP_FINAL:LWS_WRITE_HTTP;
-        do_write=chunk;
-        if (lws_write(wsi,(unsigned char *)body+sent,do_write,flags)<=0)
+        memcpy(buf+LWS_PRE,body+sent,chunk);
+        if (lws_write(wsi,buf+LWS_PRE,chunk,flags)!=(int)chunk)
             return -1;
         sent+=chunk;
     }

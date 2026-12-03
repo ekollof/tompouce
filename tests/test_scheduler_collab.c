@@ -241,6 +241,19 @@ int main(void) {
     n1=drain(first,4096);
     assert(n1>0);
     for (i=0;i<n1;i++) assert(fabs(first[i].freq-261.63)<1.0);
+    /* A huge phase gap is a clock discontinuity, not a backlog: the cursor
+       jumps to now instead of replaying (and teleporting) every window. */
+    reset(PROG_A);
+    run_ticks(100.0,1);
+    pthread_mutex_lock(&tracks_lock);
+    tracks[0].js_phase=-1.0e6;
+    tracks[0].js_tick=0.0;
+    pthread_mutex_unlock(&tracks_lock);
+    run_gen(100.0);
+    pthread_mutex_lock(&tracks_lock);
+    assert(tracks[0].js_phase>=100.0 && tracks[0].js_phase<=100.2+1e-9);
+    assert(tracks[0].js_cursor>-10.0 && tracks[0].js_cursor<1000.0);
+    pthread_mutex_unlock(&tracks_lock);
 #ifdef HAVE_COLLAB
     reset(PROG_A);
     tracks[0].collab_clock=1;

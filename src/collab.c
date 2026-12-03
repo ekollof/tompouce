@@ -1041,7 +1041,9 @@ double collab_latency_total_us(void) {
         cached_gen==collab_latency_gen) return cached_total;
     {
         double out=audio_output_latency_seconds();
-        if (!isfinite(out) || out<0) out=0.020;
+        /* A real output latency is milliseconds. A larger value means a
+           backend units bug; never let it steer the room mapping. */
+        if (!isfinite(out) || out<0.0 || out>2.0) out=0.020;
         cached_total=out*1000000.0+(double)collab_latency_trim_ms()*1000.0;
     }
     cached_at=now;

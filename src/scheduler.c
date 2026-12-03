@@ -1049,8 +1049,19 @@ static int schedule_live_javascript(double now) {
     int audible=track->active && !track->mute;
     pthread_mutex_unlock(&tracks_lock);
     if (query && phase<now) {
-        double missed=ceil((now-phase)/.05);
-        begin+=missed*.05/seconds; end=begin; phase+=missed*.05;
+        double gap=now-phase;
+        /* A stalled or rebased clock is not a backlog to replay window by
+           window: that path turns the gap into cursor cycles and can
+           teleport it by millions when a mapping is wrong. Jump to now
+           and let the room correction align the cycle afterwards. */
+        if (gap>1.0) {
+            phase=now;
+            if (isfinite(seconds) && seconds>0.0) begin=(now-origin)/seconds;
+            end=begin;
+        } else {
+            double missed=ceil(gap/.05);
+            begin+=missed*.05/seconds; end=begin; phase+=missed*.05;
+        }
     }
     while (query && phase<now+.2-1e-9) {
         double pending_cycle=0, boundary=0, window_end;

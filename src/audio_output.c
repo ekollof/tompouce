@@ -976,9 +976,16 @@ double audio_output_latency_seconds(void) {
             pw_thread_loop_lock(native_pw.loop);
             rc=pw_stream_get_time_n(native_pw.stream,&time,sizeof(time));
             pw_thread_loop_unlock(native_pw.loop);
-            if (rc>=0 && time.rate.num>0 && time.delay>=0)
-                return (double)time.delay*(double)time.rate.denom/
-                    (double)time.rate.num;
+            /* rate is seconds per tick (1/<samplerate>): delay is in
+               ticks, so seconds = delay * num / denom. Inverting the
+               fraction reports buffer ticks as sample-rate seconds. */
+            if (rc>=0 && time.rate.num>0 && time.rate.denom>0 &&
+                time.delay>=0) {
+                double seconds=(double)time.delay*(double)time.rate.num/
+                    (double)time.rate.denom;
+                if (isfinite(seconds) && seconds>=0.0 && seconds<=2.0)
+                    return seconds;
+            }
         }
 #endif
         return NAN;

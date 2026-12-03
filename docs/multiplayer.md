@@ -1239,7 +1239,8 @@ time the scheduler would use for the next window's starting cycle.
 |---|---|
 | ≤ 1 ms | Nothing (dead band). |
 | 1–50 ms | **Slew**: shift the next window's start time by `−sign(e)·min(|e|, 0.5 ms)`. That is at most 1% time compression over 50 ms windows, which is inaudible for patterns. Events move; no audio is resampled. |
-| > 50 ms, or the epoch changed | **Re-anchor** at the next integer cycle. The old program keeps playing until that cycle, then anchors jump. Log `collab: re-anchored by ±N ms`, which also shows in F4. Accepted notes are never withdrawn, matching the existing "accepted notes survive" invariant. |
+| > 50 ms, or the epoch changed | **Re-anchor** at the next integer cycle. The old program keeps playing until that cycle, then anchors jump. Log `collab: re-anchored by ±N ms` (throttled: at most one line per 10 s with a suppressed count), which also shows in F4. Accepted notes are never withdrawn, matching the existing "accepted notes survive" invariant. |
+| Absurd (`cc_reanchor_absurd`, currently > 5 s) | **Re-acquire**: the error cannot come from a synced room (healthy rooms correct ms-scale drift), so adopting it would poison the window — and the catch-up path could then teleport the cursor millions of cycles out, after which every later error is lever-amplified fit noise that never converges. Snap to room-now like the initial anchor instead (`collab: re-acquired room cycle ...`, same throttle). If room-now is not mappable either, skip the tick. |
 
 A tempo epoch change takes effect at the activation point `c_b` the
 director picks (§8.7, same `live` rule as an eval, with the cycle position

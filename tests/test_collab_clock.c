@@ -371,6 +371,17 @@ int main(void) {
         assert(cc_correction(NAN,0,NULL)==CC_CORRECT_NONE);
         printf("clock correction   ok\n");
     }
+    /* Absurd-error gate: only enormous or non-finite errors re-acquire. */
+    {
+        assert(cc_reanchor_absurd(4999.9)==0);
+        assert(cc_reanchor_absurd(5000.0)==0);
+        assert(cc_reanchor_absurd(5000.1)==1);
+        assert(cc_reanchor_absurd(-5000.1)==1);
+        assert(cc_reanchor_absurd(614400142.0)==1);
+        assert(cc_reanchor_absurd(0.0)==0);
+        assert(cc_reanchor_absurd(NAN)==1);
+        printf("clock reanchor-absurd ok\n");
+    }
     /* Re-anchor console heartbeat: first always prints, then one per
        10 s with the suppressed count and worst magnitude. */
     {

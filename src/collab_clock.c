@@ -468,3 +468,7 @@ void cc_reanchor_log_done(CcReanchorLog *st, double now_s) {
     st->suppressed=0;
     st->worst_ms=0.0;
 }
+int cc_reanchor_absurd(double e_ms) {
+    return !isfinite(e_ms) || e_ms>CC_REANCHOR_ABSURD_MS ||
+        e_ms<-CC_REANCHOR_ABSURD_MS;
+}

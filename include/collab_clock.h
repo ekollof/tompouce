@@ -77,6 +77,14 @@ double cc_audio_time(const CollabClock *cc, uint64_t m);
    Returns CC_CORRECT_NONE/SLEW/REANCHOR; *slew_ms gets the window shift
    for SLEW (0 otherwise). Any epoch change forces a re-anchor. */
 int cc_correction(double e_ms, int epoch_changed, double *slew_ms);
+/* Absurd-error gate (§8.6): a correction beyond this cannot come from a
+   synced room (healthy rooms correct ms-scale drift; tempo epochs land
+   close). Adopting it would poison the window — and the catch-up path
+   can then teleport the cursor millions of cycles out, after which
+   every later error is lever-amplified fit noise that never converges.
+   The caller must re-acquire room-now instead. */
+#define CC_REANCHOR_ABSURD_MS 5000.0
+int cc_reanchor_absurd(double e_ms);
 /* Console heartbeat for re-anchors: the correction loop can fire every
    generator tick, so the log line is throttled — first event always
    prints, then at most one per 10 s. Suppressed events accumulate in

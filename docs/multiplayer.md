@@ -2807,7 +2807,9 @@ listen. Run through `ctest-safe.sh`; the test is also part of `test-security`.
 - CSP and headers present on every page. A build-time lint fails on inline
   `<script>`/`<style>`, `eval`/`new Function`, `innerHTML` with data, or a
   non-self origin. SRI hashes match the built assets.
-- Join landing page: no fragment means the code form; with a fragment it shows
+- Join landing page: no fragment means the code form — except a bare
+  public-lobby room, which shows the lobby panel (name, no-encryption and
+  reset warning, copy-link/QR) instead; with a fragment it shows
   the owner fingerprint and the four actions; QR output decodes to the link.
 - Join code: wrong passphrase; hostile KDF params; unknown versus known code
   responses have the same shape and statistically indistinguishable timing;

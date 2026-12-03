@@ -39,7 +39,8 @@ DIRECTOR_PACKAGES = {
     'freebsd': ['bash', 'cmake', 'ninja', 'pkgconf', 'libwebsockets', 'libsodium', 'cjson', 'ca-certificates'],
 }
 # Service templates rendered by --director. Placeholders are @BIN@ (installed
-# binary), @LISTEN@, @STATE_DIR@ and @SERVICE_USER@; render_template refuses
+# binary), @LISTEN@, @STATE_DIR@, @SERVICE_USER@ and @LOBBY_ARGS@ (empty or
+# ' --lobby name=id ... --lobby-idle SECONDS'); render_template refuses
 # to write while any @NAME@ placeholder remains.
 DIRECTOR_TEMPLATES = ('tompouce-director.service.in', 'tompouce-director.user.service.in',
                       'tompouce_director.openbsd', 'tompouce_director.freebsd', 'tompouce-director.sysv')
@@ -65,6 +66,50 @@ RUNTIME_FILES = [
     'thirdparty/native-synth/LICENSE-FFT',
     'thirdparty/waveforms/NOTICE',
 ]
+
+
+def lobby_room_ok(value):
+    """Strict 26-char base32 room id with zero trailing pad bits, the
+    same grammar the director enforces (docs/multiplayer.md section 7.1).
+    Room ids that fail this can never persist, so refuse them here."""
+    if not isinstance(value, str) or len(value) != 26:
+        return False
+    window, have, out = 0, 0, 0
+    for char in value:
+        if 'a' <= char <= 'z':
+            digit = ord(char) - ord('a')
+        elif '2' <= char <= '7':
+            digit = ord(char) - ord('2') + 26
+        else:
+            return False
+        window = (window << 5) | digit
+        have += 5
+        if have >= 8:
+            have -= 8
+            out += 1
+    return out == 16 and have == 2 and (window & 3) == 0
+
+
+def parse_lobbies(flags):
+    """Split --lobby NAME=ID / ID entries, validating both halves."""
+    parsed = []
+    for index, flag in enumerate(flags or [], 1):
+        if '=' in flag:
+            name, _, room = flag.partition('=')
+        else:
+            name, room = f'lobby-{index}', flag
+        if not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,31}', name):
+            raise ValueError(f'invalid lobby name: {name!r}')
+        if not lobby_room_ok(room):
+            raise ValueError(f'invalid lobby room id: {room!r}')
+        if any(name == other for other, _ in parsed):
+            raise ValueError(f'duplicate lobby name: {name!r}')
+        if any(room == other for _, other in parsed):
+            raise ValueError(f'duplicate lobby room: {room!r}')
+        parsed.append((name, room))
+    if len(parsed) > 8:
+        raise ValueError('at most 8 --lobby flags')
+    return parsed
 
 
 def safe_relative(value):
@@ -595,6 +640,15 @@ def run_director(args, parser, prefix):
         parser.error('--core-banks and --csound-prefix are engine options and do not apply with --director')
     if ':' not in args.listen or not re.fullmatch(r'[A-Za-z0-9_.\-:\[\]]+', args.listen):
         parser.error('use --listen [HOST:]PORT without spaces or shell metacharacters')
+    try:
+        lobbies = parse_lobbies(args.lobby)
+    except ValueError as error:
+        parser.error(str(error))
+    if not 60 <= args.lobby_idle <= 86400:
+        parser.error('--lobby-idle takes 60..86400 seconds')
+    lobby_args = ''.join(f' --lobby {name}={room}' for name, room in lobbies)
+    if lobbies:
+        lobby_args += f' --lobby-idle {args.lobby_idle}'
     system = platform.system()
     kind = director_service_kind(args.service, system)
     if system == 'Linux' and kind == 'systemd' and os.geteuid() != 0:
@@ -638,6 +692,10 @@ def run_director(args, parser, prefix):
         environment['PKG_CONFIG_PATH'] = os.pathsep.join(hits)
         configure.append(f'-DCMAKE_PREFIX_PATH={lws_prefix}')
     print(f'Director binary: {binary}\nListen: {args.listen}\nState directory: {state}\nService: {kind}')
+    for name, room in lobbies:
+        print(f'Lobby: {name} = {room}')
+    if lobbies:
+        print(f'Lobby idle reset: {args.lobby_idle}s')
     if xxd:
         print(f'xxd override: {xxd}')
     if lws_prefix:
@@ -676,7 +734,8 @@ def run_director(args, parser, prefix):
         run([str(built), '--version'])
         directory(binary.parent)
         atomic_bytes(binary, built.read_bytes(), 0o755)
-    mapping = {'@BIN@': str(binary), '@LISTEN@': args.listen, '@STATE_DIR@': str(state), '@SERVICE_USER@': user}
+    mapping = {'@BIN@': str(binary), '@LISTEN@': args.listen, '@STATE_DIR@': str(state), '@SERVICE_USER@': user,
+               '@LOBBY_ARGS@': lobby_args}
     rendered = {}
     for name in DIRECTOR_TEMPLATES:
         rendered[name] = render_template((SOURCE / 'packaging/director' / name).read_text(), mapping)
@@ -795,6 +854,9 @@ def main(argv=None):
     parser.add_argument('--service', default='auto', choices=('auto', 'systemd', 'systemd-user', 'openbsd', 'freebsd', 'sysv', 'none'),
                         help='service file to install (default: auto by platform; never enabled automatically)')
     parser.add_argument('--service-user', help='dedicated service account for BSD rc and SysV (default: _tompouce-director on BSD, tompouce-director on Linux)')
+    parser.add_argument('--lobby', action='append', default=[],
+                        help='public lobby as NAME=ID or bare ID (repeatable, max 8; baked into the service files, see docs/hosting.md section 4)')
+    parser.add_argument('--lobby-idle', type=int, default=300, help='lobby empty-room reset timeout in seconds (default: 300, range 60..86400)')
     parser.add_argument('--xxd', type=Path, help='xxd binary for asset embedding (default: first xxd on PATH; only "xxd -i -n SYMBOL" is used, so a minimal shim suffices)')
     parser.add_argument('--lws-prefix', type=Path, help='prefix of a hand-built libwebsockets >= 4.5.8 (adds <prefix>/lib/pkgconfig to PKG_CONFIG_PATH and CMAKE_PREFIX_PATH)')
     parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 2, 4), help='parallel build/download jobs, 1..16')

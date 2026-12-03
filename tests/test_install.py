@@ -327,14 +327,38 @@ class InstallerTest(unittest.TestCase):
     def test_director_rejects_engine_options(self):
         with tempfile.TemporaryDirectory() as root:
             base = ['bash', 'install.sh', '--director', '--dry-run', '--skip-deps', '--prefix', root + '/uncreated']
-            for extra in (['--core-banks'], ['--csound-prefix', '/tmp'], ['--listen', 'a b'], ['--service-user', 'bad user!']):
+            for extra in (['--core-banks'], ['--csound-prefix', '/tmp'], ['--listen', 'a b'], ['--service-user', 'bad user!'],
+                          ['--lobby-idle', '59'], ['--lobby-idle', '86401'], ['--lobby', 'Bad Name!=aaaaaaaaaaaaaaaaaaaaaaaaaa'],
+                          ['--lobby', 'ok=short'], ['--lobby', 'ok=' + 'a' * 25 + 'b'],
+                          ['--lobby', 'dup=mbrwwopp2isntkwmqcu6hvzhsm', '--lobby', 'dup=mbrwwopp2isntkwmqcu6hvzhsm']):
                 result = subprocess.run(base + extra, capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0, extra)
+
+    def test_director_lobby_parsing(self):
+        room = 'mbrwwopp2isntkwmqcu6hvzhsm'
+        self.assertEqual(installer.parse_lobbies([]), [])
+        self.assertEqual(installer.parse_lobbies([f'tokyo={room}']), [('tokyo', room)])
+        self.assertEqual(installer.parse_lobbies([room]), [('lobby-1', room)])
+        for bad in ([''], ['='], ['=x'], ['x='], ['Bad Name=' + room], ['-x=' + room],
+                    ['ok=short'], ['ok=' + 'a' * 27], ['ok=' + 'a' * 25 + 'b'],
+                    ['ok=' + room, 'ok=' + room], ['dup=' + room, 'dup=' + room],
+                    ['a=' + room, 'b=' + room], ['a=' + room] * 9):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                installer.parse_lobbies(bad)
+        with tempfile.TemporaryDirectory() as root:
+            base = ['bash', 'install.sh', '--director', '--dry-run', '--skip-deps', '--prefix', root + '/uncreated',
+                    '--lobby', f'tokyo={room}', '--lobby-idle', '120']
+            result = subprocess.run(base, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f'Lobby: tokyo = {room}', result.stdout)
+            self.assertIn('Lobby idle reset: 120s', result.stdout)
+            self.assertFalse((Path(root) / 'uncreated').exists())
 
     def test_director_templates_render(self):
         root = Path(__file__).resolve().parents[1] / 'packaging/director'
         mapping = {'@BIN@': '/usr/local/bin/tompouce-director', '@LISTEN@': '127.0.0.1:7420',
-                   '@STATE_DIR@': '/var/lib/tompouce-director', '@SERVICE_USER@': 'tompouce-director'}
+                   '@STATE_DIR@': '/var/lib/tompouce-director', '@SERVICE_USER@': 'tompouce-director',
+                   '@LOBBY_ARGS@': ' --lobby tokyo=mbrwwopp2isntkwmqcu6hvzhsm --lobby-idle 120'}
         for name in installer.DIRECTOR_TEMPLATES:
             text = installer.render_template((root / name).read_text(), mapping)
             self.assertIsNone(re.search(r'@[A-Z_]+@', text), name)
@@ -344,6 +368,10 @@ class InstallerTest(unittest.TestCase):
                               ('tompouce_director.freebsd', '#!/bin/sh'),
                               ('tompouce-director.sysv', '#!/bin/sh')):
             self.assertTrue((root / name).read_text().startswith(shell), name)
+        for name in ('tompouce-director.service', 'tompouce_director.openbsd'):
+            target = name + ('.in' if name.endswith('.service') else '')
+            text = installer.render_template((root / target).read_text(), mapping)
+            self.assertIn('--lobby tokyo=mbrwwopp2isntkwmqcu6hvzhsm --lobby-idle 120', text, name)
         with self.assertRaises(ValueError):
             installer.render_template('ExecStart=@BIN@ --x @MISSING@', mapping)
 

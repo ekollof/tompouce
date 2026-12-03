@@ -6,7 +6,7 @@
 # (clients reconnect with backoff and resume, so no room is lost).
 
 daemon="@BIN@"
-daemon_flags="--listen @LISTEN@ --state-dir @STATE_DIR@"
+daemon_flags="--listen @LISTEN@ --state-dir @STATE_DIR@@LOBBY_ARGS@"
 daemon_user="@SERVICE_USER@"
 
 . /etc/rc.d/rc.subr

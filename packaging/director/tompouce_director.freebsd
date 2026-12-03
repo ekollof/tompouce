@@ -12,7 +12,7 @@
 name="tompouce_director"
 rcvar="tompouce_director_enable"
 command="@BIN@"
-command_args="--listen @LISTEN@ --state-dir @STATE_DIR@"
+command_args="--listen @LISTEN@ --state-dir @STATE_DIR@@LOBBY_ARGS@"
 tompouce_director_user="@SERVICE_USER@"
 start_precmd="tompouce_director_prestart"
 

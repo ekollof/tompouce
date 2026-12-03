@@ -143,12 +143,15 @@ automatically:
 
 ```
 ./install.sh --director [--prefix /usr/local] [--listen 127.0.0.1:7420] \
-  [--state-dir /var/lib/tompouce-director] [--service auto]
+  [--state-dir /var/lib/tompouce-director] [--service auto] \
+  [--lobby NAME=ID ...] [--lobby-idle SECONDS]
 ```
 
-Public lobbies (§18.4) are extra flags on the same binary, not
-installer options (add them to the service file's `ExecStart` line or
-restart the director with them):
+`--lobby` is repeatable (max 8) as `NAME=ID` or a bare id (auto-named
+`lobby-N`); `--lobby-idle` sets the empty-room reset timeout. Both are
+baked into the installed service files (systemd `ExecStart`,
+rc.d `daemon_flags`/`command_args`, SysV `ARGS`), so a reinstall after
+changing them is enough — or edit the service file in place:
 
 ```
 tompouce-director --listen 127.0.0.1:7420 \

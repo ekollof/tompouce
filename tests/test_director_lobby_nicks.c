@@ -8,6 +8,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <sodium.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <stdio.h>
@@ -162,15 +163,21 @@ static void stop_director(void) {
     test_child=-1;
 }
 static void start_director(int port) {
-    char addr[64], statedir[1096], lobby[128];
+    char addr[64], statedir[1096], lobby[128], logpath[1096];
     char *args[16];
-    int n=0;
+    int n=0, logfd;
     pid_t pid=fork();
     CHECK(pid>=0,"director fork");
     if (pid==0) {
         snprintf(addr,sizeof(addr),"127.0.0.1:%d",port);
         snprintf(statedir,sizeof(statedir),"%s/state",fixture_dir);
         snprintf(lobby,sizeof(lobby),"tokyo=%s",ROOM);
+        snprintf(logpath,sizeof(logpath),"%s/director.log",fixture_dir);
+        logfd=open(logpath,O_WRONLY|O_CREAT|O_TRUNC,0600);
+        if (logfd>=0) {
+            dup2(logfd,STDERR_FILENO);
+            if (logfd!=STDERR_FILENO) close(logfd);
+        }
         args[n++]=(char *)binary;
         args[n++]="--listen";
         args[n++]=addr;
@@ -270,6 +277,26 @@ int main(void) {
     CHECK(WIFEXITED(status) && WEXITSTATUS(status)==0,"alice saw bob");
     CHECK(waitpid(bob,&status,0)==bob,"bob wait");
     CHECK(WIFEXITED(status) && WEXITSTATUS(status)==0,"bob saw alice");
+    /* The director logged both joins (room, lobby, member, role) to
+       stderr: operator visibility for exactly this scenario. */
+    {
+        char logpath[1096], buf[8192], want1[128], want2[128];
+        FILE *file;
+        size_t got;
+        snprintf(logpath,sizeof(logpath),"%s/director.log",fixture_dir);
+        snprintf(want1,sizeof(want1),"join room=%s lobby=tokyo member=1 ",
+            ROOM);
+        snprintf(want2,sizeof(want2),"join room=%s lobby=tokyo member=2 ",
+            ROOM);
+        file=fopen(logpath,"r");
+        CHECK(file!=NULL,"director log readable");
+        got=fread(buf,1,sizeof(buf)-1,file);
+        fclose(file);
+        buf[got]=0;
+        CHECK(strstr(buf,want1)!=NULL,"director logged join 1");
+        CHECK(strstr(buf,want2)!=NULL,"director logged join 2");
+        CHECK(strstr(buf,"role=editor")!=NULL,"director logged roles");
+    }
     stop_director();
     printf("director lobby nicks ok\n");
     return 0;

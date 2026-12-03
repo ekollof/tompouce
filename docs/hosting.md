@@ -514,6 +514,29 @@ quantum and lock state. `GET /debug/health` is a liveness stub
 including `/healthz` and `/metrics` — the debug listener never serves
 the public surface, and the public surface never serves `/debug/*`.
 
+The director also narrates sync-relevant events on stderr (same
+destination as `listening on ...`):
+
+```
+tompouce-director: join room=<id> lobby=tokyo member=1 role=editor
+tompouce-director: eval room=<id> member=2 slot=0 seq=1
+tompouce-director: tempo room=<id> cps=0.500000 clock_seq=3
+tompouce-director: leave room=<id> member=1 explicit
+tompouce-director: leave room=<id> member=2 dropped
+tompouce-director: error room=<id> member=1 code=perm msg=...
+```
+
+Joins, explicit leaves, transport drops, resume-timeout reaps,
+replacements, evals (slot + director seq), tempo applications, room
+config changes and every refused request show up with room and member
+ids. When two clients disagree about room state ("we joined but we
+don't see each other"), compare this log against their F7 rosters:
+members present here but missing there means the client dropped the
+roster, not the join. The log carries ids, roles and counters only —
+the same rule as `/debug/*`: never keys, tokens, sealed blobs,
+profiles, addresses or slot content. It stays on the box (journal);
+the proxy access logs keep their existing no-room-id rule.
+
 Rules that keep this safe, all enforced in code and covered by
 `director_debug`:
 

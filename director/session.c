@@ -193,12 +193,44 @@ static char *build_error(CpError code, const char *msg, int has_id,
     if (msg) cJSON_AddStringToObject(obj,"msg",msg);
     return json_print(obj);
 }
+/* Operator visibility for sync debugging (hosting.md §10): room and
+   member ids only, never keys, tokens, blobs, profiles or addresses. */
+static const char *debug_lobby_name(const char *room_id) {
+    unsigned i, n=director_lobby_count();
+    if (!room_id) return NULL;
+    for (i=0;i<n;i++)
+        if (!strcmp(director_lobby_room(i),room_id))
+            return director_lobby_name(i);
+    return NULL;
+}
 static void send_error(DirectorSession *s, CpError code, const char *msg,
     int has_id, uint32_t id) {
     char *text=build_error(code,msg,has_id,id);
     if (!text) return;
     director_session_send(s,text,strlen(text));
     free(text);
+    /* Operator visibility for sync debugging (hosting.md §10): every
+       refused admission, schema, permission and rate-limit failure in
+       one place, with room and member when known. Client-controlled
+       text is flattened to one line so logs stay greppable. */
+    {
+        char clean[128], membuf[16];
+        size_t i, n=0;
+        const char *room="-", *member="-";
+        if (s && s->room && s->room->used) room=s->room->id;
+        if (s && s->member) {
+            snprintf(membuf,sizeof(membuf),"%u",s->member->id);
+            member=membuf;
+        }
+        if (msg) {
+            for (i=0;msg[i] && n+1<sizeof(clean);i++)
+                clean[n++]=msg[i]=='\n'||msg[i]=='\r'?' ':msg[i];
+        }
+        clean[n]=0;
+        fprintf(stderr,
+            "tompouce-director: error room=%s member=%s code=%s msg=%s\n",
+            room,member,cp_error_string(code),clean);
+    }
 }
 static void send_ack(DirectorSession *s, uint32_t id) {
     cJSON *obj=cJSON_CreateObject();
@@ -367,6 +399,9 @@ static void auth_success(DirectorSession *s, DirectorRoom *room,
     for (i=0;i<DIRECTOR_SESSIONS_MAX;i++) {
         DirectorSession *peer=sessions[i];
         if (peer && peer!=s && peer->member==member) {
+            fprintf(stderr,
+                "tompouce-director: leave room=%s member=%u replaced\n",
+                room->id,member->id);
             peer->member=NULL;
             peer->room=NULL;
             peer->joined=0;
@@ -393,6 +428,17 @@ static void auth_success(DirectorSession *s, DirectorRoom *room,
     director_session_send(s,text,strlen(text));
     free(text);
     s->phase=2;
+    {
+        const char *lobby=debug_lobby_name(room->id);
+        if (lobby)
+            fprintf(stderr,"tompouce-director: join room=%s lobby=%s "
+                "member=%u role=%s\n",room->id,lobby,member->id,
+                director_member_role_name(member));
+        else
+            fprintf(stderr,"tompouce-director: join room=%s member=%u "
+                "role=%s\n",room->id,member->id,
+                director_member_role_name(member));
+    }
 }
 static void handle_auth(DirectorSession *s, const CpMsg *msg,
     const DirectorConfig *config) {
@@ -1285,6 +1331,9 @@ static void handle_eval_req(DirectorSession *s, const CpMsg *msg) {
     if (!text) return;
     director_broadcast_text(s->room,NULL,text,strlen(text));
     free(text);
+    fprintf(stderr,"tompouce-director: eval room=%s member=%u slot=%u "
+        "seq=%llu\n",s->room->id,s->member->id,slot,
+        (unsigned long long)seq);
     if (msg->has_id) send_ack(s,msg->id);
 }
 /* --- tempo grants (owner-managed holder list, Q2) --- */
@@ -1823,6 +1872,11 @@ static void handle_room_update(DirectorSession *s, const CpMsg *msg) {
         }
     }
     s->room->dirty=1;
+    fprintf(stderr,"tompouce-director: roomcfg room=%s member=%u locked=%d "
+        "quantum=%llu/%u solos_off=%d max_members=%u\n",
+        s->room->id,s->member->id,s->room->locked,
+        (unsigned long long)s->room->quantum_num,s->room->quantum_den,
+        s->room->solos_off,s->room->max_members);
     {
         cJSON *out=cJSON_CreateObject(), *robj=cJSON_CreateObject();
         char *text;
@@ -2107,6 +2161,9 @@ static void handle_leave(DirectorSession *s, const CpMsg *msg) {
     /* Explicit leave drops the member record; a bare disconnect keeps it
        for resume (see director_session_closed). */
     if (s->room) s->room->dirty=1;
+    if (s->room && s->room->used && s->member)
+        fprintf(stderr,"tompouce-director: leave room=%s member=%u "
+            "explicit\n",s->room->id,s->member->id);
     director_session_closed(s,0);
     close_with(s,1000,"bye");
 }
@@ -2833,6 +2890,8 @@ void director_session_closed(DirectorSession *session, int keep_member) {
         session->member=NULL;
         session->room=NULL;
         session->joined=0;
+        fprintf(stderr,"tompouce-director: leave room=%s member=%u "
+            "dropped\n",room->id,member->id);
         if (keep_member) {
             send_member_event(room,"member_left",member,NULL);
         } else {
@@ -2864,6 +2923,9 @@ void director_session_sweep(uint64_t now_us, const DirectorConfig *config) {
             s->room->clock_seq++;
             s->room->has_next=0;
             s->room->dirty=1;
+            fprintf(stderr,"tompouce-director: tempo room=%s cps=%.6f "
+                "clock_seq=%llu\n",s->room->id,s->room->epoch_cps,
+                (unsigned long long)s->room->clock_seq);
             broadcast_clock(s->room);
         }
     }
@@ -2885,6 +2947,8 @@ void director_sweep_rooms(uint64_t now_us) {
             if (!member_has_session(member) &&
                 now_us-member->last_seen_us>
                 (uint64_t)DIRECTOR_RESUME_SECS*1000000u) {
+                fprintf(stderr,"tompouce-director: leave room=%s member=%u "
+                    "timeout\n",room->id,member->id);
                 send_member_event(room,"member_left",member,NULL);
                 director_member_remove(room,member);
                 room->dirty=1;

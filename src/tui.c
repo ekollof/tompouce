@@ -189,10 +189,15 @@ static int search_list_row, search_list_top, search_list_visible, search_list_co
 static int file_mode = 0; /* 0 off, 1 save picker, 2 load picker */
 static char file_buf[256] = {0};
 static int file_len = 0;
-static char file_names[256][256]; /* filtered *.json basenames */
+static char file_names[256][256]; /* filtered basenames */
+static char file_kinds[256]; /* 'd' directory, 'f' song; parallel to file_names */
 static int file_n = 0;
 static int file_sel = 0;
 static int file_dirty = 1;
+static char file_dir[1024]; /* load picker directory; empty means the working directory */
+static char file_origin[1024]; /* directory captured when Ctrl+O opened */
+static int file_list_row, file_list_top, file_list_visible;
+static int file_anchor_song; /* after a directory change, highlight a song */
 static char project_path[1024] = "tompouce-song.json";
 static volatile sig_atomic_t resize_flag = 0;
 static void handle_winch(int sig) { (void)sig; resize_flag = 1; }
@@ -3369,61 +3374,284 @@ static int file_sub_ci(const char *hay, const char *needle) {
     return strstr(h, n) != NULL;
 }
 
-static int cmp_name(const void *a, const void *b) {
-    return strcmp((const char *)a, (const char *)b);
+struct file_ent {
+    char name[256];
+    char kind;
+};
+
+static int cmp_file_ent(const void *a, const void *b) {
+    const struct file_ent *ea = a, *eb = b;
+    int ra = !strcmp(ea->name, "..") ? 0 : ea->kind == 'd' ? 1 : 2;
+    int rb = !strcmp(eb->name, "..") ? 0 : eb->kind == 'd' ? 1 : 2;
+    if (ra != rb) return ra - rb;
+    return strcmp(ea->name, eb->name);
 }
 
-/* rescan CWD for *.json songs, filtered by file_buf; keeps selection */
+static void file_ent_add(struct file_ent *all, int *nall, const char *nm, char kind) {
+    if (*nall >= 512 || !nm[0] || strchr(nm, '/') || strlen(nm) >= 256) return;
+    snprintf(all[*nall].name, sizeof(all[*nall].name), "%s", nm);
+    all[*nall].kind = kind;
+    (*nall)++;
+}
+
+static int file_join(char *out, size_t outlen, const char *dir, const char *name) {
+    int n = !strcmp(dir, "/")
+        ? snprintf(out, outlen, "/%s", name)
+        : snprintf(out, outlen, "%s/%s", dir, name);
+    return n >= 0 && (size_t)n < outlen;
+}
+
+/* Canonical directory that can be opened. Does not change the process cwd. */
+static int file_resolve_dir(const char *dir, char *out, size_t outlen) {
+    char *resolved = realpath(dir, NULL);
+    if (!resolved) return 0;
+    int ok = 0;
+    if (strlen(resolved) < outlen) {
+        DIR *dp = opendir(resolved);
+        if (dp) {
+            closedir(dp);
+            snprintf(out, outlen, "%s", resolved);
+            ok = 1;
+        }
+    }
+    free(resolved);
+    return ok;
+}
+
+static int file_set_dir(const char *dir) {
+    char resolved[sizeof(file_dir)];
+    if (!file_resolve_dir(dir, resolved, sizeof(resolved))) return 0;
+    snprintf(file_dir, sizeof(file_dir), "%s", resolved);
+    file_buf[0] = 0;
+    file_len = 0;
+    file_sel = 0;
+    file_dirty = 1;
+    file_anchor_song = 1;
+    return 1;
+}
+
+static void file_anchor(void) {
+    if (!file_anchor_song) return;
+    file_anchor_song = 0;
+    const char *slash = strrchr(project_path, '/');
+    const char *base = slash ? slash + 1 : project_path;
+    int folder = -1, song = -1;
+    for (int i = 0; i < file_n; i++) {
+        if (!strcmp(file_names[i], "..")) continue;
+        if (file_kinds[i] == 'f') {
+            if (base[0] && !strcmp(file_names[i], base)) {
+                file_sel = i;
+                return;
+            }
+            if (song < 0) song = i;
+        } else if (folder < 0) {
+            folder = i;
+        }
+    }
+    if (song >= 0) file_sel = song;
+    else if (folder >= 0) file_sel = folder;
+}
+
+static int file_examples_dir(char *out, size_t outlen) {
+    char path[sizeof(file_dir)];
+    ssize_t length = readlink("/proc/self/exe", path, sizeof(path) - 1);
+    if (length < 0 || (size_t)length >= sizeof(path) - 1) return 0;
+    path[length] = 0;
+    char *slash = strrchr(path, '/');
+    if (!slash) return 0;
+    size_t base = (size_t)(slash - path);
+    int n = snprintf(path + base, sizeof(path) - base, "/examples");
+    if (n < 0 || (size_t)n >= sizeof(path) - base) return 0;
+    return file_resolve_dir(path, out, outlen);
+}
+
+static int file_dir_is_under(const char *path, const char *root) {
+    size_t n = strlen(root);
+    if (strncmp(path, root, n) != 0) return 0;
+    return path[n] == 0 || path[n] == '/';
+}
+
+static int file_under_examples(const char *path) {
+    char ex[sizeof(file_dir)];
+    if (!file_examples_dir(ex, sizeof(ex))) return 0;
+    char *resolved = realpath(path, NULL);
+    if (!resolved) return 0;
+    int under = file_dir_is_under(resolved, ex);
+    free(resolved);
+    return under;
+}
+
+static int file_start_dir(char *out, size_t outlen) {
+    char tmp[sizeof(file_dir)];
+    const char *slash = strrchr(project_path, '/');
+    if (slash) {
+        size_t n = (size_t)(slash - project_path);
+        if (n == 0) {
+            snprintf(tmp, sizeof(tmp), "/");
+        } else if (n >= sizeof(tmp)) {
+            tmp[0] = 0;
+        } else {
+            memcpy(tmp, project_path, n);
+            tmp[n] = 0;
+        }
+        if (tmp[0] && file_resolve_dir(tmp, out, outlen)) return 1;
+    }
+    if (!getcwd(tmp, sizeof(tmp))) return 0;
+    return file_resolve_dir(tmp, out, outlen);
+}
+
+static void file_scan_save(struct file_ent *all, int *nall) {
+    DIR *dp = opendir(".");
+    if (!dp) return;
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL && *nall < 512) {
+        const char *nm = de->d_name;
+        if (nm[0] == '.') continue;
+        if (!file_has_suffix(nm, ".json") || strlen(nm) >= 256) continue;
+        char fp[300];
+        snprintf(fp, sizeof(fp), "./%.250s", nm);
+        struct stat st;
+        if (stat(fp, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        file_ent_add(all, nall, nm, 'f');
+    }
+    closedir(dp);
+}
+
+static void file_scan_load(struct file_ent *all, int *nall) {
+    const char *dir = file_dir[0] ? file_dir : ".";
+    if (strcmp(dir, "/") != 0) file_ent_add(all, nall, "..", 'd');
+    DIR *dp = opendir(dir);
+    if (!dp) return;
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL && *nall < 512) {
+        const char *nm = de->d_name;
+        if (nm[0] == '.' || strchr(nm, '/') || strlen(nm) >= 256) continue;
+        char fp[1280];
+        if (!file_join(fp, sizeof(fp), dir, nm)) continue;
+        struct stat st;
+        if (stat(fp, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) file_ent_add(all, nall, nm, 'd');
+        else if (S_ISREG(st.st_mode) && file_has_suffix(nm, ".json"))
+            file_ent_add(all, nall, nm, 'f');
+    }
+    closedir(dp);
+}
+
+/* Rescan the picker directory. Save stays in the working directory. */
 static void file_refresh(void) {
     if (!file_dirty) return;
     file_dirty = 0;
-    static char all[512][256];
+    static struct file_ent all[512];
     int nall = 0;
-    DIR *dp = opendir(".");
-    if (dp) {
-        struct dirent *de;
-        while ((de = readdir(dp)) != NULL && nall < 512) {
-            const char *nm = de->d_name;
-            if (nm[0] == '.') continue;
-            if (!file_has_suffix(nm, ".json")) continue;
-            if (strlen(nm) >= 256) continue;
-            char fp[300];
-            snprintf(fp, sizeof(fp), "./%.250s", nm);
-            struct stat st;
-            if (stat(fp, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-            snprintf(all[nall], sizeof(all[nall]), "%s", nm);
-            nall++;
-        }
-        closedir(dp);
+    switch (file_mode) {
+    case 2:
+        file_scan_load(all, &nall);
+        break;
+    default:
+        file_scan_save(all, &nall);
+        break;
     }
-    qsort(all, (size_t)nall, 256, cmp_name);
+    qsort(all, (size_t)nall, sizeof(all[0]), cmp_file_ent);
     file_n = 0;
     for (int i = 0; i < nall && file_n < 256; i++) {
-        if (!file_sub_ci(all[i], file_buf)) continue;
-        snprintf(file_names[file_n], sizeof(file_names[file_n]), "%s", all[i]);
+        if (!file_sub_ci(all[i].name, file_buf)) continue;
+        snprintf(file_names[file_n], sizeof(file_names[file_n]), "%s", all[i].name);
+        file_kinds[file_n] = all[i].kind;
         file_n++;
     }
-    if (file_sel >= file_n) file_sel = file_n - 1;
+    if (file_sel >= file_n) file_sel = file_n ? file_n - 1 : 0;
     if (file_sel < 0) file_sel = 0;
+    if (file_mode == 2) file_anchor();
 }
 
 static void file_open(int mode) {
     search_mode = 0;
     file_mode = mode;
     file_sel = 0;
-    if (mode == 1) {
+    file_dir[0] = 0;
+    file_origin[0] = 0;
+    switch (mode) {
+    case 1:
         /* prefill with current song name for quick re-save */
-        const char *b = strrchr(project_path, '/');
-        const char *nm = b ? b + 1 : project_path;
-        snprintf(file_buf, sizeof(file_buf), "%.255s", nm);
-        file_len = (int)strlen(file_buf);
-    } else {
+        {
+            const char *b = strrchr(project_path, '/');
+            const char *nm = b ? b + 1 : project_path;
+            snprintf(file_buf, sizeof(file_buf), "%.255s", nm);
+            file_len = (int)strlen(file_buf);
+        }
+        snprintf(status_msg, sizeof(status_msg), "save song: edit name, Enter to write");
+        break;
+    default:
         file_buf[0] = 0;
         file_len = 0;
+        {
+            char start[sizeof(file_dir)];
+            if (file_start_dir(start, sizeof(start))) file_set_dir(start);
+        }
+        snprintf(file_origin, sizeof(file_origin), "%s", file_dir);
+        snprintf(status_msg, sizeof(status_msg),
+            "load song: Enter opens the highlighted song or folder");
+        break;
     }
     file_dirty = 1;
-    snprintf(status_msg, sizeof(status_msg),
-        mode == 1 ? "save song: edit name, Enter to write" : "load song: pick file, Enter to load");
+}
+
+static void file_examples_toggle(void) {
+    char ex[sizeof(file_dir)];
+    if (!file_examples_dir(ex, sizeof(ex))) {
+        snprintf(status_msg, sizeof(status_msg),
+            "examples not installed beside the executable");
+        return;
+    }
+    if (file_dir[0] && file_dir_is_under(file_dir, ex) &&
+        file_origin[0] && !file_dir_is_under(file_origin, ex) &&
+        file_set_dir(file_origin)) {
+        snprintf(status_msg, sizeof(status_msg), "back to %.180s", file_dir);
+        return;
+    }
+    if (!file_set_dir(ex)) {
+        snprintf(status_msg, sizeof(status_msg),
+            "examples not installed beside the executable");
+        return;
+    }
+    snprintf(status_msg, sizeof(status_msg), "bundled examples: %.180s", file_dir);
+}
+
+/* Highlighted load row. Names come from readdir and may contain spaces. */
+static int file_selected_path(char *out, size_t outlen, int *is_dir) {
+    if (file_sel < 0 || file_sel >= file_n) return 0;
+    const char *nm = file_names[file_sel];
+    if (!nm[0] || strchr(nm, '/')) return 0;
+    int directory = file_kinds[file_sel] == 'd';
+    if (is_dir) *is_dir = directory;
+    const char *dir = file_dir[0] ? file_dir : ".";
+    if (!strcmp(nm, "..")) {
+        char joined[1280];
+        if (!file_join(joined, sizeof(joined), dir, "..")) return 0;
+        return file_resolve_dir(joined, out, outlen);
+    }
+    return file_join(out, outlen, dir, nm);
+}
+
+static int file_enter_selected(void) {
+    if (file_sel < 0 || file_sel >= file_n || file_kinds[file_sel] != 'd') return 0;
+    const char *nm = file_names[file_sel];
+    if (!strcmp(nm, "..") && file_dir[0] && !strcmp(file_dir, "/")) return 0;
+    char path[1280];
+    int directory = 0;
+    if (!file_selected_path(path, sizeof(path), &directory) || !directory) return 0;
+    return file_set_dir(path);
+}
+
+static int file_ascend(void) {
+    const char *dir = file_dir[0] ? file_dir : ".";
+    if (!strcmp(dir, "/")) return 0;
+    char joined[1280];
+    if (!file_join(joined, sizeof(joined), dir, "..")) return 0;
+    char resolved[sizeof(file_dir)];
+    if (!file_resolve_dir(joined, resolved, sizeof(resolved))) return 0;
+    if (file_dir[0] && !strcmp(resolved, file_dir)) return 0;
+    return file_set_dir(resolved);
 }
 
 /* New names stay in CWD; the current filename retains its project directory. */
@@ -3453,15 +3681,44 @@ static int file_pick_path(char *out, size_t outlen) {
     return n>=0 && (size_t)n<outlen;
 }
 
+static void file_load_confirm(void) {
+    if (file_sel < 0 || file_sel >= file_n) {
+        snprintf(status_msg, sizeof(status_msg), "no matching song");
+        return;
+    }
+    if (file_kinds[file_sel] == 'd') {
+        if (!file_enter_selected())
+            snprintf(status_msg, sizeof(status_msg), "cannot open folder");
+        return;
+    }
+    char path[1024];
+    int directory = 0;
+    if (!file_selected_path(path, sizeof(path), &directory) || directory) {
+        snprintf(status_msg, sizeof(status_msg), "no matching song");
+        return;
+    }
+    int examples = file_under_examples(path);
+    if (!project_load(path, 0)) return;
+    file_mode = 0;
+    if (!examples) return;
+    const char *base = strrchr(path, '/');
+    base = base && base[1] ? base + 1 : path;
+    snprintf(project_path, sizeof(project_path), "%s", base);
+    snprintf(status_msg, sizeof(status_msg),
+        "loaded %.120s; Ctrl+S writes a copy in the current directory", base);
+}
+
 static void file_confirm(void) {
+    if (file_mode == 2) {
+        file_load_confirm();
+        return;
+    }
     char path[1024];
     if (!file_pick_path(path, sizeof(path))) {
         snprintf(status_msg, sizeof(status_msg), "bad name (a-z 0-9 _ . -)");
         return;
     }
-    if (file_mode==1) {
-        if (project_save(path)) file_mode=0;
-    } else if (project_load(path,0)) file_mode=0;
+    if (project_save(path)) file_mode = 0;
 }
 
 static void draw_search_at(int r0, int c0, int h, int w) {
@@ -3567,28 +3824,59 @@ static void draw_search_at(int r0, int c0, int h, int w) {
     if (fu < w - 2) blank_inner(r0+h-1, c0+1+fu, w-2-fu);
 }
 
+static void file_fit_tail(char *out, size_t outlen, const char *text, int cells) {
+    if (!outlen) return;
+    out[0] = 0;
+    if (!text) return;
+    if (cells < 1) cells = 1;
+    if ((size_t)cells >= outlen) cells = (int)outlen - 1;
+    size_t len = strlen(text);
+    if ((int)len <= cells) {
+        snprintf(out, outlen, "%s", text);
+        return;
+    }
+    int keep = cells > 3 ? cells - 3 : 1;
+    const char *p = text + len - (size_t)keep;
+    while (((unsigned char)*p & 0xc0) == 0x80) p++;
+    snprintf(out, outlen, "...%s", p);
+}
+
 static void draw_file_at(int r0, int c0, int h, int w) {
+    file_list_visible = 0;
     if (h < 4 || w < 12) return;
     terminal_box(r0, c0, h, w);
     terminal_move(r0, c0+2);
     terminal_write(file_mode == 1 ? " save song (Esc:cancel) " : " load song (Esc:cancel) ");
     char q[256];
-    snprintf(q, sizeof(q), "file> %.200s", file_buf);
+    snprintf(q, sizeof(q), file_mode == 1 ? "file> %.200s" : "find> %.200s", file_buf);
     int qu = draw_text(r0+1, c0+1, q, w-2, 0);
     if (qu < w - 2) blank_inner(r0+1, c0+1+qu, w-2-qu);
-    char info[256];
-    snprintf(info, sizeof(info), "%d song%s in this dir", file_n, file_n == 1 ? "" : "s");
+    char info[256], shown[180];
+    if (file_mode == 1) {
+        snprintf(info, sizeof(info), "%d song%s in this dir", file_n, file_n == 1 ? "" : "s");
+    } else {
+        int cells = w - 8;
+        if (cells < 8) cells = 8;
+        if (cells > (int)sizeof(shown) - 1) cells = (int)sizeof(shown) - 1;
+        file_fit_tail(shown, sizeof(shown), file_dir[0] ? file_dir : ".", cells);
+        snprintf(info, sizeof(info), "%d  %s", file_n, shown);
+    }
     int iu = draw_text(r0+2, c0+1, info, w-2, 0);
     if (iu < w - 2) blank_inner(r0+2, c0+1+iu, w-2-iu);
     int visible = h - 4;
     int top = file_sel - visible + 1;
     if (top < 0) top = 0;
+    file_list_row = r0 + 3;
+    file_list_top = top;
+    file_list_visible = visible;
     for (int r = 0; r < visible; r++) {
         int idx = top + r;
         if (idx >= file_n) { blank_inner(r0+3+r, c0+1, w-2); continue; }
-        char b[256];
-        const char *mark = (file_buf[0] && strcmp(file_names[idx], file_buf) == 0) ? "*" : ">";
-        snprintf(b, sizeof(b), "%s %.200s", mark, file_names[idx]);
+        char b[300];
+        const char *mark = (file_mode == 1 && file_buf[0] &&
+            strcmp(file_names[idx], file_buf) == 0) ? "*" : ">";
+        snprintf(b, sizeof(b), file_kinds[idx] == 'd' ? "%s %.200s/" : "%s %.200s",
+            mark, file_names[idx]);
         if (idx == file_sel) terminal_style_reverse();
         int used = draw_text(r0+3+r, c0+1, b, w-2, 0);
         if (idx == file_sel) terminal_style_reset();
@@ -3596,7 +3884,7 @@ static void draw_file_at(int r0, int c0, int h, int w) {
     }
     const char *ffoot = file_mode == 1
         ? "Enter:save Up/Down:pick existing"
-        : "Enter:load Up/Down:sel";
+        : "Enter:open  Tab:examples  Bs:up";
     int fu2 = draw_text(r0+h-1, c0+1, ffoot, w-2, 0);
     if (fu2 < w - 2) blank_inner(r0+h-1, c0+1+fu2, w-2-fu2);
 }
@@ -3800,10 +4088,13 @@ static const DocLine cheat[] = {
     {3, "Esc / F6          Close browser without inserting"},
     {0, ""},
     {1, "File picker (Ctrl+S / Ctrl+O)"},
-    {3, "Type / Backspace  Enter / erase filename"},
-    {3, "Up / Down         Select existing song"},
+    {3, "Type / Backspace  Save: edit name; load: filter the list"},
+    {3, "Up / Down         Select song or folder"},
     {3, "PgUp / PgDn       Move selection by ten rows"},
-    {3, "Enter / Esc       Save or open / cancel picker"},
+    {3, "Enter             Save, or open the highlighted row"},
+    {3, "Tab               Load: bundled examples and back"},
+    {3, "Empty Backspace   Load: parent directory"},
+    {3, "Esc               Cancel picker"},
     {0, ""},
     {1, "AI / application prompt (F2)"},
     {3, "Enter / Esc       Submit / cancel prompt"},
@@ -5764,6 +6055,7 @@ void tui_frame(void) {
     inline_bind_feeds();
     struct winsize ws;
     int wsh = 0;
+    terminal_sync_winsize();
     if (ioctl(fileno(stdin), TIOCGWINSZ, &ws) == 0 && ws.ws_row > 0 && ws.ws_col > 0) {
         wsh = 1;
         if (terminal_rows != ws.ws_row || terminal_cols != ws.ws_col) {
@@ -5960,9 +6252,11 @@ static void read_mouse(void) {
                        mouse_y < search_list_row + search_list_visible) {
                 int idx = search_list_top + mouse_y - search_list_row;
                 if (idx < search_list_count) search_sel = idx;
-            } else if (file_mode && mouse_y >= 4) {
-                file_sel = mouse_y - 4;
-                if (file_sel >= file_n) file_sel = file_n - 1;
+            } else if (file_mode && file_list_visible > 0 &&
+                       mouse_y >= file_list_row &&
+                       mouse_y < file_list_row + file_list_visible) {
+                int idx = file_list_top + mouse_y - file_list_row;
+                if (idx >= 0 && idx < file_n) file_sel = idx;
             }
             return;
         }
@@ -6321,6 +6615,9 @@ void tui_run(void) {
                     if (file_sel < 0) file_sel = 0;
                 }
                 break;
+            case '\t':
+                if (file_mode == 2) file_examples_toggle();
+                break;
             case (int)NCKEY_BACKSPACE:
             case 127:
             case 8:
@@ -6329,19 +6626,25 @@ void tui_run(void) {
                     file_buf[file_len] = 0;
                     file_sel = 0;
                     file_dirty = 1;
+                } else if (file_mode == 2) {
+                    if (!file_ascend())
+                        snprintf(status_msg, sizeof(status_msg), "already at /");
                 }
                 break;
             default:
-                if (ch >= 32 && ch < 127 && file_len < 240) {
+                if (ch < 32 || ch >= 127 || file_len >= 240) break;
+                if (file_mode == 2) {
+                    if (ch == '/') break;
+                } else {
                     char c = (char)ch;
-                    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-                        (c >= '0' && c <= '9') || strchr("_.-", c)) {
-                        file_buf[file_len++] = c;
-                        file_buf[file_len] = 0;
-                        file_sel = 0;
-                        file_dirty = 1;
-                    }
+                    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                          (c >= '0' && c <= '9') || strchr("_.-", c)))
+                        break;
                 }
+                file_buf[file_len++] = (char)ch;
+                file_buf[file_len] = 0;
+                file_sel = 0;
+                file_dirty = 1;
                 break;
             }
             continue;

@@ -27,4 +27,18 @@ isolated_config=$(mktemp -d "${TMPDIR:-/tmp}/tompouce-test-config.XXXXXX")
 trap 'rm -rf "$isolated_config"' EXIT HUP INT TERM
 XDG_CONFIG_HOME="$isolated_config"
 export XDG_CONFIG_HOME
+# Parallel by default. tui_pty and hydra_webgl are RUN_SERIAL, so CTest
+# runs each of them with no other test. Pass -j or --parallel to override.
+jobs_set=0
+for arg in "$@"; do
+    case "$arg" in
+        -j|--parallel|-j*|--parallel=*) jobs_set=1 ;;
+    esac
+done
+if [ "$jobs_set" -eq 0 ]; then
+    jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
+    if [ "$jobs" -gt 8 ]; then jobs=8; fi
+    if [ "$jobs" -lt 1 ]; then jobs=1; fi
+    set -- --parallel "$jobs" "$@"
+fi
 exec ctest --test-dir "$root/build" "$@"

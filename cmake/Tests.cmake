@@ -73,7 +73,8 @@ if(WITH_COLLAB)
     target_compile_definitions(test_collab_link PRIVATE
         "TOMPOUCE_BIN=\"$<TARGET_FILE:tompouce>\"")
     add_dependencies(test_collab_link tompouce)
-    set_tests_properties(collab_flow PROPERTIES TIMEOUT 600)
+    set_tests_properties(collab_flow PROPERTIES TIMEOUT 600 RESOURCE_LOCK "collab-config")
+    set_tests_properties(collab_room PROPERTIES RESOURCE_LOCK "collab-config")
     set_tests_properties(collab_link PROPERTIES TIMEOUT 120)
     add_test(NAME collab_link_tui COMMAND "${Python3_EXECUTABLE}"
         tests/test_collab_link_tui.py)
@@ -258,7 +259,7 @@ set_tests_properties(lv2_browser_pty PROPERTIES
 add_test(NAME live_controls_reference COMMAND node js/test-live-controls.mjs)
 add_test(NAME hydra_webgl COMMAND node scripts/hydra-webgl-qa.mjs)
 set_tests_properties(hydra_webgl PROPERTIES
-    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120)
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120 RUN_SERIAL TRUE)
 add_test(NAME text_encoding COMMAND node js/test-text-encoding.mjs)
 set_tests_properties(text_encoding PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 30)
 add_test(NAME collab_link_vectors COMMAND node js/test-collab-link-vectors.mjs)

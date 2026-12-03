@@ -118,7 +118,8 @@ another installation, `--skip-deps` for preinstalled system packages, or
 `--no-browser` for terminal-only use. `--skip-banks` is available for build-only
 setups. `--csound-prefix /path` reuses existing Csound 7 headers/libraries.
 Installation needs HTTPS access and a UTF-8 terminal. Examples are in
-`~/.local/lib/tompouce/examples`; press Ctrl+O to load one. Press F2 and enter
+`~/.local/lib/tompouce/examples`; press Ctrl+O, then Tab, to load one.
+Press F2 and enter
 `/companion` to launch the Chromium companion. The installer leaves existing
 editor settings, sessions and live processes alone. If `~/.local/bin` is absent
 from PATH, use the absolute command shown above.
@@ -514,7 +515,7 @@ Keys:
 - `Ctrl+T` — copy entire buffer to a new track (next in list)
 - `Ctrl+N` / `Ctrl+B` — next / previous track (loads into editor)
 - `Ctrl+D` — duplicate current line (vi `yy`+`p` does this too)
-- `Ctrl+S` / `Ctrl+O` — save / load the whole song (all tracks) via a file picker (`/save [path]`, `/load <path>`)
+- `Ctrl+S` / `Ctrl+O` — save / load the whole song (all tracks). Load lists folders and songs in the project directory; Enter opens the highlighted row, and Tab jumps to the bundled examples (`/save [path]`, `/load <path>`)
 - `Ctrl+Q` — quit (session auto-saved to `~/.config/tompouce/state.json`)
 - Arrows / Enter / Backspace — edit
 

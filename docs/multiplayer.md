@@ -3016,9 +3016,9 @@ jam.example.org {
 Caddy handles the WebSocket upgrade and ACME. (The director serves the web
 pages and the HTTP API as well as `/v1`, so a self-hosted deployment can
 proxy everything through one host; on castor that role belongs to relayd,
-§18.4.) The director must trust
-`X-Forwarded-For` **only** when started with `--trust-proxy 127.0.0.1`, so
-per-IP limits see real addresses.
+§18.4.) Per-IP limits need real client addresses, but the director does not
+yet consume `X-Forwarded-For` (no `--trust-proxy` yet, §18.4) — behind any
+proxy every connection still looks loopback.
 
 ### 18.2 Container
 
@@ -3042,8 +3042,11 @@ COPY --from=build /src/build/director/tompouce-director /usr/local/bin/
 USER 10001
 EXPOSE 7420
 VOLUME ["/var/lib/tompouce-director"]
-ENTRYPOINT ["/usr/local/bin/tompouce-director","--listen","0.0.0.0:7420","--state-dir","/var/lib/tompouce-director","--trust-proxy","172.16.0.0/12"]
+ENTRYPOINT ["/usr/local/bin/tompouce-director","--listen","0.0.0.0:7420","--state-dir","/var/lib/tompouce-director"]
 ```
+
+Per-IP limits inside containers need the same `--trust-proxy` support as
+§18.4 (not built yet); until then every connection looks like the gateway.
 
 - `TOMPOUCE_DIRECTOR_ONLY` (NEW) is a CMake switch that skips the engine's
   dependencies (Notcurses, PortAudio, ALSA, leveldb, QuickJS), so the server
@@ -3196,11 +3199,12 @@ addresses.
 
 On castor (the public host) TLS terminates at the operator's own relayd
 (ACME via Salt), which forwards to httpd on loopback port 8080; httpd serves
-the static Hugo front door. When Phase 5 lands, relayd path-routes `/j/*`,
-`/o/*`, `/v1/*` and the WebSocket upgrade to the director on loopback, and
-httpd keeps `/`, `/guides/`, `/safety/`, `/privacy/` and `/abuse/`
-(recorded in TODO; Salt owns both configs, so no hand edits on the
-machine). The container and self-hosted path below stays Caddy-based.
+the static Hugo front door. relayd path-routes `/j/*`, `/o/*`, `/v1/*`, the
+bare `/v1` WebSocket endpoint, and the WebSocket upgrade to the director on
+loopback port 7420, and httpd keeps `/`, `/guides/`, `/safety/`, `/privacy/`
+and `/abuse/` (full reference below; Salt owns both configs, so no hand
+edits on the machine). The container and self-hosted path below stays
+Caddy-based.
 
 - Terminate TLS **at the operator's own Caddy** (≥ 2.8, automatic ACME
   certificates via Let's Encrypt, HTTP→HTTPS redirect, HSTS from the
@@ -3243,7 +3247,75 @@ bakery.andrath.nl {
 }
 ```
 
-The director trusts `X-Forwarded-For` only with `--trust-proxy 127.0.0.1`.
+**On castor: relayd + httpd (Salt-managed).** The live files stay in Salt;
+no hand edits on the machine. Reference end state below, against the
+current castor config (one `tlsssl` protocol shared by all HTTPS vhosts,
+`httpp` on port 80 for ACME plus redirect). Apply via Salt, then run the
+verification at the end. It also applies to `default_tls6` automatically
+through the shared protocol.
+
+New table, plus two relay-level lines in both `default_tls` and
+`default_tls6`, next to the existing `forward to <local> port 8080` (which
+stays the default path):
+
+```
+table <director> { 127.0.0.1 }
+    forward to <director> port 7420
+    session timeout 600
+```
+
+The extra `forward to` is required before filter rules may name the table;
+`session timeout` restates the 600 s default explicitly (§8.2 needs ≥ 120 s,
+and the 2 s clock ping keeps sessions alive anyway).
+
+In protocol `tlsssl`, add the WebSocket option and the jam routes. The four
+patterns are pairwise disjoint, so no `quick` is needed, and the header
+set/remove rules keep applying to all traffic:
+
+```
+    http option websockets
+    match request path "/j/*" forward to <director>
+    match request path "/o/*" forward to <director>
+    match request path "/v1/*" forward to <director>
+    match request path "/v1" forward to <director>
+```
+
+The bare `/v1` rule is the native WebSocket endpoint (`wss://host/v1`);
+browsers use `/v1/*` API paths. Path matching ignores the query string but
+is case-sensitive; anything else (including case variants) keeps falling
+through to httpd, which has no such files — fail closed to static.
+
+Privacy: delete `match url log` from both `httpp` and `tlsssl`, and
+`match header log "Referer"` from both. Room ids travel in `/j/<room>` and
+`/o/<room>` paths (fragments never leave the browser, paths do), `Referer`
+leaks the visited room, and port-80 hits log the same URLs before the
+redirect. This also ends URL-path logging for castor's other HTTPS vhosts:
+they share the protocol and per-vhost log control does not exist. Kept
+deliberately: `Host`, `X-Forwarded-For` (abuse control, ≤ 7-day retention
+per the policy below), `User-Agent`, and all header set/append rules — in
+particular `X-Forwarded-For`, which the director's per-IP quotas need.
+
+httpd needs no change for Phase 5: room-id paths never reach it (relayd
+routes them first), so its `forwarded`-style access logs carry static
+paths only. It keeps serving the front door on 127.0.0.1:8080 (`/`,
+`/guides/`, `/safety/`, `/privacy/`, `/abuse/`; the Hugo root is deployed
+separately — `/htdocs` does not exist yet).
+
+The director keeps listening on 127.0.0.1:7420 in plaintext (loopback
+only); TLS and ACME stay relayd's job, and the
+`/.well-known/acme-challenge/*` passthrough is untouched.
+
+Verify after applying: `relayd -n`; `GET https://bakery.andrath.nl/` serves
+httpd with its headers; `GET https://bakery.andrath.nl/j/x` answers with
+the director's headers (`content-security-policy:` carrying
+`frame-ancestors 'none'` proves the route); a WebSocket handshake against
+`/v1` upgrades; `grep -r "match url" /etc/relayd.conf` is empty; and a test
+join leaves no room id and no Referer in the relay logs.
+
+The director does not yet consume `X-Forwarded-For` (no `--trust-proxy`
+yet): behind relayd every connection looks loopback, so per-IP quotas and
+IP-based moderation cannot bite until that flag lands. Required before the
+M7 controls above mean anything on the public instance.
 
 **Quotas and abuse controls** (`director.public.conf.example`, public
 overrides of the §18.3 self-hosted defaults above):
@@ -3315,7 +3387,7 @@ Each phase ends with:
 - focused tests green;
 - `test-security` and `test-security-sanitize` green whenever a trust
   boundary changed;
-- the full suite run serially (per `AGENTS.md`) at the end of each phase;
+- the full suite (per `AGENTS.md`) at the end of each phase;
 - `docs/collab.md` and `TODO.md` updated.
 
 Do not install over the user's `~/.local` copy during development. Use
@@ -3656,7 +3728,7 @@ decided 2026-11-27 unless noted.
    `.reference/lib0`, plus `.reference/y-crdt` if you revisit §9.1. Resolve
    every VERIFY item and record the results in `docs/collab.md`.
 3. Do Phase 0 first. Keep collab-off behavior byte-identical, and run the
-   full suite serially before Phase 1.
+   full suite before Phase 1.
 4. Keep every new trust boundary covered by `test-security`. Never weaken an
    existing limit or threshold to get a test passing, which `AGENTS.md`
    forbids.

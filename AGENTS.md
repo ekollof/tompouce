@@ -55,16 +55,18 @@ to the page description. Link caches may keep an older card after deploy.
 ```sh
 cmake --preset default
 cmake --build --preset default --parallel 4
-./scripts/ctest-safe.sh --output-on-failure --parallel 4
+./scripts/ctest-safe.sh --output-on-failure
 ```
 
 `ctest-safe.sh` preloads `scripts/no-core.c`, which sets `PR_SET_DUMPABLE=0`
 in each test process so assertion failures do not write systemd-coredump
 journal entries that trigger Omarchy's crash watcher. `ulimit -c 0` alone
-still produces metadata-only crash entries. Run the full suite serially;
-`tui_pty` and `hydra_webgl` can flake under `--parallel`. Do not run the full
-suite for small changes; use focused tests and reserve it for milestones or
-invasive/cross-cutting changes.
+still produces metadata-only crash entries. The wrapper runs CTest with
+`--parallel` (up to 8 jobs) unless `-j` or `--parallel` is already present.
+`tui_pty` and `hydra_webgl` are `RUN_SERIAL`, so nothing else runs beside
+them. `collab_room` and `collab_flow` share the suite config directory and
+do not overlap each other. Do not run the full suite for small changes; use
+focused tests and reserve it for milestones or invasive/cross-cutting changes.
 
 Run `./build/tompouce` for the UI or `./build/tompouce --mcp` for newline-delimited
 JSON-RPC on stdio. `--mcp --ui` uses `/dev/tty`; `--mcp-port PORT` enables the

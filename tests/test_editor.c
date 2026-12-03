@@ -421,6 +421,72 @@ static void test_tutor_copy(void) {
     assert(!unlink(master) && !unlink(working) && !rmdir(root));
 }
 
+/* Ctrl+O loads the highlighted row, including folders and spaced names. */
+static void test_file_load_picker(void) {
+    char root[]="/tmp/tompouce-file-picker-XXXXXX";
+    char sub[512], bell[700], spaced[700], path[1024], typed[1024];
+    char keep_path[sizeof(project_path)], keep_dir[sizeof(file_dir)], keep_buf[sizeof(file_buf)];
+    int keep_mode=file_mode, keep_len=file_len;
+    assert(mkdtemp(root));
+    snprintf(sub,sizeof(sub),"%s/folder",root);
+    assert(!mkdir(sub,0700));
+    snprintf(bell,sizeof(bell),"%s/belldub.json",root);
+    snprintf(spaced,sizeof(spaced),"%s/my song.json",root);
+    FILE *file=fopen(bell,"w"); assert(file && fputs("{}\n",file)>=0 && !fclose(file));
+    file=fopen(spaced,"w"); assert(file && fputs("{}\n",file)>=0 && !fclose(file));
+    snprintf(keep_path,sizeof(keep_path),"%s",project_path);
+    snprintf(keep_dir,sizeof(keep_dir),"%s",file_dir);
+    snprintf(keep_buf,sizeof(keep_buf),"%s",file_buf);
+    file_mode=2;
+    snprintf(file_dir,sizeof(file_dir),"%s",root);
+    file_buf[0]=0; file_len=0; file_sel=0; file_dirty=1;
+    file_refresh();
+    int saw_dot=0, saw_dir=0, saw_space=0, saw_bell=0, bell_at=-1, dir_at=-1, space_at=-1;
+    assert(file_n>=4);
+    assert(file_kinds[0]=='d' && !strcmp(file_names[0],".."));
+    for (int i=0;i<file_n;i++) {
+        if (file_kinds[i]=='d' && !strcmp(file_names[i],"..")) saw_dot=1;
+        if (file_kinds[i]=='d' && !strcmp(file_names[i],"folder")) { saw_dir=1; dir_at=i; }
+        if (file_kinds[i]=='f' && !strcmp(file_names[i],"my song.json")) { saw_space=1; space_at=i; }
+        if (file_kinds[i]=='f' && !strcmp(file_names[i],"belldub.json")) { saw_bell=1; bell_at=i; }
+    }
+    assert(saw_dot && saw_dir && saw_space && saw_bell);
+    assert(dir_at>=0 && dir_at<bell_at && dir_at<space_at);
+    snprintf(file_buf,sizeof(file_buf),"bell");
+    file_len=4; file_sel=0; file_dirty=1;
+    file_refresh();
+    assert(file_n==1 && !strcmp(file_names[0],"belldub.json") && file_kinds[0]=='f');
+    int directory=1;
+    assert(file_selected_path(path,sizeof(path),&directory) && !directory && !strcmp(path,bell));
+    assert(file_pick_path(typed,sizeof(typed)) && !strcmp(typed,"bell.json") && strcmp(path,typed));
+    file_buf[0]=0; file_len=0; file_dirty=1;
+    file_refresh();
+    file_sel=space_at;
+    directory=1;
+    assert(file_selected_path(path,sizeof(path),&directory) && !directory && !strcmp(path,spaced));
+    snprintf(file_names[space_at],sizeof(file_names[space_at]),"a/b.json");
+    assert(!file_selected_path(path,sizeof(path),&directory));
+    file_dirty=1; file_refresh();
+    file_sel=dir_at;
+    assert(file_enter_selected());
+    assert(strstr(file_dir,"/folder"));
+    file_refresh();
+    assert(file_n>=1 && file_kinds[0]=='d' && !strcmp(file_names[0],".."));
+    assert(file_ascend());
+    file_refresh();
+    int back=0;
+    for (int i=0;i<file_n;i++) if (!strcmp(file_names[i],"belldub.json")) back=1;
+    assert(back);
+    file_mode=keep_mode;
+    file_len=keep_len;
+    file_sel=0;
+    file_dirty=1;
+    snprintf(file_dir,sizeof(file_dir),"%s",keep_dir);
+    snprintf(file_buf,sizeof(file_buf),"%s",keep_buf);
+    snprintf(project_path,sizeof(project_path),"%s",keep_path);
+    assert(!unlink(bell) && !unlink(spaced) && !rmdir(sub) && !rmdir(root));
+}
+
 #ifdef HAVE_COLLAB
 static void test_shared_document_editing(void) {
     char *content=NULL, *insert=NULL;
@@ -782,6 +848,7 @@ int main(void) {
     test_commands();
     test_reference_browser();
     test_tutor_copy();
+    test_file_load_picker();
     test_retired_language(); test_performance_activation();
     test_slider_source();
     test_incomplete_slider_source();

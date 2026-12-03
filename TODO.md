@@ -65,6 +65,45 @@ verification, installation and upstream terminal constraints.
       stubs, and overlays the code. Custom `setFunction` GLSL and
       patchbay stream names stay outside the bounded backend.
 
+### Optional: Hydra stage in the terminal
+
+Keep `/hydra` as the browser fallback. A Kitty stage is an extra display for
+the same bounded graph, not a second Hydra. Custom `setFunction` GLSL,
+patchbay streams, camera and screen capture stay on the browser path.
+
+- [ ] Choose the switch. Probe Kitty graphics and a usable offscreen GL
+      context. Use the stage when both exist; otherwise open the current
+      loopback tab. `/hydra browser` forces the tab and `/hydra stop` still
+      tears the active display down. Say which path started, once, on the
+      console.
+- [ ] Place one stage behind the editor, not in the inline-widget strip.
+      Those images stay capped at 768×128. Give the stage its own id, size
+      and fps cap: one double-buffered RGBA frame at about 640×360 and
+      20–30 fps, uploaded from the UI thread with the existing hidden-then-
+      place Kitty sequence. Negative z-index. Paint the editor panes with
+      opaque backgrounds so text, cursor and selection stay readable, and
+      leave the stage cells at the terminal default background so the image
+      shows through. Do not draw the editor into the bitmap.
+- [ ] Render in a helper process, on the `csound_host` confinement pattern.
+      EGL/GBM, or OSMesa when that is all the machine has. Reuse
+      `web/hydra.js` and its ping-pong limits; do not fork a second shader
+      set. The helper receives the same read-only scope, spectrum and source
+      the page polls, and it drops a stale `generation`. No user JavaScript
+      in the engine process, the audio callback, or the Kitty upload. Remote
+      source still requires the existing per-user Hydra consent. The helper
+      gets no companion token, no camera, no screen capture and no general
+      filesystem. If it fails to start, exits, or stops producing frames,
+      say so and fall back to the browser tab.
+- [ ] Bound the frame path. Reject oversized or short buffers before upload.
+      Skip a frame when the stage is hidden, the terminal has no graphics,
+      or the previous upload is still in flight. Delete the placement on
+      `/hydra stop` and on shutdown. A full-HD 60 fps upload is out of scope.
+- [ ] Test the helper without a visible browser and without a camera. One
+      generator frame and one `prev` feedback frame against a fixture, a
+      rejected oversized frame, cleanup after helper exit, and fallback when
+      the graphics probe fails. Keep `hydra_webgl` as the browser gate,
+      including the four learn-page examples.
+
 ## Plugin hosting
 
 LV2 instruments/effects first, headless (generic parameter sliders, no
@@ -1644,7 +1683,10 @@ green, docs updated. Milestones map to brief §19 phases.
       rule in `AGENTS.md`), GitHub Pages (`site/`), `README.md`.
 - [ ] Bakery ops go through Salt only (no hand edits on castor): relayd
       `/j /o /v1` + WebSocket routing, URL/path log redaction, response
-      headers (`Permissions-Policy`, `frame-ancestors`).
+      headers (`Permissions-Policy`, `frame-ancestors`). Reference spec in
+      §18.4 (verified against the live castor configs and the OpenBSD 8.0
+      man pages; Salt application plus the live checks there are pending).
+      Director-side headers already ship from `web_http.c`.
 - [ ] Remaining `VERIFY` items (brief appendix B) and the audio-comparison
       gates stay green; small committed JS bundles stay out of `git diff`
       whitespace checks per `AGENTS.md`.

@@ -375,4 +375,13 @@ stays URI-free either way.
   documentation rather than a live `caddy validate` / `nginx -t` /
   `apachectl configtest`; relayd/httpd are validated against castor plus
   man pages.
+- OpenBSD syslog noise, not a crash: every accepted TCP connection logs
+  `tompouce-director: vfprintf %s NULL in "%s|%s"`. That is OpenBSD libc
+  reporting a NULL `%s` argument (it substitutes `(null)` and continues);
+  the format is libwebsockets' per-connection tag
+  (`lws_create_new_server_wsi`, NULL `desc` from its own listen-accept
+  path), not a director format string — the director never passes NULL
+  to printf, and empty rooms are rejected cleanly with `schema`
+  errors. Harmless, but filter it in log monitoring if it bothers; the
+  real fix belongs upstream (guard the NULL `desc`).
 - The Hugo front door itself (`/htdocs` on castor) is deployed separately.

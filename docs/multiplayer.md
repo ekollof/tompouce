@@ -3315,7 +3315,11 @@ flag, web banner, and the warning on the bakery lobby list below).
 - **Protocol.** `joined.room` carries `e2e: 0`, `lobby: true`,
   `lobby_name` and `lobby_idle_s`. `e2e: 0` tells the client to send
   plaintext frames, which the director accepts in lobbies without the
-  global `--allow-plaintext` (still refused everywhere else).
+  global `--allow-plaintext` (still refused everywhere else). Nicks
+  travel the same way: the join/profile_update `profile` is base64 of
+  the raw profile JSON (no seal — there is no key), stored verbatim and
+  re-emitted in `joined`/`member_joined`; admission on the member
+  signature is the whole trust decision, so nicks stay labels per §12.5.
 - **Abuse.** Public by design: flooding is rate-limited per member, but
   anyone may join and play anything. The operator's recourse is the
   reset (empty rooms self-clean in minutes) or rotating the lobby ids.

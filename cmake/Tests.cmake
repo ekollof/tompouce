@@ -122,6 +122,23 @@ if(WITH_COLLAB AND TARGET tompouce-director)
     target_compile_definitions(test_director_debug PRIVATE "TOMPOUCE_DIRECTOR_BIN=\"$<TARGET_FILE:tompouce-director>\"")
     set_tests_properties(director_debug PROPERTIES TIMEOUT 120)
 endif()
+# Lobby nick exchange: two concurrent bare-link clients must see each
+# other's nicks (needs openssl for the throwaway TLS fixture).
+if(WITH_COLLAB AND TARGET tompouce-director)
+    find_program(TOMPOUCE_OPENSSL_EXECUTABLE NAMES openssl)
+    if(TOMPOUCE_OPENSSL_EXECUTABLE)
+        tompouce_test(director_lobby_nicks)
+        target_include_directories(test_director_lobby_nicks PRIVATE director include)
+        target_link_libraries(test_director_lobby_nicks PRIVATE PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB)
+        add_dependencies(test_director_lobby_nicks tompouce-director)
+        target_compile_definitions(test_director_lobby_nicks PRIVATE
+            "TOMPOUCE_OPENSSL_BIN=\"${TOMPOUCE_OPENSSL_EXECUTABLE}\""
+            "TOMPOUCE_DIRECTOR_BIN=\"$<TARGET_FILE:tompouce-director>\"")
+        set_tests_properties(director_lobby_nicks PROPERTIES TIMEOUT 120)
+    else()
+        message(STATUS "director_lobby_nicks: skipped, openssl CLI not found")
+    endif()
+endif()
 # Real TLS chain/hostname/mTLS coverage. The openssl CLI only creates an
 # isolated fixture; the director and client still use their normal TLS stacks.
 if(WITH_COLLAB AND TARGET tompouce-director)

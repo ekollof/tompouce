@@ -2342,7 +2342,10 @@ static int collab_member_find(uint32_t id) {
     return -1;
 }
 /* Verify a sealed type-2 profile against the member key and store the
-   nick (validated) or drop it. Forged renames never render. */
+   nick (validated) or drop it. Forged renames never render. In a public
+   lobby the profile is base64 of the raw JSON instead (see
+   collab_lobby_profile); admission on the member signature is the whole
+   trust decision there. */
 static void collab_member_profile(int index, const char *sealed_b64) {
     CollabMember *member;
     uint8_t *enc=NULL, *plain=NULL;
@@ -2360,14 +2363,19 @@ static void collab_member_profile(int index, const char *sealed_b64) {
         free(enc);
         return;
     }
-    if (ccr_open_ctrl_typed(collab_sub_ctrl,collab_roomid,collab_key_epoch_value,
-            CCR_CTRL_PROFILE,0,member->pk,enc,enclen,&plain,&plainlen,
-            NULL,NULL,NULL)!=1) {
+    if (collab_lobby_mode) {
+        plain=enc;
+        plainlen=enclen;
+        enc=NULL;
+    } else if (ccr_open_ctrl_typed(collab_sub_ctrl,collab_roomid,
+            collab_key_epoch_value,CCR_CTRL_PROFILE,0,member->pk,enc,
+            enclen,&plain,&plainlen,NULL,NULL,NULL)!=1) {
         free(enc);
         free(plain);
         return;
+    } else {
+        free(enc);
     }
-    free(enc);
     if (ccr_profile_parse((const char *)plain,plainlen,nick,sizeof(nick),
             color,sizeof(color)) &&
         collab_nick_check(nick,NULL,0)) {
@@ -5276,6 +5284,19 @@ static char *collab_sealed_profile(void) {
     free(enc);
     return out;
 }
+/* Our nick as a lobby-plaintext profile: base64 of the raw JSON, no
+   seal. Admission on the member signature is the whole trust decision;
+   anyone in the room can read it, exactly like lobby doc frames and
+   evals. Nicks stay labels, never identities (§12.5). */
+static char *collab_lobby_profile(void) {
+    char nick[64], *json=NULL, *out=NULL;
+    if (!collab_nick_get(nick,sizeof(nick))) return NULL;
+    json=ccr_profile_json(nick,NULL);
+    if (!json) return NULL;
+    out=collab_b64enc((const uint8_t *)json,strlen(json));
+    free(json);
+    return out;
+}
 static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
     int as_owner, int use_invite, const uint8_t *invite_id,
     const uint8_t *isk, const uint8_t *pinned_opk, int use_resume,
@@ -5385,7 +5406,8 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         return 0;
     }
     {
-        char *profile=use_lobby?NULL:collab_sealed_profile();
+        char *profile=use_lobby?collab_lobby_profile():
+            collab_sealed_profile();
         if (!use_lobby && !profile) {
             collab_fail(err,errlen,"collab: could not seal profile");
             collab_session_reset();
@@ -5400,8 +5422,9 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         }
         cJSON_AddStringToObject(join,"t","join");
         cJSON_AddStringToObject(join,"room",room_id);
-        /* Lobbies get no profile: there is no key to seal it with, and
-           none is needed — the director accepts the bare join. */
+        /* Lobbies carry the nick as plaintext base64 (collab_lobby_profile);
+           sealed rooms carry the sealed envelope. A missing lobby nick
+           just degrades to member-N, so no failure here. */
         if (profile) {
             cJSON_AddStringToObject(join,"profile",profile);
             free(profile);
@@ -6194,7 +6217,7 @@ int collab_send_profile_update(char *err, size_t errlen) {
         collab_fail(err,errlen,"collab: join a room first");
         return 0;
     }
-    sealed=collab_sealed_profile();
+    sealed=collab_lobby_mode?collab_lobby_profile():collab_sealed_profile();
     if (!sealed) {
         collab_fail(err,errlen,"collab: could not seal profile");
         return 0;

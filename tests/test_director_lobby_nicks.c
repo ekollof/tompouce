@@ -1,0 +1,276 @@
+/* Lobby nick exchange: two concurrent bare-link clients must see each
+   other's nicks, not member-N fallbacks. Uses the real director binary
+   with --lobby plus throwaway openssl certificates (nothing committed);
+   each client runs in its own forked process with an isolated config
+   directory, mirroring two machines. */
+#include "collab.h"
+#include "collab_proto.h"
+#include <arpa/inet.h>
+#include <errno.h>
+#include <sodium.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#ifndef TOMPOUCE_OPENSSL_BIN
+#define TOMPOUCE_OPENSSL_BIN "openssl"
+#endif
+static pid_t test_child=-1;
+static char fixture_dir[1024]="";
+static char ca_key[1024], ca_cert[1024];
+static char server_key[1024], server_csr[1024], server_cert[1024];
+static char server_ext[1024];
+static const char *binary;
+static const char ROOM[]="mfrggzdfmztwq2lknnwg23tpoa";
+static void check(int ok, const char *what, int line) {
+    if (!ok) {
+        fprintf(stderr,"director lobby nicks FAILED at line %d: %s\n",line,
+            what);
+        exit(1);
+    }
+}
+#define CHECK(ok, what) check(!!(ok), what, __LINE__)
+static void fixture_path(const char *name, char *out, size_t cap) {
+    int n=snprintf(out,cap,"%s/%s",fixture_dir,name);
+    CHECK(n>0 && (size_t)n<cap,"fixture path");
+}
+static void test_cleanup(void) {
+    static const char *names[]={
+        "ca.key","ca.pem","server.key","server.csr","server.pem",
+        "server.ext","openssl.log","homes",NULL
+    };
+    const char **name;
+    if (test_child>0) {
+        kill(test_child,SIGTERM);
+        waitpid(test_child,NULL,0);
+        test_child=-1;
+    }
+    if (!fixture_dir[0]) return;
+    for (name=names; *name; name++) {
+        char path[2048];
+        snprintf(path,sizeof(path),"%s/%s",fixture_dir,*name);
+        unlink(path);
+    }
+    rmdir(fixture_dir);
+    fixture_dir[0]=0;
+}
+static void run_openssl(char **args) {
+    pid_t pid;
+    char log[1024];
+    FILE *file;
+    int status=0;
+    snprintf(log,sizeof(log),"%s/openssl.log",fixture_dir);
+    pid=fork();
+    CHECK(pid>=0,"openssl fork");
+    if (pid==0) {
+        file=fopen(log,"a");
+        if (file) {
+            dup2(fileno(file),STDOUT_FILENO);
+            dup2(fileno(file),STDERR_FILENO);
+        }
+        execv(TOMPOUCE_OPENSSL_BIN,args);
+        _exit(127);
+    }
+    CHECK(waitpid(pid,&status,0)==pid,"openssl wait");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status)==0,"openssl command");
+}
+static void write_ext(const char *path) {
+    FILE *file=fopen(path,"w");
+    CHECK(file!=NULL,"open certificate extensions");
+    CHECK(fprintf(file,"basicConstraints=CA:FALSE\n"
+        "keyUsage=digitalSignature,keyEncipherment\n"
+        "extendedKeyUsage=serverAuth\n")>0,
+        "write certificate extensions");
+    CHECK(fputs("subjectAltName=DNS:localhost\n",file)>=0,
+        "write server SAN");
+    CHECK(fclose(file)==0,"close certificate extensions");
+}
+static void make_fixture(void) {
+    char template[]="/tmp/tompouce-lobby-nick-XXXXXX";
+    char *dir=mkdtemp(template);
+    char *ca_args[]={TOMPOUCE_OPENSSL_BIN,"req","-x509","-newkey",
+        "rsa:2048","-nodes","-sha256","-days","1","-batch","-subj",
+        "/CN=Tompouce lobby nick CA","-keyout",ca_key,"-out",ca_cert,
+        NULL};
+    char *server_args[]={TOMPOUCE_OPENSSL_BIN,"req","-new","-newkey",
+        "rsa:2048","-nodes","-sha256","-batch","-subj","/CN=localhost",
+        "-keyout",server_key,"-out",server_csr,NULL};
+    char *server_sign[]={TOMPOUCE_OPENSSL_BIN,"x509","-req","-in",
+        server_csr,"-CA",ca_cert,"-CAkey",ca_key,"-set_serial","2",
+        "-days","1","-sha256","-extfile",server_ext,"-out",server_cert,
+        NULL};
+    CHECK(dir!=NULL,"mkdtemp");
+    snprintf(fixture_dir,sizeof(fixture_dir),"%s",dir);
+    fixture_path("ca.key",ca_key,sizeof(ca_key));
+    fixture_path("ca.pem",ca_cert,sizeof(ca_cert));
+    fixture_path("server.key",server_key,sizeof(server_key));
+    fixture_path("server.csr",server_csr,sizeof(server_csr));
+    fixture_path("server.pem",server_cert,sizeof(server_cert));
+    fixture_path("server.ext",server_ext,sizeof(server_ext));
+    write_ext(server_ext);
+    run_openssl(ca_args);
+    run_openssl(server_args);
+    run_openssl(server_sign);
+}
+static int free_port(int base) {
+    int attempt;
+    for (attempt=0;attempt<20;attempt++) {
+        int fd=socket(AF_INET,SOCK_STREAM,0);
+        struct sockaddr_in addr;
+        if (fd<0) continue;
+        memset(&addr,0,sizeof(addr));
+        addr.sin_family=AF_INET;
+        addr.sin_port=htons((uint16_t)(base+attempt));
+        addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        if (bind(fd,(struct sockaddr *)&addr,sizeof(addr))==0) {
+            close(fd);
+            return base+attempt;
+        }
+        close(fd);
+    }
+    return -1;
+}
+static void wait_tcp(int port) {
+    int attempt;
+    for (attempt=0;attempt<50;attempt++) {
+        int fd=socket(AF_INET,SOCK_STREAM,0);
+        struct sockaddr_in addr;
+        int ok=0;
+        if (fd>=0) {
+            memset(&addr,0,sizeof(addr));
+            addr.sin_family=AF_INET;
+            addr.sin_port=htons((uint16_t)port);
+            addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+            ok=connect(fd,(struct sockaddr *)&addr,sizeof(addr))==0;
+            close(fd);
+        }
+        if (ok) return;
+        usleep(20000);
+    }
+    CHECK(0,"director TCP listener");
+}
+static void stop_director(void) {
+    if (test_child<=0) return;
+    kill(test_child,SIGTERM);
+    CHECK(waitpid(test_child,NULL,0)==test_child,"director stop");
+    test_child=-1;
+}
+static void start_director(int port) {
+    char addr[64], statedir[1096], lobby[128];
+    char *args[16];
+    int n=0;
+    pid_t pid=fork();
+    CHECK(pid>=0,"director fork");
+    if (pid==0) {
+        snprintf(addr,sizeof(addr),"127.0.0.1:%d",port);
+        snprintf(statedir,sizeof(statedir),"%s/state",fixture_dir);
+        snprintf(lobby,sizeof(lobby),"tokyo=%s",ROOM);
+        args[n++]=(char *)binary;
+        args[n++]="--listen";
+        args[n++]=addr;
+        args[n++]="--state-dir";
+        args[n++]=statedir;
+        args[n++]="--lobby";
+        args[n++]=lobby;
+        args[n++]="--lobby-idle";
+        args[n++]="120";
+        args[n++]="--cert";
+        args[n++]=server_cert;
+        args[n++]="--key";
+        args[n++]=server_key;
+        args[n]=NULL;
+        execv(binary,args);
+        _exit(127);
+    }
+    test_child=pid;
+    wait_tcp(port);
+}
+/* Child process: one lobby client. Joins with nick `self`, waits for a
+   joined peer whose nick is `peer`, and exits 0 on sighting (1 on
+   timeout). The parent forks before any collab use, so no client
+   thread state crosses the fork. */
+static void client_main(int port, const char *self, const char *peer,
+    const char *homedir) {
+    CollabLink link;
+    char err[256]="";
+    int i;
+    CHECK(sodium_init()>=0,"sodium");
+    CHECK(setenv("XDG_CONFIG_HOME",homedir,1)==0,"config env");
+    CHECK(setenv("XDG_CACHE_HOME",homedir,1)==0,"cache env");
+    memset(&link,0,sizeof(link));
+    link.kind=COLLAB_LINK_LOBBY;
+    snprintf(link.host,sizeof(link.host),"localhost");
+    link.port=(unsigned)port;
+    snprintf(link.room,sizeof(link.room),"%s",ROOM);
+    if (!collab_join_link_tls(&link,self,ca_cert,NULL,NULL,err,
+            sizeof(err))) {
+        fprintf(stderr,"lobby join as %s failed: %s\n",self,
+            err[0]?err:"?");
+        _exit(1);
+    }
+    cl_link_clear(&link);
+    for (i=0;i<100;i++) {
+        uint32_t ids[16];
+        int n=collab_member_ids(ids,16), k;
+        for (k=0;k<n;k++) {
+            char nick[64]="";
+            if (ids[k]==collab_self_id()) continue;
+            collab_member_nick(ids[k],nick,sizeof(nick));
+            if (!strcmp(nick,peer)) {
+                collab_leave_room();
+                collab_disconnect();
+                _exit(0);
+            }
+        }
+        collab_poll(200);
+    }
+    fprintf(stderr,"lobby client %s never saw %s\n",self,peer);
+    collab_leave_room();
+    collab_disconnect();
+    _exit(1);
+}
+int main(void) {
+    int port, status=0;
+    pid_t alice, bob;
+    char ha[1096], hb[1096];
+    binary=getenv("TOMPOUCE_DIRECTOR_BIN");
+    if (!binary || !*binary) binary="./build/tompouce-director";
+    CHECK(access(binary,X_OK)==0,"director binary");
+    port=free_port(17931);
+    CHECK(port>0,"free lobby port");
+    CHECK(atexit(test_cleanup)==0,"atexit");
+    make_fixture();
+    snprintf(ha,sizeof(ha),"%s/homes",fixture_dir);
+    snprintf(hb,sizeof(hb),"%s/homes",fixture_dir);
+    CHECK(mkdir(ha,0700)==0 || errno==EEXIST,"homes dir");
+    start_director(port);
+    alice=fork();
+    CHECK(alice>=0,"alice fork");
+    if (alice==0) {
+        char home[1256];
+        snprintf(home,sizeof(home),"%s/alice",ha);
+        CHECK(mkdir(home,0700)==0,"alice home");
+        client_main(port,"alice","bob",home);
+    }
+    bob=fork();
+    CHECK(bob>=0,"bob fork");
+    if (bob==0) {
+        char home[1256];
+        snprintf(home,sizeof(home),"%s/bob",hb);
+        CHECK(mkdir(home,0700)==0,"bob home");
+        client_main(port,"bob","alice",home);
+    }
+    CHECK(waitpid(alice,&status,0)==alice,"alice wait");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status)==0,"alice saw bob");
+    CHECK(waitpid(bob,&status,0)==bob,"bob wait");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status)==0,"bob saw alice");
+    stop_director();
+    printf("director lobby nicks ok\n");
+    return 0;
+}

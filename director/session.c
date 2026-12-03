@@ -457,6 +457,21 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
                 return;
             }
         }
+        /* Lobby nicks travel as plaintext base64 profiles (no key to
+           seal with); stored verbatim like sealed ones and re-emitted
+           in joined/member_joined. Length-checked, never parsed here. */
+        {
+            const cJSON *profile_node=cJSON_GetObjectItemCaseSensitive(
+                (const cJSON *)obj,"profile");
+            if (cJSON_IsString(profile_node) && profile_node->valuestring &&
+                strlen(profile_node->valuestring)<=DIRECTOR_PROFILE_MAX) {
+                size_t n=strlen(profile_node->valuestring);
+                free(member->profile);
+                member->profile=malloc(n+1);
+                if (member->profile)
+                    memcpy(member->profile,profile_node->valuestring,n+1);
+            }
+        }
         auth_success(s,room,member,msg);
         return;
     }

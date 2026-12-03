@@ -4274,6 +4274,15 @@ static void draw_state_at(int r0, int c0, int h, int w) {
                 collab_clock_drift()*1e6,collab_audio_rho());
         else
             state_line(&row,maxrow,c0+1,w-2,"jam clock syncing…");
+        {
+            unsigned long long rcount=0;
+            double rlast=0.0;
+            scheduler_collab_reanchor_stats(&rcount,&rlast);
+            if (rcount)
+                state_line(&row,maxrow,c0+1,w-2,
+                    "jam window re-anchors %llu last %+.0fms",
+                    rcount,rlast);
+        }
     }
 #endif
     if (row < maxrow) {
@@ -5229,6 +5238,13 @@ static void collab_status_console(void) {
             log_console("Jam: audio rho %.7f",collab_audio_rho());
     } else {
         log_console("Jam: clock no fit yet");
+    }
+    {
+        unsigned long long rcount=0;
+        double rlast=0.0;
+        scheduler_collab_reanchor_stats(&rcount,&rlast);
+        log_console("Jam: window re-anchors %llu last %+.0fms",rcount,
+            rlast);
     }
     {
         uint64_t qnum=0;

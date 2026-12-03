@@ -176,6 +176,9 @@ count.
   Use a cleaner link.
 - `collab: re-anchored by ±N ms` in the console: normal on tempo and
   program changes (the window re-anchors at the next integer cycle).
+  The line is throttled to one per 10 s with a suppressed count, so a
+  steady heartbeat of them is the flap signal, not the flood. Totals
+  live in F4 and `/collab status` (`window re-anchors`).
   Repeated re-anchors on a steady room mean the audio fit or the
   network fit is flapping; capture `/collab status` on both sides.
 - `Jam: peer applied eval #N M ms late`: that member compiled slower

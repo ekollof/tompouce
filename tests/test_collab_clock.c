@@ -371,6 +371,26 @@ int main(void) {
         assert(cc_correction(NAN,0,NULL)==CC_CORRECT_NONE);
         printf("clock correction   ok\n");
     }
+    /* Re-anchor console heartbeat: first always prints, then one per
+       10 s with the suppressed count and worst magnitude. */
+    {
+        CcReanchorLog st=CC_REANCHOR_LOG_INIT;
+        assert(cc_reanchor_log_step(&st,100.0,60.0)==1);
+        cc_reanchor_log_done(&st,100.0);
+        assert(st.suppressed==0 && st.worst_ms==0.0);
+        assert(cc_reanchor_log_step(&st,101.0,70.0)==0);
+        assert(st.suppressed==1 && st.worst_ms==70.0);
+        assert(cc_reanchor_log_step(&st,102.0,80.0)==0);
+        assert(st.suppressed==2 && st.worst_ms==80.0);
+        assert(cc_reanchor_log_step(&st,102.0,-90.0)==0);
+        assert(st.suppressed==3 && st.worst_ms==90.0);
+        assert(cc_reanchor_log_step(&st,111.0,55.0)==1);
+        cc_reanchor_log_done(&st,111.0);
+        assert(st.suppressed==0 && st.worst_ms==0.0);
+        assert(cc_reanchor_log_step(NULL,200.0,1.0)==0);
+        assert(cc_reanchor_log_step(&st,NAN,1.0)==0);
+        printf("clock reanchor-log ok\n");
+    }
     puts("collab clock ok");
     return 0;
 }

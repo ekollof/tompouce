@@ -34,6 +34,10 @@ void scheduler_transport_set(int playing);
 void scheduler_stop(void);
 extern volatile int scheduler_running;
 extern double scheduler_start_time;
+/* Jam window-correction totals: re-anchor count and the signed magnitude
+   of the most recent one (0 when none yet). For F4 and /collab status. */
+void scheduler_collab_reanchor_stats(unsigned long long *count,
+    double *last_ms);
 
 #define NOTE_HIST_N 256
 typedef struct {

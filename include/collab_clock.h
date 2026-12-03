@@ -77,4 +77,18 @@ double cc_audio_time(const CollabClock *cc, uint64_t m);
    Returns CC_CORRECT_NONE/SLEW/REANCHOR; *slew_ms gets the window shift
    for SLEW (0 otherwise). Any epoch change forces a re-anchor. */
 int cc_correction(double e_ms, int epoch_changed, double *slew_ms);
+/* Console heartbeat for re-anchors: the correction loop can fire every
+   generator tick, so the log line is throttled — first event always
+   prints, then at most one per 10 s. Suppressed events accumulate in
+   the same struct for the summary line. No I/O; the caller formats. */
+typedef struct {
+    double last_at;
+    unsigned long long suppressed;
+    double worst_ms;
+} CcReanchorLog;
+#define CC_REANCHOR_LOG_INIT { -1.0e9, 0, 0.0 }
+/* 1 when a line is due for the event at now_s (caller prints, then
+   cc_reanchor_log_done); 0 when counted as suppressed. */
+int cc_reanchor_log_step(CcReanchorLog *st, double now_s, double mag_ms);
+void cc_reanchor_log_done(CcReanchorLog *st, double now_s);
 #endif

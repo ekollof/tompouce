@@ -454,3 +454,17 @@ int cc_correction(double e_ms, int epoch_changed, double *slew_ms) {
     }
     return CC_CORRECT_SLEW;
 }
+int cc_reanchor_log_step(CcReanchorLog *st, double now_s, double mag_ms) {
+    if (!st || !isfinite(now_s) || !isfinite(mag_ms)) return 0;
+    if (mag_ms<0.0) mag_ms=-mag_ms;
+    if (now_s-st->last_at>=10.0) return 1;
+    st->suppressed++;
+    if (mag_ms>st->worst_ms) st->worst_ms=mag_ms;
+    return 0;
+}
+void cc_reanchor_log_done(CcReanchorLog *st, double now_s) {
+    if (!st || !isfinite(now_s)) return;
+    st->last_at=now_s;
+    st->suppressed=0;
+    st->worst_ms=0.0;
+}

@@ -22,13 +22,24 @@ volatile int scheduler_running = 0;
 double scheduler_start_time = 0.0;
 /* Jam-mode re-anchor count (§8.6 acceptance): incremented whenever the
    generator re-anchors the room mapping instead of slewing. The soak
-   gate reads it through the accessor below; production never does
-   (the attribute keeps that copy warning-free). */
+   gate reads it through the accessor below. The console heartbeat for
+   the same events is throttled there too: routine corrections must not
+   flood the console, so at most one line per 10 s, counting the
+   suppressed ones with the worst magnitude. */
 static unsigned long long schedule_collab_reanchors = 0;
+static double schedule_reanchor_last_ms = 0.0;
+static CcReanchorLog schedule_reanchor_log = CC_REANCHOR_LOG_INIT;
 static unsigned long long scheduler_collab_reanchors(void)
     __attribute__((unused));
 static unsigned long long scheduler_collab_reanchors(void) {
     return schedule_collab_reanchors;
+}
+/* Re-anchor totals for F4 and /collab status: count, and the signed
+   magnitude of the most recent one (0 when none yet). */
+void scheduler_collab_reanchor_stats(unsigned long long *count,
+    double *last_ms) {
+    if (count) *count=schedule_collab_reanchors;
+    if (last_ms) *last_ms=schedule_reanchor_last_ms;
 }
 
 /* song list: heap strings, grown as tracks are copied */
@@ -940,6 +951,7 @@ static int schedule_live_javascript(double now) {
             if (dec==CC_CORRECT_REANCHOR) {
                 double anchor=floor(begin)+1.0, at=0.0;
                 schedule_collab_reanchors++;
+                schedule_reanchor_last_ms=e_ms;
                 if (collab_audio_time_for_cycle(anchor,collab_latency_total_us(),&at)) {
                     double rcps=collab_room_cps_now();
                     if (rcps>0) seconds=1.0/rcps;
@@ -949,7 +961,24 @@ static int schedule_live_javascript(double now) {
                     begin=end=anchor;
                     phase=at;
                     track->js_tick=at+.1;
-                    log_console("collab: re-anchored by %.0f ms",e_ms);
+                    {
+                        double mag=e_ms<0?-e_ms:e_ms;
+                        if (cc_reanchor_log_step(&schedule_reanchor_log,
+                                now,mag)) {
+                            if (schedule_reanchor_log.suppressed)
+                                log_console("collab: re-anchored by %.0f ms "
+                                    "(+%llu in %.0fs, worst %.0f ms)",
+                                    e_ms,
+                                    schedule_reanchor_log.suppressed,
+                                    now-schedule_reanchor_log.last_at,
+                                    schedule_reanchor_log.worst_ms);
+                            else
+                                log_console("collab: re-anchored by %.0f ms",
+                                    e_ms);
+                            cc_reanchor_log_done(&schedule_reanchor_log,
+                                now);
+                        }
+                    }
                 }
                 collab_room_epoch_ack();
             } else if (dec==CC_CORRECT_SLEW) {

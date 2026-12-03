@@ -570,7 +570,9 @@ Vi normal mode supports:
 
 In vi normal mode, `:` opens a local command line; Escape cancels it. Tab
 completes command names, settings and song filenames; repeat Tab or Shift+Tab
-to cycle choices. F2 remains the AI prompt, with completion for `/commands`.
+to cycle choices. F2 remains the AI prompt, with completion for `/commands`
+(including `/collab` subcommands and capability names) and for Strudel
+identifiers in plain prose.
 
 | Command | Action |
 | --- | --- |

@@ -183,7 +183,22 @@ static void command_file_candidates(const char *prefix) {
 }
 static int command_complete(int backwards) {
     int base=input_mode==2?0:1;
-    if (input_mode!=2 && input_buf[0]!='/' && input_buf[0]!=':') return 0;
+    if (input_mode!=2 && input_buf[0]!='/' && input_buf[0]!=':') {
+        /* F2 prompt prose: complete the identifier under the cursor
+           against the Strudel globals, as in the editor. Only an
+           explicit word completes; empty input stays quiet. */
+        int end=input_len,start=end;
+        while (start>0 && completion_identifier(input_buf[start-1])) start--;
+        if (start==end) return 0;
+        char word[COMPLETION_WORD]; int n=end-start;
+        if (n<=0 || n>=(int)sizeof(word)) return 0;
+        memcpy(word,input_buf+start,(size_t)n); word[n]=0;
+        completion_reset(); completion.target=2; completion.index=-1;
+        completion.start=start; completion.end=end; completion.prefix_len=n;
+        completion_list(strudel_global_words,word);
+        snprintf(completion.prompt,sizeof(completion.prompt),"%s",input_buf);
+        completion_choose(backwards,1); return 1;
+    }
     if (completion_current(2)) { completion_choose(backwards,0); return 1; }
     completion_reset(); completion.target=2; completion.index=-1;
     int end=base;
@@ -208,7 +223,46 @@ static int command_complete(int backwards) {
         static const char *const song[]={"on","off","hold",NULL};
         int file=command_abbrev(cmd,"write",1) || !strcmp(cmd,"wq") || command_abbrev(cmd,"xit",1) ||
             command_abbrev(cmd,"edit",1) || !strcmp(cmd,"save") || !strcmp(cmd,"load");
-        if (!strcmp(cmd,"set") || !strcmp(cmd,"se")) {
+        if (!strcmp(cmd,"collab")) {
+            /* Subcommands, then capability names after allow/deny.
+               `start` is moved to the word being completed; the shared
+               tail below then only records the span, since neither the
+               file candidates nor the values table apply here. */
+            static const char *const subs[]={"status","join","host","leave","reconnect","allow","deny",
+                "tempo","latency","solos","grant","invite","join-invite","slot","quantum","lock","rotate",NULL};
+            static const char *const caps[]={"osc","midi","lv2","samples","csound","hydra",NULL};
+            int wstart=input_len,args=0,p=end,have=0;
+            while (wstart>0 && !isspace((unsigned char)input_buf[wstart-1])) wstart--;
+            while (p<wstart) {
+                while (p<wstart && isspace((unsigned char)input_buf[p])) p++;
+                if (p>=wstart) break;
+                args++;
+                while (p<wstart && !isspace((unsigned char)input_buf[p])) p++;
+            }
+            if (args==0) {
+                completion_list(subs,input_buf+wstart);
+                have=completion.count>0;
+            } else if (args==1) {
+                int a0=end,a1;
+                while (a0<input_len && isspace((unsigned char)input_buf[a0])) a0++;
+                a1=a0;
+                while (a1<input_len && !isspace((unsigned char)input_buf[a1])) a1++;
+                if (a1-a0>0 && a1-a0<32) {
+                    char first[32];
+                    memcpy(first,input_buf+a0,(size_t)(a1-a0)); first[a1-a0]=0;
+                    if (!strcmp(first,"allow") || !strcmp(first,"deny")) {
+                        completion_list(caps,input_buf+wstart);
+                        have=completion.count>0;
+                    }
+                }
+            }
+            if (have) start=wstart;
+            /* An empty word lists the options (as in the editor) instead
+               of inserting the first one uninvited. */
+            if (have && input_len==wstart && completion.count>1) {
+                completion_hint(); return 1;
+            }
+        } else if (!strcmp(cmd,"set") || !strcmp(cmd,"se")) {
             for (int i=start;i<input_len;i++) if (isspace((unsigned char)input_buf[i])) start=i+1;
             values=settings;
         } else if (!strcmp(cmd,"theme")) values=themes;

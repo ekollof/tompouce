@@ -371,6 +371,60 @@ static void test_prompt_paste(void) {
     assert(!strcmp(input_buf,":join "));
     input_mode=0; input_len=0; input_buf[0]=0;
 }
+static void test_prompt_complete(void) {
+    /* F2 prompt: /collab subcommands list, then apply. */
+    input_mode=1; search_mode=0; file_mode=0; pane_focus=0; show_viz=0;
+    snprintf(input_buf,sizeof(input_buf),"/collab ");
+    input_len=(int)strlen(input_buf);
+    assert(command_complete(0));
+    assert(completion.count==17 && !strcmp(input_buf,"/collab "));
+    assert(strstr(status_msg,"matches"));
+    assert(command_complete(0));
+    assert(completion.count==17 && !strcmp(input_buf,"/collab "));
+    input_mode=1;
+    snprintf(input_buf,sizeof(input_buf),"/collab jo");
+    input_len=(int)strlen(input_buf);
+    assert(command_complete(0));
+    assert(!strcmp(input_buf,"/collab join"));
+    /* Capability names after allow/deny. */
+    input_mode=1;
+    snprintf(input_buf,sizeof(input_buf),"/collab allow ");
+    input_len=(int)strlen(input_buf);
+    assert(command_complete(0));
+    assert(completion.count==6 && !strcmp(input_buf,"/collab allow "));
+    assert(strstr(status_msg,"matches"));
+    input_mode=1;
+    snprintf(input_buf,sizeof(input_buf),"/collab allow o");
+    input_len=(int)strlen(input_buf);
+    assert(command_complete(0));
+    assert(!strcmp(input_buf,"/collab allow osc"));
+    input_mode=1;
+    snprintf(input_buf,sizeof(input_buf),"/collab al");
+    input_len=(int)strlen(input_buf);
+    assert(command_complete(0));
+    assert(!strcmp(input_buf,"/collab allow"));
+    /* Bare words complete against the Strudel globals. */
+    input_mode=1;
+    snprintf(input_buf,sizeof(input_buf),"make it funkier with samp");
+    input_len=(int)strlen(input_buf);
+    assert(command_complete(0));
+    assert(!strcmp(input_buf,"make it funkier with samples"));
+    input_mode=1;
+    snprintf(input_buf,sizeof(input_buf),"play some qx");
+    input_len=(int)strlen(input_buf);
+    assert(command_complete(0));
+    assert(!strcmp(input_buf,"play some qx"));
+    assert(strstr(status_msg,"no completion"));
+    /* Empty input stays quiet, and unknown commands report cleanly. */
+    input_mode=1; input_buf[0]=0; input_len=0;
+    assert(!command_complete(0));
+    input_mode=1;
+    snprintf(input_buf,sizeof(input_buf),"/nick x");
+    input_len=(int)strlen(input_buf);
+    assert(command_complete(0));
+    assert(strstr(status_msg,"no completion"));
+    input_mode=0; input_len=0; input_buf[0]=0;
+}
 static void test_commands(void) {
     char root[]="/tmp/tompouce-ex-XXXXXX", file[1024], missing[1024], saved[1024];
     assert(mkdtemp(root));
@@ -886,6 +940,7 @@ int main(void) {
     test_completion();
     test_commands();
     test_prompt_paste();
+    test_prompt_complete();
     test_reference_browser();
     test_tutor_copy();
     test_file_load_picker();

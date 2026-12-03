@@ -3,10 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <!-- Static pages only: no scripts, no forms, no plugins. (Permissions-Policy
-       and frame-ancestors need real response headers; those ride with the
-       Salt-managed httpd/relayd config on castor, not this file.) -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; font-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <!-- Static pages plus one same-origin script (/live.js, the live-counts
+       widget) and its same-origin fetch (/healthz). Browsers enforce the
+       intersection of this meta policy and the response headers, so any
+       directive missing here blocks even when the header allows it:
+       keep script-src and connect-src in sync with the Salt-managed
+       header on castor. (Permissions-Policy and frame-ancestors need
+       real response headers; those ride with the Salt-managed
+       httpd/relayd config, not this file.) -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; img-src 'self' data:; style-src 'self'; connect-src 'self'; font-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>{{ if .IsHome }}{{ .Site.Title }}{{ else }}{{ .Title }} · Bakery{{ end }}</title>
   <meta name="description" content="{{ with .Description }}{{ . }}{{ else }}The public Tompouce jam room server: host a room, share an invite, play together. End-to-end encrypted, no accounts.{{ end }}">
   <link rel="canonical" href="{{ .Permalink }}">

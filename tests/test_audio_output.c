@@ -94,6 +94,17 @@ int main(void) {
     test_named_targets();
     /* No backend selected yet: measured latency is unknown. */
     assert(!isfinite(audio_output_latency_seconds()));
+    /* pw_time.rate is seconds per tick. 128 frames at 48 kHz is a few
+       milliseconds. The inverted fraction is 128*48000 seconds and must
+       not come back as a latency. */
+    assert(fabs(pipewire_delay_seconds(128,1,48000)-128.0/48000.0)<1e-12);
+    assert(fabs(pipewire_delay_seconds(512,1,48000)-512.0/48000.0)<1e-12);
+    assert(pipewire_delay_seconds(0,1,48000)==0.0);
+    assert(!isfinite(pipewire_delay_seconds(128,48000,1)));
+    assert(!isfinite(pipewire_delay_seconds(512,48000,1)));
+    assert(!isfinite(pipewire_delay_seconds(-1,1,48000)));
+    assert(!isfinite(pipewire_delay_seconds(128,1,0)));
+    assert(!isfinite(pipewire_delay_seconds(128,0,48000)));
     size_t n=sizeof(output_drivers)/sizeof(*output_drivers);
 #ifdef HAVE_OPENAL
     assert(!strcmp(output_drivers[n-2].name,"ALSA") && !strcmp(output_drivers[n-1].name,"OpenAL"));

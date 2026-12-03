@@ -949,8 +949,15 @@ static int schedule_live_javascript(double now) {
             double c_now=0.0, anchor=0.0, a_at=0.0;
             if (collab_room_cycle_now(&c_now) &&
                 collab_audio_time_for_cycle(floor(c_now),collab_latency_total_us(),&a_at)) {
+                double placed;
                 anchor=floor(c_now);
                 seconds=1.0/cps;
+                /* The cycle is the room tick. A mapping that places that
+                   tick more than a second from the audio clock is not a
+                   device delay: keep the tick and play it now. */
+                placed=a_at+(c_now-anchor)*seconds;
+                if (!isfinite(placed) || fabs(placed-now)>1.0)
+                    a_at=now-(c_now-anchor)*seconds;
                 anchor_cycle=anchor;
                 anchor_time=a_at;
                 origin=a_at-anchor*seconds;
@@ -974,23 +981,31 @@ static int schedule_live_javascript(double now) {
             if (dec==CC_CORRECT_REANCHOR) {
                 double anchor=floor(begin)+1.0, at=0.0;
                 char line[128];
-                schedule_collab_reanchors++;
-                schedule_reanchor_last_ms=e_ms;
+                int snapped=0;
                 if (cc_reanchor_absurd(e_ms)) {
-                    /* Lost sync (§8.6): the error is orders of magnitude
-                       beyond any legitimate correction, so adopting it
-                       would poison the window (and the catch-up path can
-                       then teleport the cursor millions of cycles out,
-                       after which every error is lever-amplified noise).
-                       Snap to room-now like the initial anchor instead. */
+                    /* Lost sync (§8.6). The cycle comes from the room.
+                       Adopting a scheduled time that is seconds away
+                       rewinds the window and the catch-up then turns
+                       that gap into millions of cycles. */
                     double c_now=0.0;
                     double rcps=collab_room_cps_now();
                     double was_begin=begin;
+                    double mapped=origin+begin*seconds;
                     if (rcps>0 && collab_room_cycle_now(&c_now) &&
-                        collab_audio_time_for_cycle(floor(c_now),
-                            collab_latency_total_us(),&at)) {
+                        !epoch_changed && fabs(begin-c_now)<1.0 &&
+                        fabs(phase-now)<=1.0 && isfinite(mapped) &&
+                        fabs(mapped-phase)<=1.0) {
+                        /* Already on the room tick at the audio clock.
+                           Another snap would replay the same notes. */
+                    } else if (rcps>0 && collab_room_cycle_now(&c_now)) {
+                        double placed;
+                        int have=collab_audio_time_for_cycle(floor(c_now),
+                            collab_latency_total_us(),&at);
                         anchor=floor(c_now);
                         seconds=1.0/rcps;
+                        placed=have?at+(c_now-anchor)*seconds:NAN;
+                        if (!have || !isfinite(placed) || fabs(placed-now)>1.0)
+                            at=now-(c_now-anchor)*seconds;
                         anchor_cycle=anchor;
                         anchor_time=at;
                         origin=at-anchor*seconds;
@@ -1006,6 +1021,7 @@ static int schedule_live_javascript(double now) {
                         track->cycle_index=begin>=INT_MAX?INT_MAX:
                             begin<=0?0:(int)begin;
                         track->next_cycle=origin+track->cycle_index*seconds;
+                        snapped=1;
                         snprintf(line,sizeof(line),
                             "re-acquired room cycle %.0f (was %+.0f ms off; "
                             "cursor was %.0f)",anchor,e_ms,was_begin);
@@ -1024,6 +1040,11 @@ static int schedule_live_javascript(double now) {
                     snprintf(line,sizeof(line),"re-anchored by %.0f ms",
                         e_ms);
                     reanchor_log_throttled(line,e_ms,now);
+                    snapped=1;
+                }
+                if (snapped) {
+                    schedule_collab_reanchors++;
+                    schedule_reanchor_last_ms=e_ms;
                 }
                 collab_room_epoch_ack();
             } else if (dec==CC_CORRECT_SLEW) {
@@ -1045,18 +1066,22 @@ static int schedule_live_javascript(double now) {
     if (!program && collab_joined() && !track->collab_clock)
         return 1;
     int query=now+1e-9>=track->js_tick;
+    int room_clock=track->collab_clock;
     if (query) track->js_tick=now+.1;
     int audible=track->active && !track->mute;
     pthread_mutex_unlock(&tracks_lock);
     if (query && phase<now) {
         double gap=now-phase;
-        /* A stalled or rebased clock is not a backlog to replay window by
-           window: that path turns the gap into cursor cycles and can
-           teleport it by millions when a mapping is wrong. Jump to now
-           and let the room correction align the cycle afterwards. */
+        /* A stalled clock is not a backlog. Locally, jump the cycle to
+           now. In a room the cycle is the room tick: rebase the audio
+           anchor and leave the tick where it is. Dividing a bad latency
+           by the cycle length is what teleports the cursor. */
         if (gap>1.0) {
             phase=now;
-            if (isfinite(seconds) && seconds>0.0) begin=(now-origin)/seconds;
+            if (isfinite(seconds) && seconds>0.0) {
+                if (room_clock) origin=phase-begin*seconds;
+                else begin=(now-origin)/seconds;
+            }
             end=begin;
         } else {
             double missed=ceil(gap/.05);

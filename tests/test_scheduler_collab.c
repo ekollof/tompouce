@@ -15,9 +15,10 @@ static int test_room_cycle(double *cycle) {
     *cycle=10.25;
     return reanchor_test;
 }
+static double test_audio_shift;
 static int test_room_audio(double cycle, double latency, double *time) {
     (void)latency;
-    *time=100.0+(cycle-10)*2;
+    *time=100.0+(cycle-10)*2-test_audio_shift;
     return reanchor_test;
 }
 static void test_update_visuals(JsProgram *program, double now, double origin,
@@ -254,6 +255,36 @@ int main(void) {
     assert(tracks[0].js_phase>=100.0 && tracks[0].js_phase<=100.2+1e-9);
     assert(tracks[0].js_cursor>-10.0 && tracks[0].js_cursor<1000.0);
     pthread_mutex_unlock(&tracks_lock);
+#ifdef HAVE_COLLAB
+    /* 128 frames reported with the rate inverted is 6,144,000 seconds.
+       The room tick stays put, and the next pass does not re-acquire. */
+    reset(PROG_A);
+    run_ticks(100.0,1);
+    test_audio_shift=128.0*48000.0;
+    reanchor_test=1;
+    run_gen(100.0);
+    pthread_mutex_lock(&tracks_lock);
+    assert(fabs(tracks[0].js_cursor-10.25)<1.0);
+    assert(fabs(tracks[0].js_origin+tracks[0].js_cursor*tracks[0].js_seconds-
+        tracks[0].js_phase)<1.0);
+    pthread_mutex_unlock(&tracks_lock);
+    n1=drain(first,4096);
+    for (i=0;i<n1;i++) assert(first[i].time>90.0 && first[i].time<102.0);
+    {
+        unsigned long long once=0, twice=0;
+        scheduler_collab_reanchor_stats(&once,NULL);
+        run_gen(100.2);
+        scheduler_collab_reanchor_stats(&twice,NULL);
+        assert(twice==once);
+    }
+    pthread_mutex_lock(&tracks_lock);
+    assert(fabs(tracks[0].js_cursor-10.25)<2.0);
+    pthread_mutex_unlock(&tracks_lock);
+    n1=drain(first,4096);
+    for (i=0;i<n1;i++) assert(first[i].time>90.0 && first[i].time<103.0);
+    reanchor_test=0;
+    test_audio_shift=0.0;
+#endif
 #ifdef HAVE_COLLAB
     reset(PROG_A);
     tracks[0].collab_clock=1;

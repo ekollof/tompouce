@@ -33,7 +33,7 @@ door on httpd.
 - **Client address passthrough**: set `X-Forwarded-For` (or equivalent)
   so per-IP quotas see real addresses once the director consumes it
   (no `--trust-proxy` yet — until then every connection still looks
-  loopback; see §8).
+  loopback; see §9).
 - **TLS**: 1.2+ with 1.3 preferred, HSTS, automatic ACME certificates.
 - **No TLS-terminating third party** (CDN/"proxy" mode) in front of the
   public instance: it could serve altered pages and sees metadata (T20).
@@ -43,7 +43,7 @@ door on httpd.
 Verified against the live castor configs and the OpenBSD 8.0
 `relayd.conf`/`httpd.conf` man pages. Current castor state: one shared
 `tlsssl` protocol, `httpp` on port 80 for ACME plus redirect, per-domain
-`tls keypair` lines. Apply the delta via Salt, then run the checks in §7.
+`tls keypair` lines. Apply the delta via Salt, then run the checks in §8.
 
 New table, plus two relay-level lines in both `default_tls` and
 `default_tls6`, next to the existing `forward to <local> port 8080` (which
@@ -85,7 +85,118 @@ httpd needs no change: room-id paths never reach it, so its `forwarded`
 access logs carry static paths only. It keeps serving the front door on
 127.0.0.1:8080 (the Hugo root itself is deployed separately).
 
-## 4. Caddy (self-host / container reference)
+## 4. Setting up the director (per platform)
+
+Same binary everywhere (§18.1 of `multiplayer.md` keeps it portable:
+POSIX C11, no Linux-only APIs). One binary, no account database — rooms,
+keys and the opt-in blob store live under `--state-dir`.
+
+Build dependencies (all platforms): a C11 compiler, CMake ≥ 3.20,
+pkg-config, ninja or make, a `xxd` binary on `PATH` (the embed step
+needs it), plus `libwebsockets ≥ 4.5.8` with OpenSSL-compatible TLS,
+`libsodium ≥ 1.0.20`, `libcjson` and CA certificates. CMake fails with a
+clear message when libwebsockets is too old or built against mbedTLS. Node
+≥ 22 is only needed when the web pages change (`npm --prefix web-collab
+run build` regenerates the committed `web-collab/dist/`).
+
+Build and smoke-test (all platforms):
+
+```
+cmake -S . -B build -DWITH_DIRECTOR=ON
+cmake --build build --target tompouce-director
+./build/tompouce-director --version
+curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:7420/j/create
+# 200 once the director runs with the loopback listen below.
+# (`/healthz` and `/metrics` are planned Phase 6 ops endpoints, not yet
+# served — do not probe for them.)
+```
+
+There is no config-file system yet (TODO): the director is configured
+with CLI flags, and `--state-dir` is the only persistence knob that
+matters here. The `--config /etc/tompouce/director.conf` path in the
+service files below is reserved for it. Minimal viable run:
+
+```
+tompouce-director --listen 127.0.0.1:7420 --state-dir /var/lib/tompouce-director
+```
+
+Keep it on loopback and put a proxy from §5–§7 in front for TLS, or pass
+`--cert`/`--key` for native TLS. The director refuses a non-loopback bind
+without TLS unless `--insecure-lan` is given.
+
+### Debian / Ubuntu (trixie or newer, per D4)
+
+```
+sudo apt install build-essential cmake ninja-build pkg-config xxd \
+  libwebsockets-dev libsodium-dev libcjson-dev ca-certificates
+```
+
+If the distro libwebsockets is older than 4.5.8 the configure step tells
+you — build libwebsockets from source (see the fallback below) rather
+than working around the floor. Service supervision is the systemd unit
+specified in §18.1 of `multiplayer.md` (ships alongside the binary;
+`DynamicUser`, `StateDirectory=tompouce-director` mode 0700):
+
+```
+sudo systemctl enable --now tompouce-director
+```
+
+### Fedora / RHEL
+
+```
+sudo dnf install gcc cmake ninja-build pkgconf-pkg-config xxd \
+  libwebsockets-devel libsodium-devel cjson-devel ca-certificates
+```
+
+Same 4.5.8 floor and same systemd unit as above. Package names verified
+against Fedora Packages; the libwebsockets-version caveat above still
+applies on older releases.
+
+### Arch
+
+```
+sudo pacman -S base-devel cmake ninja pkgconf \
+  libwebsockets libsodium cjson ca-certificates
+```
+
+Same floor, same systemd unit. Headers ship in the main packages, so
+there are no `-dev` splits to hunt down. There is no standalone `xxd` in
+the official repos — if the build complains about a missing XXD,
+`sudo pacman -S vim` provides it (same on the BSDs: `vim` from ports
+covers `xxd` there).
+
+### OpenBSD (castor reference)
+
+Base cc plus ports (verified on castor; note castor has cmake and
+pkg-config but no ninja, so use the default Unix Makefiles generator):
+
+```
+doas pkg_add cmake pkg-config libsodium cjson libwebsockets
+```
+
+Caveat, verified just now: OpenBSD 8.0 ports ship libwebsockets 4.3.2,
+below the 4.5.8 floor, so the configure step will refuse. Build
+libwebsockets from a ≥ 4.5.8 release tarball into `/usr/local` (the
+§18.2 container note blesses the same fallback), then configure as
+above. Service supervision is the `rc.d` script specified in §18.1 of
+`multiplayer.md` (ships alongside; dedicated `_tompouce-director` user,
+state dir `/var/tompouce-director` mode 0700, `login.conf` caps instead
+of the systemd resource lines, `rc_reload=NO`). On castor everything
+goes through Salt — no hand edits on the machine.
+
+### FreeBSD
+
+```
+sudo pkg install cmake ninja pkgconf libwebsockets libsodium cjson \
+  ca_root_nss
+```
+
+Reference-grade (no live FreeBSD host validated yet): adapt the OpenBSD
+`rc.d` script to `/usr/local/etc/rc.d/tompouce_director` with an
+`rcvar` (`tompouce_director_enable`), then `sysrc
+tompouce_director_enable=YES` and `service tompouce_director start`.
+
+## 5. Caddy (self-host / container reference)
 
 Single proxy: the director serves the front door, the API and the
 WebSocket on one port, so one `reverse_proxy` covers everything.
@@ -119,7 +230,7 @@ bakery.andrath.nl {
 }
 ```
 
-## 5. nginx (self-host reference)
+## 6. nginx (self-host reference)
 
 Reference-grade: follows the §2 table, not yet validated with `nginx -t`
 on a live host. Single proxy, like Caddy — one upstream, ACME excepted.
@@ -164,7 +275,7 @@ keep the ACME exception, add `location /j/`, `/o/`, `/v1/` and exact
 `location = /v1` blocks with the same `proxy_*` lines, and point
 `location /` at the static root. The log format stays URI-free either way.
 
-## 6. Apache httpd (self-host reference)
+## 7. Apache httpd (self-host reference)
 
 Same status as nginx: follows the §2 table, not yet validated with
 `apachectl configtest` on a live host. Needs `proxy`, `proxy_http`,
@@ -202,7 +313,7 @@ only `/j/`, `/o/`, `/v1/` (plus the `/v1` WebSocket rewrite) to the
 director, and point `DocumentRoot` at the static front door. The `LogFormat`
 stays URI-free either way.
 
-## 7. Verification (every proxy, every deploy)
+## 8. Verification (every proxy, every deploy)
 
 1. Route proof: `GET https://host/j/x` must answer with the director's
    headers (`content-security-policy:` carrying `frame-ancestors 'none'`);
@@ -214,7 +325,7 @@ stays URI-free either way.
    test join carrying a canary room id.
 5. Timeouts: an idle WebSocket survives past 120 s.
 
-## 8. Known gaps
+## 9. Known gaps
 
 - The director does not consume `X-Forwarded-For` yet (no `--trust-proxy`):
   behind any proxy every connection still looks loopback, so per-IP quotas

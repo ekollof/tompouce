@@ -3010,7 +3010,7 @@ castor relayd/httpd reference). The director serves the web pages and the
 HTTP API as well as `/v1`, so a self-hosted deployment proxies everything
 through one host. Per-IP limits need real client addresses, but the
 director does not yet consume `X-Forwarded-For` (no `--trust-proxy` yet,
-`docs/hosting.md` §8) — behind any proxy every connection still looks
+`docs/hosting.md` §9) — behind any proxy every connection still looks
 loopback.
 
 ### 18.2 Container
@@ -3039,7 +3039,7 @@ ENTRYPOINT ["/usr/local/bin/tompouce-director","--listen","0.0.0.0:7420","--stat
 ```
 
 Per-IP limits inside containers need the same `--trust-proxy` support as
-`docs/hosting.md` §8 (not built yet); until then every connection looks like the gateway.
+`docs/hosting.md` §9 (not built yet); until then every connection looks like the gateway.
 
 - `TOMPOUCE_DIRECTOR_ONLY` (NEW) is a CMake switch that skips the engine's
   dependencies (Notcurses, PortAudio, ALSA, leveldb, QuickJS), so the server
@@ -3211,7 +3211,7 @@ Notes that stay here because they constrain the deployment:
   (TODO); until then a restart is required for cert rotation and clients
   reconnect with backoff and resume (§10.4).
 - The director does not yet consume `X-Forwarded-For` (no `--trust-proxy`
-  yet, `docs/hosting.md` §8): behind any proxy every connection still looks
+  yet, `docs/hosting.md` §9): behind any proxy every connection still looks
   loopback, so per-IP quotas and IP-based moderation cannot bite until that
   flag lands. Required before the M7 controls below mean anything on a
   proxied instance.

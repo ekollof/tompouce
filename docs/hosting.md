@@ -83,9 +83,26 @@ HTTPS vhosts: they share the protocol and per-vhost log control does not
 exist. That tradeoff is deliberate (see §2) and affects only the
 operator's own domains.
 
-httpd needs no change: room-id paths never reach it, so its `forwarded`
-access logs carry static paths only. It keeps serving the front door on
-127.0.0.1:8080 (the Hugo root itself is deployed separately).
+httpd needs no change for routing: room-id paths never reach it, so its
+`forwarded` access logs carry static paths only. It keeps serving the
+front door on 127.0.0.1:8080 (the Hugo root itself is deployed
+separately). One header is owed on the static responses (Salt-side):
+the front page loads `/live.js` for the live-counts widget, so a strict
+`Content-Security-Policy` must allow it — an inline `<script>` would be
+blocked by any `default-src 'none'` without `script-src`:
+
+```
+match response header set "Content-Security-Policy" value "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+```
+
+`script-src 'self'` covers the external `/live.js`. To pin the file
+instead of (or in addition to) trusting same-origin scripts, add its
+hash — recompute after any widget change (`openssl dgst -sha256 -binary
+bakery-site/public/live.js | openssl base64 -A`):
+
+```
+'sha256-Jz/8pbDT/LPb0pd94iFpxbPxVKvzt15Gidf85WnbpX4='
+```
 
 ## 4. Setting up the director (per platform)
 

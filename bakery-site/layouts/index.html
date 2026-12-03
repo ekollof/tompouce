@@ -16,20 +16,7 @@
 <section class="points" id="live">
   <h2>Live on this server</h2>
   <p id="bakery-live">Checking…</p>
-  <script>
-    fetch("/healthz", {cache: "no-store"}).then(function (r) {
-      if (!r.ok) throw new Error("status " + r.status);
-      return r.json();
-    }).then(function (s) {
-      var el = document.getElementById("bakery-live");
-      el.textContent = s.rooms + (s.rooms === 1 ? " room" : " rooms") +
-        " live · " + s.members + (s.members === 1 ? " musician" : " musicians") +
-        " · " + s.connections + (s.connections === 1 ? " connection" : " connections");
-    }).catch(function () {
-      document.getElementById("bakery-live").textContent =
-        "Live stats are unreachable right now — the rooms below still work.";
-    });
-  </script>
+  <script src="{{ "live.js" | relURL }}" defer></script>
   <p class="note">Counts only — rooms, musicians, connections. No names, no room ids. <a href="{{ "/privacy/" | relURL }}">Privacy</a>.</p>
 </section>
 

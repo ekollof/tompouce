@@ -29,6 +29,20 @@ PACKAGES = {
     'debian': ['build-essential', 'cmake', 'ninja-build', 'pkg-config', 'xxd', 'libnotcurses-dev', 'portaudio19-dev', 'libpipewire-0.3-dev', 'libpulse-dev', 'libsamplerate0-dev', 'libfluidsynth-dev', 'fluid-soundfont-gm', 'libopenal-dev', 'libcurl4-openssl-dev', 'libcjson-dev', 'libleveldb-dev', 'libasound2-dev', 'libtree-sitter-dev', 'liblilv-dev', 'python3', 'curl', 'unzip', 'tar', 'ca-certificates'],
     'fedora': ['gcc', 'gcc-c++', 'make', 'cmake', 'ninja-build', 'pkgconf-pkg-config', 'xxd', 'notcurses-devel', 'portaudio-devel', 'pipewire-devel', 'pulseaudio-libs-devel', 'libsamplerate-devel', 'fluidsynth-devel', 'fluid-soundfont-gm', 'openal-soft-devel', 'libcurl-devel', 'cjson-devel', 'leveldb-devel', 'alsa-lib-devel', 'tree-sitter-devel', 'lilv-devel', 'python3', 'curl', 'unzip', 'tar', 'ca-certificates'],
 }
+# Director-only dependencies: the server links libwebsockets, libsodium and
+# libcjson and nothing else (no audio, no browser, no tree-sitter, no Csound).
+DIRECTOR_PACKAGES = {
+    'arch': ['gcc', 'make', 'cmake', 'ninja', 'pkgconf', 'xxd', 'libwebsockets', 'libsodium', 'cjson', 'ca-certificates'],
+    'debian': ['build-essential', 'cmake', 'ninja-build', 'pkg-config', 'xxd', 'libwebsockets-dev', 'libsodium-dev', 'libcjson-dev', 'ca-certificates'],
+    'fedora': ['gcc', 'make', 'cmake', 'ninja-build', 'pkgconf-pkg-config', 'xxd', 'libwebsockets-devel', 'libsodium-devel', 'cjson-devel', 'ca-certificates'],
+    'openbsd': ['cmake', 'libwebsockets', 'libsodium', 'cjson'],
+    'freebsd': ['cmake', 'ninja', 'pkgconf', 'libwebsockets', 'libsodium', 'cjson', 'ca-certificates'],
+}
+# Service templates rendered by --director. Placeholders are @BIN@ (installed
+# binary), @LISTEN@, @STATE_DIR@ and @SERVICE_USER@; render_template refuses
+# to write while any @NAME@ placeholder remains.
+DIRECTOR_TEMPLATES = ('tompouce-director.service.in', 'tompouce-director.user.service.in',
+                      'tompouce_director.openbsd', 'tompouce_director.freebsd', 'tompouce-director.sysv')
 # Top-level files CMake reads while configuring the temporary build tree.
 # Keep this in sync with configure_file() sources in CMakeLists.txt.
 STAGED_FILES = ('CMakeLists.txt', 'README.md', 'LICENSE', 'NOTICE', 'strudeltutor.json', 'alsoft.conf')
@@ -429,15 +443,25 @@ def distro():
             return 'debian', release
         if name == 'fedora':
             return 'fedora', release
-    raise ValueError('Supported package managers: Arch/Omarchy, Debian/Ubuntu and Fedora. Use --skip-deps after installing the documented dependencies elsewhere.')
+        if name == 'openbsd':
+            return 'openbsd', release
+        if name == 'freebsd':
+            return 'freebsd', release
+    raise ValueError('Supported package managers: Arch/Omarchy, Debian/Ubuntu, Fedora, OpenBSD and FreeBSD. Use --skip-deps after installing the documented dependencies elsewhere.')
 
 
-def dependency_command(family, release, browser=True):
-    packages = PACKAGES[family].copy()
-    if browser and not any(shutil.which(name) for name in ('chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable')):
-        packages.append('chromium-browser' if family == 'debian' and release.get('ID') in ('ubuntu', 'pop') else 'chromium')
-    command = {'arch': ['pacman', '-S', '--needed', '--noconfirm'], 'debian': ['apt-get', 'install', '-y'], 'fedora': ['dnf', 'install', '-y']}[family]
-    return command + packages
+def dependency_command(family, release, browser=True, packages=None):
+    table = packages if packages is not None else PACKAGES
+    selected = table[family].copy()
+    if browser and table is PACKAGES and not any(shutil.which(name) for name in ('chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable')):
+        selected.append('chromium-browser' if family == 'debian' and release.get('ID') in ('ubuntu', 'pop') else 'chromium')
+    if family == 'openbsd':
+        command = ['pkg_add']
+    elif family == 'freebsd':
+        command = ['pkg', 'install', '-y']
+    else:
+        command = {'arch': ['pacman', '-S', '--needed', '--noconfirm'], 'debian': ['apt-get', 'install', '-y'], 'fedora': ['dnf', 'install', '-y']}[family]
+    return command + selected
 
 
 def run(command, **kwargs):
@@ -524,6 +548,188 @@ def register_join_scheme(prefix, launcher):
             pass
 
 
+def render_template(text, mapping):
+    for key, value in mapping.items():
+        text = text.replace(key, value)
+    leftover = re.search(r'@[A-Za-z_]+@', text)
+    if leftover:
+        raise ValueError(f'unrendered service placeholder: {leftover.group(0)}')
+    return text
+
+
+def director_service_kind(service, system):
+    """Resolve --service auto (or validate an explicit kind) per platform."""
+    if service == 'auto':
+        return {'Linux': 'systemd', 'OpenBSD': 'openbsd', 'FreeBSD': 'freebsd'}[system]
+    compatible = {'systemd': ('Linux',), 'systemd-user': ('Linux',),
+                  'openbsd': ('OpenBSD',), 'freebsd': ('FreeBSD',),
+                  'sysv': ('Linux',), 'none': ('Linux', 'OpenBSD', 'FreeBSD')}.get(service, ())
+    if system not in compatible:
+        raise ValueError(f'--service {service} does not apply on {system}')
+    return service
+
+
+def installed_library_version(name):
+    version = subprocess.run(['pkg-config', '--modversion', name], capture_output=True, text=True)
+    if version.returncode != 0:
+        raise ValueError(f'missing {name} development files; install the documented dependencies or use --skip-deps')
+    match = re.match(r'(\d+)\.(\d+)(?:\.(\d+))?', version.stdout.strip())
+    if not match:
+        raise ValueError(f'unreadable {name} version: {version.stdout.strip()}')
+    return tuple(int(part or 0) for part in match.groups())
+
+
+def ensure_service_user(name, system):
+    if subprocess.run(['id', name], capture_output=True).returncode == 0:
+        return
+    if system == 'FreeBSD':
+        run(['pw', 'useradd', name, '-s', '/sbin/nologin', '-d', '/nonexistent', '-c', 'Tompouce director'])
+    elif system == 'OpenBSD':
+        run(['useradd', '-s', '/sbin/nologin', '-d', '/var/empty', '-c', 'Tompouce director', name])
+    else:
+        run(['useradd', '-r', '-s', '/usr/sbin/nologin', '-d', '/nonexistent', '-c', 'Tompouce director', name])
+
+
+def run_director(args, parser, prefix):
+    if not args.all_banks or args.csound_prefix:
+        parser.error('--core-banks and --csound-prefix are engine options and do not apply with --director')
+    if ':' not in args.listen or not re.fullmatch(r'[A-Za-z0-9_.\-:\[\]]+', args.listen):
+        parser.error('use --listen [HOST:]PORT without spaces or shell metacharacters')
+    system = platform.system()
+    kind = director_service_kind(args.service, system)
+    if system == 'Linux' and kind == 'systemd' and os.geteuid() != 0:
+        kind = 'systemd-user'
+    user = args.service_user or ('_tompouce-director' if system in ('OpenBSD', 'FreeBSD') else 'tompouce-director')
+    if not re.fullmatch(r'[a-z_][a-z0-9_-]{0,31}', user):
+        parser.error('use a valid service account name for --service-user')
+    state = (args.state_dir.expanduser() if args.state_dir else prefix / 'var' / 'tompouce-director').absolute()
+    if not re.fullmatch(r'/[A-Za-z0-9_./-]+', str(state)) or '..' in state.parts:
+        parser.error('use an absolute --state-dir without spaces, shell metacharacters or ..')
+    binary = prefix / 'bin' / 'tompouce-director'
+    support = prefix / 'share' / 'tompouce-director'
+    for relative in ('CMakeLists.txt', 'cmake/Embed.cmake', 'director/main.c',
+                     'src/collab_proto.c', 'src/collab_crypto.c') + tuple(f'packaging/director/{name}' for name in DIRECTOR_TEMPLATES):
+        if not (SOURCE / relative).is_file():
+            raise ValueError(f'missing distribution file: {relative}; use the complete project tree')
+    family = distro()[0] if not args.skip_deps else None
+    generator = 'Ninja' if shutil.which('ninja') else 'Unix Makefiles'
+    configure = ['cmake', '-S', str(SOURCE), '-B', '<build>', '-G', generator,
+                 '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF', '-DWITH_DIRECTOR=ON']
+    print(f'Director binary: {binary}\nListen: {args.listen}\nState directory: {state}\nService: {kind}')
+    if family:
+        print('System packages: ' + ' '.join(dependency_command(family, {}, False, DIRECTOR_PACKAGES)))
+    print('Plan: dependencies → director-only CMake build → install binary → service files → enable steps')
+    print('Docs: docs/hosting.md section 4 (setup), sections 5-7 (proxy), section 8 (verification)')
+    if args.dry_run:
+        return 0
+    if binary.exists() and not binary.is_symlink():
+        raise ValueError(f'{binary} already exists as a regular file; move it before installing')
+    if family:
+        privilege = [] if os.geteuid() == 0 else ['sudo']
+        if privilege and not shutil.which('sudo'):
+            raise ValueError('sudo is needed to install system packages; alternatively install them as root and use --skip-deps')
+        if family == 'debian':
+            run(privilege + ['apt-get', 'update'])
+        run(privilege + dependency_command(family, {}, False, DIRECTOR_PACKAGES))
+    for tool in ('cmake', 'pkg-config', 'xxd'):
+        if not shutil.which(tool):
+            raise ValueError(f'missing build tool: {tool}')
+    if installed_library_version('libwebsockets') < (4, 5):
+        raise ValueError('libwebsockets is older than the required 4.5; see docs/hosting.md section 4 for the source-build fallback')
+    if installed_library_version('libsodium') < (1, 0, 20):
+        raise ValueError('libsodium is older than the required 1.0.20')
+    if subprocess.run(['pkg-config', '--exists', 'libcjson'], capture_output=True).returncode != 0:
+        raise ValueError('missing libcjson development files')
+    with tempfile.TemporaryDirectory(prefix='tompouce-director-build-') as temporary:
+        build = Path(temporary) / 'build'
+        run([part if part != '<build>' else str(build) for part in configure])
+        run(['cmake', '--build', str(build), '--parallel', str(args.jobs), '--target', 'tompouce-director'])
+        built = build / 'tompouce-director'
+        if not built.is_file():
+            raise ValueError('director build did not produce a binary')
+        run([str(built), '--version'])
+        directory(binary.parent)
+        atomic_bytes(binary, built.read_bytes(), 0o755)
+    mapping = {'@BIN@': str(binary), '@LISTEN@': args.listen, '@STATE_DIR@': str(state), '@SERVICE_USER@': user}
+    rendered = {}
+    for name in DIRECTOR_TEMPLATES:
+        rendered[name] = render_template((SOURCE / 'packaging/director' / name).read_text(), mapping)
+    support_services = directory(support / 'services')
+    for name, text in rendered.items():
+        target = name[:-3] if name.endswith('.in') else name
+        executable = target.endswith(('.openbsd', '.freebsd', '.sysv'))
+        atomic_bytes(support_services / target, text.encode(), 0o755 if executable else 0o644)
+    atomic_bytes(support / 'README.md', (SOURCE / 'packaging/director/README.md').read_bytes())
+    for name in ('LICENSE', 'NOTICE'):
+        atomic_bytes(support / name, (SOURCE / name).read_bytes())
+    installed, manual = install_director_service(kind, system, user, support_services, rendered)
+    print(f'\nReady: {binary}\nService files: {support_services}')
+    if installed:
+        print(f'Service installed: {installed} (not enabled)')
+    else:
+        print(f'Service files rendered but not installed ({manual}); copy manually:')
+    for line in enable_lines(kind, installed):
+        print(f'  {line}')
+    print('Next: put a TLS proxy in front — docs/hosting.md sections 5-7 — then run the section 8 checks.')
+    return 0
+
+
+def install_director_service(kind, system, user, support_services, rendered):
+    """Install the rendered service file to its system location as root.
+
+    Returns (installed path or None, manual-copy hint). Nothing is ever
+    enabled automatically; the caller prints the enable commands.
+    """
+    destinations = {
+        'systemd': Path('/etc/systemd/system/tompouce-director.service'),
+        'openbsd': Path('/etc/rc.d/tompouce_director'),
+        'freebsd': Path('/usr/local/etc/rc.d/tompouce_director'),
+        'sysv': Path('/etc/init.d/tompouce-director'),
+    }
+    sources = {
+        'systemd': 'tompouce-director.service',
+        'systemd-user': 'tompouce-director.user.service',
+        'openbsd': 'tompouce_director.openbsd',
+        'freebsd': 'tompouce_director.freebsd',
+        'sysv': 'tompouce-director.sysv',
+    }
+    if kind == 'none':
+        return None, 'service installation skipped (--service none)'
+    if kind == 'systemd-user':
+        unit_dir = directory(Path(os.environ.get('XDG_CONFIG_HOME', Path.home() / '.config')) / 'systemd' / 'user')
+        atomic_bytes(unit_dir / 'tompouce-director.service', rendered[sources[kind]].encode())
+        reload_tool = shutil.which('systemctl')
+        if reload_tool:
+            subprocess.run([reload_tool, '--user', 'daemon-reload'], check=False, capture_output=True, timeout=30)
+        return str(unit_dir / 'tompouce-director.service'), ''
+    if os.geteuid() != 0:
+        return None, f'run as root to install {destinations[kind]}'
+    if kind == 'systemd' and not shutil.which('systemctl'):
+        raise ValueError('systemctl not found; use --service sysv or none on non-systemd machines')
+    if kind in ('openbsd', 'freebsd', 'sysv'):
+        ensure_service_user(user, system)
+    destination = destinations[kind]
+    directory(destination.parent)
+    atomic_bytes(destination, rendered[sources[kind]].encode(), 0o755 if kind != 'systemd' else 0o644)
+    if kind == 'systemd':
+        run(['systemctl', 'daemon-reload'])
+    return str(destination), ''
+
+
+def enable_lines(kind, installed):
+    if kind == 'systemd' and installed:
+        return ['systemctl enable --now tompouce-director']
+    if kind == 'systemd-user':
+        return ['systemctl --user enable --now tompouce-director']
+    if kind == 'openbsd':
+        return ['rcctl enable tompouce_director', 'rcctl start tompouce_director']
+    if kind == 'freebsd':
+        return ['sysrc tompouce_director_enable=YES', 'service tompouce_director start']
+    if kind == 'sysv':
+        return ['update-rc.d tompouce-director defaults', 'service tompouce-director start']
+    return ['install a service file from the share directory, then enable it']
+
+
 def copy_runtime(build, application, binary=None):
     # Explicit allowlist: do not copy accounts, credentials, caches or personal state.
     for relative in RUNTIME_FILES:
@@ -557,18 +763,29 @@ def main(argv=None):
     parser.add_argument('--skip-banks', action='store_true', help='build/install without downloading banks')
     parser.add_argument('--no-browser', action='store_true', help='do not install Chromium')
     parser.add_argument('--csound-prefix', type=Path, help='reuse an existing Csound 7 installation')
+    parser.add_argument('--director', action='store_true', help='install the collab director server instead of the engine (see docs/hosting.md section 4)')
+    parser.add_argument('--listen', default='127.0.0.1:7420', help='director listen address baked into the service files (default: 127.0.0.1:7420)')
+    parser.add_argument('--state-dir', type=Path, help='director state directory (default: <prefix>/var/tompouce-director)')
+    parser.add_argument('--service', default='auto', choices=('auto', 'systemd', 'systemd-user', 'openbsd', 'freebsd', 'sysv', 'none'),
+                        help='service file to install (default: auto by platform; never enabled automatically)')
+    parser.add_argument('--service-user', help='dedicated service account for BSD rc and SysV (default: _tompouce-director on BSD, tompouce-director on Linux)')
     parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 2, 4), help='parallel build/download jobs, 1..16')
     parser.add_argument('--dry-run', action='store_true', help='print the plan without changes or downloads')
     args = parser.parse_args(argv)
     if sys.version_info < (3, 10):
         parser.error('Python 3.10 or newer is required')
-    if platform.system() != 'Linux' or platform.machine() not in ('x86_64', 'amd64'):
+    if args.director:
+        if platform.system() not in ('Linux', 'OpenBSD', 'FreeBSD') or platform.machine() not in ('x86_64', 'amd64', 'aarch64', 'arm64'):
+            parser.error('director installs support Linux, OpenBSD and FreeBSD on x86_64 or arm64')
+    elif platform.system() != 'Linux' or platform.machine() not in ('x86_64', 'amd64'):
         parser.error('this installer requires Linux x86_64 (pinned Csound 7 distribution)')
     if not 1 <= args.jobs <= 16:
         parser.error('--jobs must be 1..16')
     prefix = args.prefix.expanduser().absolute()
     if not re.fullmatch(r'/[A-Za-z0-9_./-]+', str(prefix)) or '..' in prefix.parts:
         parser.error('use an absolute prefix without spaces, shell metacharacters or .. (private dependency build path limitation)')
+    if args.director:
+        return run_director(args, parser, prefix)
     application = prefix / 'lib/tompouce'
     family, release = distro() if not args.skip_deps else (None, {})
     csound = (args.csound_prefix.expanduser().absolute() if args.csound_prefix else application / 'deps/csound7')

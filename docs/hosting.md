@@ -91,6 +91,23 @@ Same binary everywhere (§18.1 of `multiplayer.md` keeps it portable:
 POSIX C11, no Linux-only APIs). One binary, no account database — rooms,
 keys and the opt-in blob store live under `--state-dir`.
 
+Recommended: the installer builds the director, installs the binary plus
+the service files below, and prints the enable steps — nothing is enabled
+automatically:
+
+```
+./install.sh --director [--prefix /usr/local] [--listen 127.0.0.1:7420] \
+  [--state-dir /var/lib/tompouce-director] [--service auto]
+```
+
+`--service` takes `systemd`, `systemd-user`, `openbsd`, `freebsd`,
+`sysv` or `none` (`auto` picks by platform; a non-root Linux install
+falls back to the user unit). System locations are only written as root;
+otherwise the rendered files land in
+`<prefix>/share/tompouce-director/services/` with copy-paste enable
+commands. The manual steps underneath are the fallback — and what the
+installer does.
+
 Build dependencies (all platforms): a C11 compiler, CMake ≥ 3.20,
 pkg-config, ninja or make, a `xxd` binary on `PATH` (the embed step
 needs it), plus `libwebsockets ≥ 4.5.8` with OpenSSL-compatible TLS,

@@ -298,5 +298,62 @@ class InstallerTest(unittest.TestCase):
                 self.assertFalse((Path(root)/'refused').exists())
 
 
+    def test_director_dry_run_no_side_effects(self):
+        with tempfile.TemporaryDirectory() as root:
+            prefix = Path(root) / 'uncreated'
+            result = subprocess.run(['bash', 'install.sh', '--director', '--dry-run', '--skip-deps', '--prefix', str(prefix)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(str(prefix / 'bin/tompouce-director'), result.stdout)
+            self.assertIn('docs/hosting.md', result.stdout)
+            self.assertIn('127.0.0.1:7420', result.stdout)
+            self.assertFalse(prefix.exists())
+
+    def test_director_rejects_engine_options(self):
+        with tempfile.TemporaryDirectory() as root:
+            base = ['bash', 'install.sh', '--director', '--dry-run', '--skip-deps', '--prefix', root + '/uncreated']
+            for extra in (['--core-banks'], ['--csound-prefix', '/tmp'], ['--listen', 'a b'], ['--service-user', 'bad user!']):
+                result = subprocess.run(base + extra, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0, extra)
+
+    def test_director_templates_render(self):
+        root = Path(__file__).resolve().parents[1] / 'packaging/director'
+        mapping = {'@BIN@': '/usr/local/bin/tompouce-director', '@LISTEN@': '127.0.0.1:7420',
+                   '@STATE_DIR@': '/var/lib/tompouce-director', '@SERVICE_USER@': 'tompouce-director'}
+        for name in installer.DIRECTOR_TEMPLATES:
+            text = installer.render_template((root / name).read_text(), mapping)
+            self.assertIsNone(re.search(r'@[A-Z_]+@', text), name)
+            self.assertIn('127.0.0.1:7420', text, name)
+            self.assertIn('/var/lib/tompouce-director', text, name)
+        for name in ('tompouce_director.openbsd', 'tompouce_director.freebsd', 'tompouce-director.sysv'):
+            self.assertTrue((root / name).read_text().startswith('#!/bin/sh'), name)
+        with self.assertRaises(ValueError):
+            installer.render_template('ExecStart=@BIN@ --x @MISSING@', mapping)
+
+    def test_director_packages_and_distro(self):
+        markers = {'arch': 'libwebsockets', 'debian': 'libwebsockets-dev', 'fedora': 'libwebsockets-devel',
+                   'openbsd': 'libwebsockets', 'freebsd': 'libwebsockets'}
+        for family, marker in markers.items():
+            self.assertIn(marker, installer.DIRECTOR_PACKAGES[family])
+        self.assertEqual(installer.dependency_command('openbsd', {}, False, installer.DIRECTOR_PACKAGES)[0], 'pkg_add')
+        self.assertEqual(installer.dependency_command('freebsd', {}, False, installer.DIRECTOR_PACKAGES)[:2], ['pkg', 'install'])
+        for family in markers:
+            command = installer.dependency_command(family, {}, True, installer.DIRECTOR_PACKAGES)
+            self.assertFalse(any('chromium' in item for item in command))
+        for identity, family in [('openbsd', 'openbsd'), ('freebsd', 'freebsd'), ('ubuntu', 'debian')]:
+            with patch.object(installer.platform, 'freedesktop_os_release', return_value={'ID': identity}):
+                self.assertEqual(installer.distro()[0], family)
+
+    def test_director_service_kind(self):
+        self.assertEqual(installer.director_service_kind('auto', 'Linux'), 'systemd')
+        self.assertEqual(installer.director_service_kind('auto', 'OpenBSD'), 'openbsd')
+        self.assertEqual(installer.director_service_kind('auto', 'FreeBSD'), 'freebsd')
+        self.assertEqual(installer.director_service_kind('sysv', 'Linux'), 'sysv')
+        self.assertEqual(installer.director_service_kind('none', 'FreeBSD'), 'none')
+        for bad in (['systemd', 'OpenBSD'], ['openbsd', 'Linux'], ['bogus', 'Linux']):
+            with self.assertRaises(ValueError):
+                installer.director_service_kind(*bad)
+
+
 if __name__ == '__main__':
     unittest.main()

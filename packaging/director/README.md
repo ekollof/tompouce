@@ -1,0 +1,23 @@
+# Tompouce director service files
+
+Rendered copies of these files are installed by `install.sh --director`
+into `<prefix>/share/tompouce-director/` with the install's binary path,
+`--listen` address and `--state-dir` baked in. When run as root the
+installer also places the platform-appropriate file where the service
+manager expects it (and only prints the enable command — nothing is
+enabled automatically).
+
+| File | Platform | Installed to (as root) |
+|---|---|---|
+| `tompouce-director.service.in` | Linux, system | `/etc/systemd/system/tompouce-director.service`, then `systemctl daemon-reload` and `systemctl enable --now tompouce-director` |
+| `tompouce-director.user.service.in` | Linux, user | `~/.config/systemd/user/tompouce-director.service`, then `systemctl --user daemon-reload` and `systemctl --user enable --now tompouce-director` |
+| `tompouce_director.openbsd` | OpenBSD | `/etc/rc.d/tompouce_director`, then `rcctl enable tompouce_director` and `rcctl start tompouce_director` (via Salt on castor — no hand edits) |
+| `tompouce_director.freebsd` | FreeBSD | `/usr/local/etc/rc.d/tompouce_director`, then `sysrc tompouce_director_enable=YES` and `service tompouce_director start` |
+| `tompouce-director.sysv` | SysV (Debian-style) | `/etc/init.d/tompouce-director`, then `update-rc.d tompouce-director defaults` and `service tompouce-director start` |
+
+Configuration today is the flags baked into `ExecStart`/`daemon_flags`/
+`command_args` (`--listen`, `--state-dir`; `--cert`/`--key` for native
+TLS instead of a proxy). There is no config-file system yet, so there is
+no `director.conf` to install — the `--config` path in the design brief
+is reserved for it. For everything in front of the director (TLS proxy,
+front-door paths, log posture) see `docs/hosting.md`.

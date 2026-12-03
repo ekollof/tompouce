@@ -1,0 +1,26 @@
+#!/bin/sh
+# PROVIDE: tompouce_director
+# REQUIRE: NETWORKING
+# KEYWORD: shutdown
+#
+# Add the following to /etc/rc.conf to enable:
+#   tompouce_director_enable="YES"
+# Then: service tompouce_director start
+
+. /etc/rc.subr
+
+name="tompouce_director"
+rcvar="tompouce_director_enable"
+command="@BIN@"
+command_args="--listen @LISTEN@ --state-dir @STATE_DIR@"
+tompouce_director_user="@SERVICE_USER@"
+start_precmd="tompouce_director_prestart"
+
+tompouce_director_prestart() {
+        install -d -o @SERVICE_USER@ -m 0700 @STATE_DIR@
+}
+
+load_rc_config $name
+: ${tompouce_director_enable:=NO}
+
+run_rc_command "$1"

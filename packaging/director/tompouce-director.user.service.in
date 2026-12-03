@@ -1,0 +1,14 @@
+[Unit]
+Description=Tompouce collab director (user)
+
+[Service]
+Type=simple
+ExecStart=@BIN@ --listen @LISTEN@ --state-dir @STATE_DIR@
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

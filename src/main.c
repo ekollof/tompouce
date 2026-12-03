@@ -16,10 +16,15 @@
 #include <strings.h>
 
 #ifdef HAVE_COLLAB
+static int join_noconfirm;
 static int confirm_join_link(const CollabLink *link) {
     char detail[512], answer[64];
     if (!cl_describe_link(link,detail,sizeof(detail))) return 0;
     printf("tompouce: Jam link: %s\n",detail);
+    if (join_noconfirm) {
+        puts("tompouce: --noconfirm: joining without a prompt");
+        return 1;
+    }
     if (!collab_join_needs_consent(link->host)) {
         puts("tompouce: host is allowlisted; joining without a prompt");
         return 1;
@@ -81,6 +86,7 @@ int main(int argc, char **argv) {
             collab_url = argv[++i];
         if (strcmp(argv[i], "--collab-nick") == 0 && i + 1 < argc)
             collab_nick = argv[++i];
+        if (strcmp(argv[i], "--noconfirm") == 0) join_noconfirm = 1;
         if (strcmp(argv[i], "--join") == 0) {
             if (i + 1 >= argc || join_link) {
                 fprintf(stderr,"tompouce: --join needs exactly one link\n");
@@ -97,6 +103,7 @@ int main(int argc, char **argv) {
             puts("  --collab URL connects the collab session.");
             puts("  --collab-nick NAME overrides the stored nickname for one run.");
             puts("  --join LINK validates an invite link, asks for consent, then joins.");
+            puts("  --noconfirm skips that prompt for this run. An explicit host allowlist still applies.");
 #endif
             puts("  --install-prebake switchangel downloads the pinned optional starter without overwriting existing files.");
             return 0;

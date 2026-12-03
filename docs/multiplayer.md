@@ -612,9 +612,9 @@ TLS deployment:
   `--client-ca PATH` enables mTLS, with `client_cert`/`client_key` supplied in
   `CollabConfig`. Application-level room membership remains account-less and
   key/certificate based; ordinary rooms do not require a TLS client certificate.
-- **Behind a reverse proxy (recommended for the internet):** run Caddy or
-  nginx with automatic ACME certificates, and point it at the director on
-  `127.0.0.1:7420` or a Unix socket.
+- **Behind a reverse proxy (recommended for the internet):** proxy
+  everything to the director on `127.0.0.1:7420` (Caddy, nginx or Apache —
+  see `docs/hosting.md`), with automatic ACME certificates.
 - Public deployment, ACME, quotas and ops are in §18.4. A TLS-terminating
   third party (CDN) in front of the public instance is discouraged.
 - The director **refuses** to bind a non-loopback address without TLS unless
@@ -766,7 +766,7 @@ these and fails with a clear message, or turns collab off, instead of limping.
 | **Yjs / y-protocols / lib0** | Latest 13.6.x / 1.0.x / 0.2.x at implementation time, **pinned** in `js/package-lock.json` | Update deliberately, not automatically. Both ends must be able to read each other's updates, so a bundled version bump is a protocol note. |
 | **esbuild, Node** (build time only) | esbuild 0.25.12 (the version `web/` and `js/` already pin) or newer; Node ≥ 22 LTS | Node never runs at runtime. |
 | **Browsers** (web front end) | Evergreen: ES2022 modules, WebAssembly, Clipboard API | No polyfills. |
-| **Caddy** (self-host/container reverse proxy) | ≥ 2.8 | Automatic ACME. (Not on castor: relayd+httpd there, §18.4.) |
+| **Caddy** (self-host/container reverse proxy) | ≥ 2.8 | Automatic ACME. (Not on castor: relayd+httpd there, `docs/hosting.md`.) |
 | **OpenBSD** (public director host, decision D9) | **8.0**, `castor.hackerheaven.org` | Portable code only: POSIX C11, no Linux-only APIs (`epoll`, `timerfd`/`eventfd`/`signalfd`, `prctl`, `malloc_trim`, `getrandom(2)` — use `poll(2)`-family I/O through libwebsockets and `arc4random`/`getentropy` via libsodium `randombytes`), no direct OpenSSL-3-only calls (the host ships LibreSSL; talk TLS through libcurl/libwebsockets), dual-stack sockets (the host resolves to IPv6), and small-machine caps (§13.6 sized for ~1 GiB RAM). Ship an OpenBSD `rc.d` script next to the systemd unit (§18.1); keep `sd_notify` optional as today. Prefer `pledge`/`unveil` confinement on OpenBSD, following the repo's seccomp posture for helper processes. |
 | **systemd** | ≥ 252 | For the hardening directives in §18.1 (VERIFY each directive). |
 | Existing: C11 compiler, CMake ≥ 3.20, Notcurses ≥ 3.0.9, QuickJS (vendored) | unchanged | Whatever `CMakeLists.txt` already requires. |
@@ -857,7 +857,7 @@ announce/browse round-trip (part of the §17.2 integration family).
   `Sec-WebSocket-Protocol: tompouce.collab.v1`. The URL path is `/v1`. The
   room is chosen in `join`, not in the path, so room ids never appear in
   WebSocket access logs. (The web pages' HTTP paths do carry the room id, so
-  the public instance's proxy logs omit request URIs, §18.4.)
+  the public instance's proxy logs omit request URIs, `docs/hosting.md`.)
 - **Text frames** carry control messages: UTF-8 JSON, one object per frame.
 - **Binary frames** carry sealed CRDT and awareness payloads with a fixed
   20-byte header (§7.4).
@@ -2995,7 +2995,7 @@ and the opt-in blob store live under `--state-dir`. On Linux with systemd:
 1. Install `tompouce-director`, the unit above and a minimal
    `/etc/tompouce/director.conf` (see §18.3 for the keys).
 2. `systemctl enable --now tompouce-director`. It listens on loopback by
-   default; put Caddy or nginx in front for TLS (example below), or pass
+   default; put a proxy in front for TLS (`docs/hosting.md`), or pass
    `--cert`/`--key` for native TLS.
 3. Point clients at it with `default_server` in `collab.json`, or share
    `tompouce://join/<host>/<room>…` links (§14.3).
@@ -3005,20 +3005,13 @@ protocol and the E2E guarantees are identical against a self-hosted
 director, and the opaque store means the operator — you, in that case —
 cannot read room content either.
 
-Reverse proxy example (Caddy, self-hosted):
-
-```
-jam.example.org {
-    reverse_proxy 127.0.0.1:7420
-}
-```
-
-Caddy handles the WebSocket upgrade and ACME. (The director serves the web
-pages and the HTTP API as well as `/v1`, so a self-hosted deployment can
-proxy everything through one host; on castor that role belongs to relayd,
-§18.4.) Per-IP limits need real client addresses, but the director does not
-yet consume `X-Forwarded-For` (no `--trust-proxy` yet, §18.4) — behind any
-proxy every connection still looks loopback.
+Reverse proxy: see `docs/hosting.md` (Caddy, nginx, Apache, and the
+castor relayd/httpd reference). The director serves the web pages and the
+HTTP API as well as `/v1`, so a self-hosted deployment proxies everything
+through one host. Per-IP limits need real client addresses, but the
+director does not yet consume `X-Forwarded-For` (no `--trust-proxy` yet,
+`docs/hosting.md` §8) — behind any proxy every connection still looks
+loopback.
 
 ### 18.2 Container
 
@@ -3046,7 +3039,7 @@ ENTRYPOINT ["/usr/local/bin/tompouce-director","--listen","0.0.0.0:7420","--stat
 ```
 
 Per-IP limits inside containers need the same `--trust-proxy` support as
-§18.4 (not built yet); until then every connection looks like the gateway.
+`docs/hosting.md` §8 (not built yet); until then every connection looks like the gateway.
 
 - `TOMPOUCE_DIRECTOR_ONLY` (NEW) is a CMake switch that skips the engine's
   dependencies (Notcurses, PortAudio, ALSA, leveldb, QuickJS), so the server
@@ -3195,23 +3188,16 @@ owner file) and invite links. An unused room expires. This keeps the operator's
 legal and breach surface small: no personal data beyond transient IP
 addresses.
 
-**TLS, ACME and the front door.**
+**TLS, ACME and the front door.** Proxy and front-door configs live in
+`docs/hosting.md`: Caddy, nginx and Apache references for self-hosts, and
+the Salt-managed relayd/httpd reference for castor (path routing for
+`/j/*`, `/o/*`, `/v1/*` plus the bare-`/v1` WebSocket, `websockets`
+option, URL/`Referer` log removal, httpd unchanged, verification steps).
+Notes that stay here because they constrain the deployment:
 
-On castor (the public host) TLS terminates at the operator's own relayd
-(ACME via Salt), which forwards to httpd on loopback port 8080; httpd serves
-the static Hugo front door. relayd path-routes `/j/*`, `/o/*`, `/v1/*`, the
-bare `/v1` WebSocket endpoint, and the WebSocket upgrade to the director on
-loopback port 7420, and httpd keeps `/`, `/guides/`, `/safety/`, `/privacy/`
-and `/abuse/` (full reference below; Salt owns both configs, so no hand
-edits on the machine). The container and self-hosted path below stays
-Caddy-based.
-
-- Terminate TLS **at the operator's own Caddy** (≥ 2.8, automatic ACME
-  certificates via Let's Encrypt, HTTP→HTTPS redirect, HSTS from the
-  director's headers, TLS 1.2+ with 1.3 preferred) on the same host,
-  proxying everything to the director on `127.0.0.1:7420`. WebSocket upgrade
-  is automatic. (Self-host/container path; on castor this role is relayd's,
-  see above.)
+- Terminate TLS at the operator's own proxy (automatic ACME, HTTP→HTTPS
+  redirect, HSTS from the director's headers, TLS 1.2+ with 1.3
+  preferred), proxying to the director on `127.0.0.1:7420`.
 - **Do not put a TLS-terminating third party (a CDN or "proxy" mode) in front
   of the public instance.** It could serve altered pages and would see
   metadata (T20). DDoS protection should be at the network layer (provider
@@ -3224,98 +3210,11 @@ Caddy-based.
   Phase 6 hardening item
   (TODO); until then a restart is required for cert rotation and clients
   reconnect with backoff and resume (§10.4).
-
-```
-# Self-host/container path (Caddy). On castor the equivalent routing lives
-# in the Salt-managed relayd/httpd configs; do not run Caddy there.
-bakery.andrath.nl {
-    reverse_proxy 127.0.0.1:7420 { flush_interval -1 }
-    log {
-        output file /var/log/caddy/jam.log {
-            roll_size 50MiB
-            roll_keep 3
-            roll_keep_for 168h
-        }
-        # VERIFY the filter syntax. Goal: no request URI (it carries room and
-        # invite ids), no headers, IPs masked to /24 or /56, 7-day retention.
-        format filter {
-            request>uri delete
-            request>headers delete
-            wrap json
-        }
-    }
-}
-```
-
-**On castor: relayd + httpd (Salt-managed).** The live files stay in Salt;
-no hand edits on the machine. Reference end state below, against the
-current castor config (one `tlsssl` protocol shared by all HTTPS vhosts,
-`httpp` on port 80 for ACME plus redirect). Apply via Salt, then run the
-verification at the end. It also applies to `default_tls6` automatically
-through the shared protocol.
-
-New table, plus two relay-level lines in both `default_tls` and
-`default_tls6`, next to the existing `forward to <local> port 8080` (which
-stays the default path):
-
-```
-table <director> { 127.0.0.1 }
-    forward to <director> port 7420
-    session timeout 600
-```
-
-The extra `forward to` is required before filter rules may name the table;
-`session timeout` restates the 600 s default explicitly (§8.2 needs ≥ 120 s,
-and the 2 s clock ping keeps sessions alive anyway).
-
-In protocol `tlsssl`, add the WebSocket option and the jam routes. The four
-patterns are pairwise disjoint, so no `quick` is needed, and the header
-set/remove rules keep applying to all traffic:
-
-```
-    http option websockets
-    match request path "/j/*" forward to <director>
-    match request path "/o/*" forward to <director>
-    match request path "/v1/*" forward to <director>
-    match request path "/v1" forward to <director>
-```
-
-The bare `/v1` rule is the native WebSocket endpoint (`wss://host/v1`);
-browsers use `/v1/*` API paths. Path matching ignores the query string but
-is case-sensitive; anything else (including case variants) keeps falling
-through to httpd, which has no such files — fail closed to static.
-
-Privacy: delete `match url log` from both `httpp` and `tlsssl`, and
-`match header log "Referer"` from both. Room ids travel in `/j/<room>` and
-`/o/<room>` paths (fragments never leave the browser, paths do), `Referer`
-leaks the visited room, and port-80 hits log the same URLs before the
-redirect. This also ends URL-path logging for castor's other HTTPS vhosts:
-they share the protocol and per-vhost log control does not exist. Kept
-deliberately: `Host`, `X-Forwarded-For` (abuse control, ≤ 7-day retention
-per the policy below), `User-Agent`, and all header set/append rules — in
-particular `X-Forwarded-For`, which the director's per-IP quotas need.
-
-httpd needs no change for Phase 5: room-id paths never reach it (relayd
-routes them first), so its `forwarded`-style access logs carry static
-paths only. It keeps serving the front door on 127.0.0.1:8080 (`/`,
-`/guides/`, `/safety/`, `/privacy/`, `/abuse/`; the Hugo root is deployed
-separately — `/htdocs` does not exist yet).
-
-The director keeps listening on 127.0.0.1:7420 in plaintext (loopback
-only); TLS and ACME stay relayd's job, and the
-`/.well-known/acme-challenge/*` passthrough is untouched.
-
-Verify after applying: `relayd -n`; `GET https://bakery.andrath.nl/` serves
-httpd with its headers; `GET https://bakery.andrath.nl/j/x` answers with
-the director's headers (`content-security-policy:` carrying
-`frame-ancestors 'none'` proves the route); a WebSocket handshake against
-`/v1` upgrades; `grep -r "match url" /etc/relayd.conf` is empty; and a test
-join leaves no room id and no Referer in the relay logs.
-
-The director does not yet consume `X-Forwarded-For` (no `--trust-proxy`
-yet): behind relayd every connection looks loopback, so per-IP quotas and
-IP-based moderation cannot bite until that flag lands. Required before the
-M7 controls above mean anything on the public instance.
+- The director does not yet consume `X-Forwarded-For` (no `--trust-proxy`
+  yet, `docs/hosting.md` §8): behind any proxy every connection still looks
+  loopback, so per-IP quotas and IP-based moderation cannot bite until that
+  flag lands. Required before the M7 controls below mean anything on a
+  proxied instance.
 
 **Quotas and abuse controls** (`director.public.conf.example`, public
 overrides of the §18.3 self-hosted defaults above):
@@ -3341,7 +3240,7 @@ overrides of the §18.3 self-hosted defaults above):
 **Operations.**
 
 - **Packaging:** the container from §18.2 or the systemd unit from §18.1,
-  behind Caddy for self-hosts (on castor: relayd+httpd via Salt, §18.4).
+  behind a proxy from `docs/hosting.md` (on castor: relayd+httpd via Salt).
   Run as `DynamicUser`, read-only filesystem, no capabilities.
 - **Health and metrics:** `GET /healthz` (public, constant response) and
   `/metrics` (Prometheus text, bound to loopback only): rooms, members,
@@ -3357,9 +3256,9 @@ overrides of the §18.3 self-hosted defaults above):
   must not log request URLs or paths: `/j/<room>` and `/o/<room>` carry the
   room id in clear, and `Referer` can leak which room a browser visited.
   On castor that means dropping relayd's `match url log` and any httpd
-  access-log URI for this vhost (Salt owns those configs — no hand edits).
-  Until the proxy logs are clean, treat the room id as operator-visible
-  metadata, same as T32.
+  access-log URI for this vhost (`docs/hosting.md` §3; Salt owns those
+  configs — no hand edits). Until the proxy logs are clean, treat the room
+  id as operator-visible metadata, same as T32.
 - **Backups:** `state_dir` backup is optional and contains only ciphertext and
   invite metadata. A restore returns rooms without the ability to read them.
   Losing state loses rooms, not security.
@@ -3757,7 +3656,7 @@ decided 2026-11-27 unless noted.
 | V11 | Phase 0 benchmark of composite compile time, to tune `eval_compile_allowance_ms` | `js/`, `javascript.c` |
 | V12 | libsodium ≥ 1.0.20 is really needed for the symbols used (else lower the floor) | `collab_crypto.c` |
 | V13 | libwebsockets ≥ 4.5.8 and a build without HTTP/2; design and implement certificate reload without dropping connections (SIGHUP or equivalent, Phase 6) | `director/`, lws build flags |
-| V14 | Caddy log filter syntax (no URI, no headers, masked IP) for self-hosts, and the relayd `match url log` removal for the public instance, plus systemd directive availability at ≥ 252 | §18.1, §18.4 |
+| V14 | Proxy log posture (no URI, no headers, masked IP) for self-hosts, and the relayd `match url log` removal for the public instance, plus systemd directive availability at ≥ 252 | §18.1, `docs/hosting.md` |
 | V15 | QR encoder licence and pinning for the terminal and the web page | `collab_link.c`, `web-collab/` |
 | V16 | Exact distro libcurl versions (Debian stable, Fedora, Ubuntu) against the 8.11.0 floor | distro packages |
 | V17 | `x-scheme-handler/tompouce` registration works in the installer, AUR and AppImage paths | `scripts/install.py`, `scripts/build-appimage.sh`, `packaging/aur/` |

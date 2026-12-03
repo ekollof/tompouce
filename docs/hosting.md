@@ -1,0 +1,227 @@
+# Hosting the director and the front door
+
+This document is the proxy/front-door companion to the director
+configuration (§18.3 of `multiplayer.md`). The director itself always
+listens on loopback (`127.0.0.1:7420` by default) in plaintext; everything
+in front of it — TLS termination, the static front door, path routing,
+logging posture — lives here. Salt owns the live castor files; this
+document is the reviewable spec.
+
+## 1. Architecture (same for every proxy)
+
+| Client path | Served by | Notes |
+|---|---|---|
+| `/j/*`, `/o/*` | director `:7420` | Room and owner pages; room ids travel in the path (fragments never leave the browser, paths do) |
+| `/v1/*`, `/v1` | director `:7420` | JSON API; bare `/v1` is the native WebSocket endpoint (`wss://host/v1`) |
+| `/`, `/guides/`, `/safety/`, `/privacy/`, `/abuse/` | director `:7420`, or a static server | The director serves the front-door pages itself; castor splits them out to httpd (see §3) |
+| `/.well-known/acme-challenge/*` | static (ACME) | Must keep working through every proxy below |
+
+Self-hosts proxy everything to the director. Castor is the exception:
+relayd routes only the jam paths to the director and leaves the front
+door on httpd.
+
+## 2. Requirements every proxy must meet
+
+- **Timeouts**: idle ≥ 120 s everywhere (the clock ping runs every 2 s,
+  §8.2 of `multiplayer.md`). The reference configs below use 600 s.
+- **WebSocket upgrade** must pass through on the director paths
+  (at minimum `/v1`; harmless to enable everywhere the director serves).
+- **No URL/path logging**: `/j/<room>` and `/o/<room>` carry the room id
+  in clear. No `Referer` logging either (it leaks the visited room).
+  Kept deliberately: client IPs (abuse control, ≤ 7-day retention),
+  `Host`, `User-Agent`.
+- **Client address passthrough**: set `X-Forwarded-For` (or equivalent)
+  so per-IP quotas see real addresses once the director consumes it
+  (no `--trust-proxy` yet — until then every connection still looks
+  loopback; see §8).
+- **TLS**: 1.2+ with 1.3 preferred, HSTS, automatic ACME certificates.
+- **No TLS-terminating third party** (CDN/"proxy" mode) in front of the
+  public instance: it could serve altered pages and sees metadata (T20).
+
+## 3. OpenBSD relayd + httpd (castor reference)
+
+Verified against the live castor configs and the OpenBSD 8.0
+`relayd.conf`/`httpd.conf` man pages. Current castor state: one shared
+`tlsssl` protocol, `httpp` on port 80 for ACME plus redirect, per-domain
+`tls keypair` lines. Apply the delta via Salt, then run the checks in §7.
+
+New table, plus two relay-level lines in both `default_tls` and
+`default_tls6`, next to the existing `forward to <local> port 8080` (which
+stays the default path):
+
+```
+table <director> { 127.0.0.1 }
+    forward to <director> port 7420
+    session timeout 600
+```
+
+The extra `forward to` is required before filter rules may name the table.
+`default_tls6` shares the protocol, so IPv6 is covered automatically.
+
+In protocol `tlsssl`, add the WebSocket option and the jam routes. The four
+patterns are pairwise disjoint, so no `quick` is needed, and the header
+set/remove rules keep applying to all traffic:
+
+```
+    http option websockets
+    match request path "/j/*" forward to <director>
+    match request path "/o/*" forward to <director>
+    match request path "/v1/*" forward to <director>
+    match request path "/v1" forward to <director>
+```
+
+Path matching ignores the query string but is case-sensitive; anything else
+(including case variants) keeps falling through to httpd, which has no such
+files — fail closed to static.
+
+Privacy: delete `match url log` from both `httpp` and `tlsssl` (port-80
+hits log the same URLs before the redirect), and `match header log
+"Referer"` from both. This also ends URL-path logging for castor's other
+HTTPS vhosts: they share the protocol and per-vhost log control does not
+exist. That tradeoff is deliberate (see §2) and affects only the
+operator's own domains.
+
+httpd needs no change: room-id paths never reach it, so its `forwarded`
+access logs carry static paths only. It keeps serving the front door on
+127.0.0.1:8080 (the Hugo root itself is deployed separately).
+
+## 4. Caddy (self-host / container reference)
+
+Single proxy: the director serves the front door, the API and the
+WebSocket on one port, so one `reverse_proxy` covers everything.
+WebSocket upgrade and ACME are automatic. On castor this role belongs to
+relayd (§3); do not run Caddy there.
+
+```caddy
+bakery.andrath.nl {
+    reverse_proxy 127.0.0.1:7420 {
+        flush_interval -1
+    }
+    log {
+        output file /var/log/caddy/jam.log {
+            roll_size 50MiB
+            roll_keep 3
+            roll_keep_for 168h
+        }
+        # Goal: no request URI (it carries room and invite ids),
+        # no headers, masked IPs, 7-day retention via roll_keep_for.
+        # Syntax per the Caddy `log` directive docs; re-check on upgrade.
+        format filter {
+            fields {
+                request>uri delete
+                request>headers delete
+                request>remote_ip ip_mask 24 32
+                request>client_ip ip_mask 24 32
+            }
+            wrap json
+        }
+    }
+}
+```
+
+## 5. nginx (self-host reference)
+
+Reference-grade: follows the §2 table, not yet validated with `nginx -t`
+on a live host. Single proxy, like Caddy — one upstream, ACME excepted.
+WebSocket headers are sent unconditionally (the standard recipe; harmless
+on plain HTTPS).
+
+```nginx
+upstream director { server 127.0.0.1:7420; }
+
+# Access log WITHOUT request URIs (room ids) or Referer.
+log_format jam '$remote_addr - $remote_user [$time_local] '
+               '"$request_method - $status $body_bytes_sent" '
+               '"$http_user_agent"';
+
+server {
+    listen 443 ssl;
+    server_name bakery.andrath.nl;
+    ssl_certificate /etc/letsencrypt/live/bakery.andrath.nl/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/bakery.andrath.nl/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    access_log /var/log/nginx/jam.log jam;
+
+    location /.well-known/acme-challenge/ { root /var/www/acme; }
+
+    location / {
+        proxy_pass http://director;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+}
+```
+
+Serving the front door from a separate static root instead is also fine:
+keep the ACME exception, add `location /j/`, `/o/`, `/v1/` and exact
+`location = /v1` blocks with the same `proxy_*` lines, and point
+`location /` at the static root. The log format stays URI-free either way.
+
+## 6. Apache httpd (self-host reference)
+
+Same status as nginx: follows the §2 table, not yet validated with
+`apachectl configtest` on a live host. Needs `proxy`, `proxy_http`,
+`proxy_wstunnel` (2.4.47+ for `upgrade=`), `headers`, `ssl`, `rewrite`.
+Single proxy, like Caddy: everything except ACME goes to the director.
+
+```apache
+<VirtualHost *:443>
+    ServerName bakery.andrath.nl
+    SSLEngine on
+    SSLCertificateFile /etc/letsencrypt/live/bakery.andrath.nl/fullchain.pem
+    SSLCertificateKeyFile /etc/letsencrypt/live/bakery.andrath.nl/privkey.pem
+    SSLProtocol -all +TLSv1.2 +TLSv1.3
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    ProxyTimeout 600
+    ProxyPreserveHost On
+    # Access log WITHOUT request line (room ids) or Referer:
+    LogFormat "%h %l %u %t \"%m - %>s %b\" \"%{User-Agent}i\"" jam
+    CustomLog logs/jam.log jam
+
+    Alias /.well-known/acme-challenge /var/www/acme
+    <Directory /var/www/acme>Require all granted</Directory>
+    ProxyPass "/.well-known/" "!"
+
+    RewriteEngine On
+    RewriteCond %{HTTP:Upgrade} websocket [NC]
+    RewriteRule "^/v1(.*)$" "ws://127.0.0.1:7420/v1$1" [P]
+    ProxyPass "/" "http://127.0.0.1:7420/"
+    ProxyPassReverse "/" "http://127.0.0.1:7420/"
+</VirtualHost>
+```
+
+Same static-split option as nginx: keep the ACME exception, `ProxyPass`
+only `/j/`, `/o/`, `/v1/` (plus the `/v1` WebSocket rewrite) to the
+director, and point `DocumentRoot` at the static front door. The `LogFormat`
+stays URI-free either way.
+
+## 7. Verification (every proxy, every deploy)
+
+1. Route proof: `GET https://host/j/x` must answer with the director's
+   headers (`content-security-policy:` carrying `frame-ancestors 'none'`);
+   `GET https://host/` must answer with the front-door headers (director
+   or static server, depending on the split).
+2. A WebSocket handshake against `/v1` upgrades (101).
+3. ACME still green (the challenge path is untouched by the jam rules).
+4. Logs: no room id and no `Referer` anywhere in the proxy logs after a
+   test join carrying a canary room id.
+5. Timeouts: an idle WebSocket survives past 120 s.
+
+## 8. Known gaps
+
+- The director does not consume `X-Forwarded-For` yet (no `--trust-proxy`):
+  behind any proxy every connection still looks loopback, so per-IP quotas
+  and IP-based moderation cannot bite. Required before the M7 controls mean
+  anything on a proxied instance.
+- Caddy/nginx/Apache configs above are reference-grade, checked against
+  documentation rather than a live `caddy validate` / `nginx -t` /
+  `apachectl configtest`; relayd/httpd are validated against castor plus
+  man pages.
+- The Hugo front door itself (`/htdocs` on castor) is deployed separately.

@@ -920,6 +920,13 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
         cJSON_AddBoolToObject(robj,"lobby",1);
         cJSON_AddNumberToObject(robj,"lobby_idle_s",
             (double)(director_lobby_idle_us()/1000000u));
+        for (i=0;i<director_lobby_count();i++) {
+            if (!strcmp(director_lobby_room(i),room->id)) {
+                cJSON_AddStringToObject(robj,"lobby_name",
+                    director_lobby_name(i));
+                break;
+            }
+        }
     }
     cJSON_AddNumberToObject(robj,"epoch",(double)room->key_epoch);
     if (room->has_opk) {

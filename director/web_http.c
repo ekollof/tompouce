@@ -125,6 +125,29 @@ size_t director_web_metrics(char *out, size_t cap, const char *version,
     }
     return used;
 }
+/* Public lobby directory for named joins. Aggregate config only: names
+   and room ids are public by design, never members or keys. */
+size_t director_web_lobbies(char *out, size_t cap) {
+    static const char head[]="{\"lobbies\":[";
+    static const char tail[]="]}";
+    unsigned i, n=director_lobby_count();
+    int r;
+    size_t used=0;
+    if (!out || cap<2048) return 0;
+    r=snprintf(out+used,cap-used,"%s",head);
+    if (r<0 || (size_t)r>=cap-used) return 0;
+    used+=(size_t)r;
+    for (i=0;i<n;i++) {
+        r=snprintf(out+used,cap-used,
+            "%s{\"name\":\"%s\",\"room\":\"%s\"}",
+            i?",":"",director_lobby_name(i),director_lobby_room(i));
+        if (r<0 || (size_t)r>=cap-used) return 0;
+        used+=(size_t)r;
+    }
+    r=snprintf(out+used,cap-used,"%s",tail);
+    if (r<0 || (size_t)r>=cap-used) return 0;
+    return used+(size_t)r;
+}
 static const WebAsset *find_asset(const char *path) {
     unsigned i;
     for (i=0;i<sizeof(web_assets)/sizeof(web_assets[0]);i++)
@@ -277,6 +300,18 @@ int director_web_http(struct lws *wsi, enum lws_callback_reasons reason,
         }
         (void)send_bytes(wsi,(const unsigned char *)body,n,
             "text/plain; version=0.0.4",1);
+        return -1;
+    }
+    if (!strcmp(path,"/v1/lobbies")) {
+        char body[2048];
+        size_t n=director_web_lobbies(body,sizeof(body));
+        if (!n) {
+            lws_return_http_status(wsi,
+                HTTP_STATUS_INTERNAL_SERVER_ERROR,NULL);
+            return -1;
+        }
+        (void)send_bytes(wsi,(const unsigned char *)body,n,
+            "application/json",1);
         return -1;
     }
     if (strncmp(uri,"/j/",3)!=0 && strncmp(uri,"/o/",3)!=0)

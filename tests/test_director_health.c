@@ -1,17 +1,15 @@
-/* /healthz: aggregate counts only, bounded JSON, static table untouched.
-   The counting loop reads live room/session state, so the unit test
-   stubs the two state accessors and asserts the formatter, the bounds
-   and the routing; a live director proves the counts. */
+/* /healthz, /metrics, /v1/lobbies: aggregate data only, bounded JSON,
+   static table untouched. Room state comes from the real room.c
+   included below; a live director proves the per-request counts. */
 #include "../director/web_http.c"
+#include "../director/room.c"
+#include "../director/blob_store.c"
 #include "../director/rate_limits.c"
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-/* Linker stubs: the formatter and router under test never call these. */
-DirectorRoom *director_room_at(unsigned i) {
-    (void)i;
-    return NULL;
-}
+/* session.c owns live sessions; the formatter and router under test
+   never call into it. */
 unsigned director_session_count(void) {
     return 0;
 }
@@ -41,6 +39,26 @@ int main(void) {
     assert(!web_route("/metrics",&out) && !out);
     /* Room pages still route. */
     assert(web_route("/j/create",&out) && out);
+    /* Lobby directory lists configured names with rooms. */
+    {
+        char lbody[2048];
+        size_t ln;
+        /* No lobbies configured in this TU: empty list, valid JSON. */
+        ln=director_web_lobbies(lbody,sizeof(lbody));
+        assert(ln>0 && ln<sizeof(lbody));
+        assert(!strcmp(lbody,"{\"lobbies\":[]}"));
+        assert(director_lobby_add("oven","aaaaaaaaaaaaaaaaaaaaaaaaaa")==1);
+        assert(director_lobby_add("crust","mbrwwopp2isntkwmqcu6hvzhsm")==1);
+        ln=director_web_lobbies(lbody,sizeof(lbody));
+        assert(ln>0 && ln<sizeof(lbody));
+        assert(!strcmp(lbody,"{\"lobbies\":[{\"name\":\"oven\",\"room\":"
+            "\"aaaaaaaaaaaaaaaaaaaaaaaaaa\"},{\"name\":\"crust\",\"room\":"
+            "\"mbrwwopp2isntkwmqcu6hvzhsm\"}]}"));
+        assert(director_web_lobbies(lbody,16)==0);
+        assert(director_web_lobbies(NULL,sizeof(lbody))==0);
+        out=NULL;
+        assert(!web_route("/v1/lobbies",&out) && !out);
+    }
     /* Metrics formatter: exact shape, all six kinds, no ids or names. */
     {
         char mbody[2048];

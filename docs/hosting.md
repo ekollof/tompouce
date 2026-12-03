@@ -153,18 +153,20 @@ restart the director with them):
 ```
 tompouce-director --listen 127.0.0.1:7420 \
   --state-dir /var/lib/tompouce-director \
-  --lobby zjyvrutwenxlbn4tg7vm5ltlz4 \
-  --lobby fzeox4piiu52iat4d45cptoggm \
-  --lobby 6sln23hpc3wi2sbdtova463jza \
-  --lobby im4sbpg6g6mkhszgtqa3tf5wne \
+  --lobby oven=zjyvrutwenxlbn4tg7vm5ltlz4 \
+  --lobby crust=fzeox4piiu52iat4d45cptoggm \
+  --lobby crumb=6sln23hpc3wi2sbdtova463jza \
+  --lobby hearth=im4sbpg6g6mkhszgtqa3tf5wne \
   --lobby-idle 300
 ```
 
-`--lobby ROOMID` is repeatable (max 8, 26-char base32 with zero pad
-bits — the strict form in §7.1, which the installer and the join
-validation enforce); `--lobby-idle SECONDS` is the empty-room reset
-timeout (default 300, 60–86400). Lobbies are plaintext and reset when
-empty and idle — see §18.5 before exposing them.
+`--lobby [NAME=]ROOMID` is repeatable (max 8; bare ids auto-name
+`lobby-N`). Names are 1–32 lowercase `[a-z0-9-]` chars and show up in
+`joined.lobby_name` plus the public `GET /v1/lobbies` directory, so
+clients can offer named joins. ROOMID is a 26-char base32 id with zero
+pad bits — the strict form in §7.1; `--lobby-idle SECONDS` is the
+empty-room reset timeout (default 300, 60–86400). Lobbies are plaintext
+and reset when empty and idle — see §18.5 before exposing them.
 
 `--service` takes `systemd`, `systemd-user`, `openbsd`, `freebsd`,
 `sysv` or `none` (`auto` picks by platform; a non-root Linux install

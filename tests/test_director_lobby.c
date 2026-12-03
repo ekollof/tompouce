@@ -24,23 +24,39 @@ static void fill_ids(char out[8][27]) {
     }
 }
 int main(void) {
-    /* Id validation: strict base32 (zero pad bits), deduped, capped. */
-    assert(director_lobby_add(L1)==1);
-    assert(director_lobby_add(L1)==1);
-    assert(director_lobby_add("short")==0);
-    assert(director_lobby_add("AAAAAAAAAAAAAAAAAAAAAAAAAA")==0);
-    assert(director_lobby_add("00000000000000000000000000")==0);
-    assert(director_lobby_add("aaaaaaaaaaaaaaaaaaaaaaaaa!")==0);
-    assert(director_lobby_add("aaaaaaaaaaaaaaaaaaaaaaaaaab")==0);
-    assert(director_lobby_add(NULL)==0);
+    /* Id and name validation: strict base32 with zero pad bits, sane
+       lowercase names, deduped ids and names, capped. */
+    assert(director_lobby_add("lobby-a",L1)==1);
+    assert(director_lobby_add("lobby-a",L1)==1);
+    assert(director_lobby_add("other",L1)==0);
+    assert(director_lobby_add("",L1)==0);
+    assert(director_lobby_add("Bad Name!",L1)==0);
+    assert(director_lobby_add("ok",NULL)==0);
+    assert(director_lobby_add(NULL,L1)==0);
+    assert(director_lobby_add("ok","short")==0);
+    assert(director_lobby_add("ok","AAAAAAAAAAAAAAAAAAAAAAAAAA")==0);
+    assert(director_lobby_add("ok","00000000000000000000000000")==0);
+    assert(director_lobby_add("ok","aaaaaaaaaaaaaaaaaaaaaaaaaa")==0);
+    assert(director_lobby_add("ok","aaaaaaaaaaaaaaaaaaaaaaaaa!")==0);
+    assert(director_lobby_add("ok","aaaaaaaaaaaaaaaaaaaaaaaaaab")==0);
     {
         char ids[8][27];
         unsigned i;
+        char name[16];
         fill_ids(ids);
         /* L1 already takes one slot; seven more fill the table. */
-        for (i=1;i<8;i++) assert(director_lobby_add(ids[i])==1);
+        for (i=1;i<8;i++) {
+            snprintf(name,sizeof(name),"lobby-%u",i+1);
+            assert(director_lobby_add(name,ids[i])==1);
+        }
         /* ids[0] is valid but the table is full. */
-        assert(director_lobby_add(ids[0])==0);
+        assert(director_lobby_add("full",ids[0])==0);
+        /* Accessors serve the /v1/lobbies endpoint. */
+        assert(director_lobby_count()==8);
+        assert(!strcmp(director_lobby_name(0),"lobby-a"));
+        assert(!strcmp(director_lobby_room(0),L1));
+        assert(director_lobby_name(8)==NULL);
+        assert(director_lobby_room(8)==NULL);
     }
     /* Reset wipes dynamic state but keeps the live slot. */
     {

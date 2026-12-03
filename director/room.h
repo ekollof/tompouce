@@ -206,9 +206,13 @@ int director_lobby_idle_due(const DirectorRoom *room, uint64_t now_us,
     uint64_t idle_us);
 void director_room_reset_lobby(DirectorRoom *room, uint64_t now_us);
 #define DIRECTOR_LOBBIES_MAX 8
-int director_lobby_add(const char *id);
+#define DIRECTOR_LOBBY_NAME_MAX 32
+int director_lobby_add(const char *name, const char *id);
 void director_lobby_set_idle(uint64_t idle_us);
 uint64_t director_lobby_idle_us(void);
+unsigned director_lobby_count(void);
+const char *director_lobby_name(unsigned i);
+const char *director_lobby_room(unsigned i);
 int director_room_is_lobby_id(const char *id);
 void director_lobbies_reconcile(uint64_t now_us);
 /* Member slots: 0..members-1, stable while used. */

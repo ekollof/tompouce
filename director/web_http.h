@@ -12,6 +12,10 @@ size_t director_web_health(char *out, size_t cap, unsigned rooms,
 size_t director_web_metrics(char *out, size_t cap, const char *version,
     uint64_t uptime_s, unsigned rooms, unsigned members,
     unsigned connections, const uint64_t *drops);
+/* Public lobby directory: configured names with room ids, for clients
+   to offer named joins. Names are operator config from the same strict
+   charset as the id grammar, so no escaping is needed. */
+size_t director_web_lobbies(char *out, size_t cap);
 int director_web_http(struct lws *wsi, enum lws_callback_reasons reason,
     void *in, size_t len);
 #endif

@@ -144,10 +144,29 @@ void director_room_reset_lobby(DirectorRoom *room, uint64_t now_us) {
    member has left and the room idles past lobby_idle_us (default 5 min).
    The sweep never destroys them, only resets; auth stays open. */
 #define DIRECTOR_LOBBIES_MAX 8
+#define DIRECTOR_LOBBY_NAME_MAX 32
 static char lobby_ids[DIRECTOR_LOBBIES_MAX][27];
+static char lobby_names[DIRECTOR_LOBBIES_MAX][DIRECTOR_LOBBY_NAME_MAX+1];
 static unsigned n_lobbies=0;
 static uint64_t lobby_idle_us=300u*1000000u;
-int director_lobby_add(const char *id) {
+/* Lobby display names are operator config, matched to the same strict
+   id grammar clients enforce. Lowercase ASCII so /join <name> works
+   without quoting and JSON needs no escaping. */
+static int lobby_name_ok(const char *name) {
+    size_t i, n;
+    if (!name) return 0;
+    n=strlen(name);
+    if (!n || n>DIRECTOR_LOBBY_NAME_MAX) return 0;
+    if (!((name[0]>='a' && name[0]<='z') ||
+            (name[0]>='0' && name[0]<='9'))) return 0;
+    for (i=1;i<n;i++) {
+        char c=name[i];
+        if (!((c>='a' && c<='z') || (c>='0' && c<='9') || c=='-'))
+            return 0;
+    }
+    return 1;
+}
+int director_lobby_add(const char *name, const char *id) {
     uint8_t raw[16];
     size_t outlen=0;
     unsigned i;
@@ -157,12 +176,28 @@ int director_lobby_add(const char *id) {
     if (!cp_b32_decode(id,raw,sizeof(raw),&outlen) || outlen!=sizeof(raw))
         return 0;
     sodium_memzero(raw,sizeof(raw));
-    for (i=0;i<n_lobbies;i++)
-        if (!strcmp(lobby_ids[i],id)) return 1;
+    if (!lobby_name_ok(name)) return 0;
+    for (i=0;i<n_lobbies;i++) {
+        if (!strcmp(lobby_ids[i],id))
+            return !strcmp(lobby_names[i],name);
+        if (!strcmp(lobby_names[i],name)) return 0;
+    }
     if (n_lobbies>=DIRECTOR_LOBBIES_MAX) return 0;
     memcpy(lobby_ids[n_lobbies],id,27);
+    memcpy(lobby_names[n_lobbies],name,strlen(name)+1);
     n_lobbies++;
     return 1;
+}
+unsigned director_lobby_count(void) {
+    return n_lobbies;
+}
+const char *director_lobby_name(unsigned i) {
+    if (i>=n_lobbies) return NULL;
+    return lobby_names[i];
+}
+const char *director_lobby_room(unsigned i) {
+    if (i>=n_lobbies) return NULL;
+    return lobby_ids[i];
 }
 void director_lobby_set_idle(uint64_t idle_us) {
     if (idle_us) lobby_idle_us=idle_us;

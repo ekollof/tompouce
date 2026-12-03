@@ -146,8 +146,11 @@ static void usage(const char *program) {
         "  --insecure-lan      allow plaintext on a non-loopback bind (warns\n"
         "                      every minute; intended for explicit LAN mode)\n"
         "  --allow-plaintext   accept binary frames with the plaintext bit\n"
-        "  --lobby ROOMID      public lobby room (26-char base32 id, always\n"
-        "                      live, open auth, plaintext; repeatable, max 8)\n"
+        "  --lobby [NAME=]ROOMID  public lobby room: open auth, plaintext,\n"
+        "                      always live, reset when empty and idle\n"
+        "                      (repeatable, max 8; NAME defaults to\n"
+        "                      lobby-N, 1-32 lowercase [a-z0-9-]; ROOMID\n"
+        "                      is a 26-char base32 id with zero pad bits)\n"
         "  --lobby-idle SECONDS\n"
         "                      wipe an empty lobby after this long idle\n"
         "                      (default 300, min 60, max 86400)\n"
@@ -263,9 +266,26 @@ int main(int argc, char **argv) {
             continue;
         }
         if (!strcmp(argv[i],"--lobby") && i+1<argc) {
-            if (!director_lobby_add(argv[++i])) {
-                fprintf(stderr,"tompouce-director: bad --lobby id "
-                    "(26-char base32, max 8)\n");
+            const char *arg=argv[++i], *eq=strchr(arg,'=');
+            char name[DIRECTOR_LOBBY_NAME_MAX+1];
+            const char *id=arg;
+            if (eq) {
+                size_t nlen=(size_t)(eq-arg);
+                if (!nlen || nlen>DIRECTOR_LOBBY_NAME_MAX) {
+                    fprintf(stderr,"tompouce-director: bad --lobby name\n");
+                    return 1;
+                }
+                memcpy(name,arg,nlen);
+                name[nlen]=0;
+                id=eq+1;
+            } else {
+                snprintf(name,sizeof(name),"lobby-%u",
+                    director_lobby_count()+1);
+            }
+            if (!director_lobby_add(name,id)) {
+                fprintf(stderr,"tompouce-director: bad --lobby "
+                    "[NAME=]id (name 1-32 [a-z0-9-], id 26-char base32, "
+                    "max %d)\n",DIRECTOR_LOBBIES_MAX);
                 return 1;
             }
             continue;

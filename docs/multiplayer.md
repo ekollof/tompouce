@@ -3291,10 +3291,12 @@ so encryption would protect nothing; treat everything played there as
 public. Clients must warn before joining (TUI notice on the `lobby`
 flag, web banner, and the warning on the bakery lobby list below).
 
-- **Identity.** `--lobby ROOMID` (repeatable, max 8) marks a room id as
-  a lobby; `--lobby-idle SECONDS` sets the empty-room reset timeout
-  (default 300, min 60, max 86400). Lobbies are created at startup and
-  re-created on demand, so they are always joinable.
+- **Identity.** `--lobby [NAME=]ROOMID` (repeatable, max 8) marks a room
+  id as a lobby. Names are lowercase `[a-z0-9-]` (max 32 chars) for
+  TUI/URL use; bare `--lobby ROOMID` auto-names `lobby-N`. The name
+  travels in `joined` (`lobby_name`) and the public `GET /v1/lobbies`
+  directory (`{"lobbies":[{"name","room"}]}`) so clients can offer
+  named joins without hardcoding ids.
 - **Open auth.** A signed `auth` with only `room` and `pk`/`sig` joins
   as a plain editor; no owner proof, no invite, no admission key.
   `owner: true` on a lobby id is rejected (`lobbies have no owner`),
@@ -3303,21 +3305,24 @@ flag, web banner, and the warning on the bakery lobby list below).
   refused by the existing owner-only gates.
 - **Reset.** When the last member has left (explicit leave, or a bare
   disconnect — lobby membership is ephemeral and carries no resume) and
-  the room then idles past the lobby timeout, the director wipes slots,
+  the room then idles past the lobby timeout (`--lobby-idle SECONDS`,
+  default 300, min 60, max 86400), the director wipes slots,
   invites and pending state and restarts the room empty under the same
   id. The lobby slot itself is never reaped. Restarts wipe lobby
   content the same way.
-- **Protocol.** `joined.room` carries `e2e: 0`, `lobby: true` and
-  `lobby_idle_s`. `e2e: 0` tells the client to send plaintext frames,
-  which the director accepts in lobbies without the global
-  `--allow-plaintext` (still refused everywhere else).
+- **Protocol.** `joined.room` carries `e2e: 0`, `lobby: true`,
+  `lobby_name` and `lobby_idle_s`. `e2e: 0` tells the client to send
+  plaintext frames, which the director accepts in lobbies without the
+  global `--allow-plaintext` (still refused everywhere else).
 - **Abuse.** Public by design: flooding is rate-limited per member, but
   anyone may join and play anything. The operator's recourse is the
   reset (empty rooms self-clean in minutes) or rotating the lobby ids.
 - **The four bakery lobbies** (also listed on the site with the same
-  warning): `zjyvrutwenxlbn4tg7vm5ltlz4`,
-  `fzeox4piiu52iat4d45cptoggm`, `6sln23hpc3wi2sbdtova463jza`,
-  `im4sbpg6g6mkhszgtqa3tf5wne`.
+  warning), all with the 5-minute reset:
+  `oven` = `zjyvrutwenxlbn4tg7vm5ltlz4`,
+  `crust` = `fzeox4piiu52iat4d45cptoggm`,
+  `crumb` = `6sln23hpc3wi2sbdtova463jza`,
+  `hearth` = `im4sbpg6g6mkhszgtqa3tf5wne`.
 
 ## 19. Milestones and acceptance criteria
 

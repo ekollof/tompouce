@@ -37,6 +37,15 @@ door on httpd.
 - **TLS**: 1.2+ with 1.3 preferred, HSTS, automatic ACME certificates.
 - **No TLS-terminating third party** (CDN/"proxy" mode) in front of the
   public instance: it could serve altered pages and sees metadata (T20).
+- **Pass the director's response headers through unchanged** — especially
+  `Content-Security-Policy`. The director sets its own strict policy on
+  every response (with `script-src 'self' 'wasm-unsafe-eval'` and
+  `connect-src 'self'`, which the jam pages need). Browsers enforce *all*
+  policies present, so a proxy that sets, replaces or appends a second
+  `Content-Security-Policy` on proxied paths can only break pages — same
+  for any `<meta http-equiv>` policy in served HTML (see §3). Only add
+  headers the director does not set itself (HSTS, X-Frame-Options and
+  friends, as in the examples below).
 
 ## 3. OpenBSD relayd + httpd (castor reference)
 
@@ -284,6 +293,11 @@ relayd (§3); do not run Caddy there.
 bakery.andrath.nl {
     reverse_proxy 127.0.0.1:7420 {
         flush_interval -1
+        # Pass the director's response headers through untouched. In
+        # particular do NOT add a `header Content-Security-Policy ...`
+        # rule here: Caddy would replace the director's policy and the
+        # jam pages would break (see §2). HSTS and friends are safe:
+        # header Strict-Transport-Security "max-age=31536000; includeSubDomains"
     }
     log {
         output file /var/log/caddy/jam.log {
@@ -329,6 +343,10 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/bakery.andrath.nl/privkey.pem;
     ssl_protocols TLSv1.2 TLSv1.3;
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    # Do NOT add_header Content-Security-Policy on proxied locations:
+    # nginx would send it *alongside* the director's own policy and
+    # browsers enforce both (see §2). The static-root variant below is
+    # the only place a CSP belongs — the §3 static policy.
     access_log /var/log/nginx/jam.log jam;
 
     location /.well-known/acme-challenge/ { root /var/www/acme; }
@@ -351,6 +369,8 @@ Serving the front door from a separate static root instead is also fine:
 keep the ACME exception, add `location /j/`, `/o/`, `/v1/` and exact
 `location = /v1` blocks with the same `proxy_*` lines, and point
 `location /` at the static root. The log format stays URI-free either way.
+A static root takes the §3 static CSP (header plus the `<meta>` sync
+note there); the proxied locations never take one.
 
 ## 7. Apache httpd (self-host reference)
 
@@ -367,6 +387,11 @@ Single proxy, like Caddy: everything except ACME goes to the director.
     SSLCertificateKeyFile /etc/letsencrypt/live/bakery.andrath.nl/privkey.pem
     SSLProtocol -all +TLSv1.2 +TLSv1.3
     Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    # No Header set/add Content-Security-Policy here: `set` would replace
+    # the director's own policy and `add` would stack a second one —
+    # browsers enforce both, so either breaks the jam pages (see §2).
+    # The static-split DocumentRoot below is the only place that takes
+    # the §3 static policy.
     ProxyTimeout 600
     ProxyPreserveHost On
     # Access log WITHOUT request line (room ids) or Referer:
@@ -388,7 +413,8 @@ Single proxy, like Caddy: everything except ACME goes to the director.
 Same static-split option as nginx: keep the ACME exception, `ProxyPass`
 only `/j/`, `/o/`, `/v1/` (plus the `/v1` WebSocket rewrite) to the
 director, and point `DocumentRoot` at the static front door. The `LogFormat`
-stays URI-free either way.
+stays URI-free either way. A static `DocumentRoot` takes the §3 static
+CSP (header plus the `<meta>` sync note there); the proxied paths never do.
 
 ## 8. Verification (every proxy, every deploy)
 
@@ -399,6 +425,9 @@ stays URI-free either way.
    or static server, depending on the split). (`/j/x` 404s without those
    headers — that only proves *something* answered, so use the valid
    room form for the header proof.)
+   Exactly one `content-security-policy` header must be present on every
+   response: two means the proxy stacked its own onto the director's
+   (or a page meta contradicts the header) and browsers enforce both.
    Uptime check: `GET https://host/healthz` returns 200 with JSON status
    (`{"status":"ok","rooms":N,"members":N,"connections":N}` — aggregate
    counts, no ids or names). `GET https://host/metrics` returns 200

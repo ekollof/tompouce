@@ -332,6 +332,45 @@ static void test_completion(void) {
     assert(completion.count>1 && strstr(status_msg,"Tab cycles"));
     completion_setup("note(60).slo",-1); assert(editor_complete(0,1)); vi_expect("note(60).slow");
 }
+static void feed_paste(const char *text) {
+    /* Bracketed-paste framing as the main loop sees it: the opener was
+       already consumed into key 2101, so only the body plus the
+       \033[201~ closer go through. */
+    char framed[256];
+    assert(strlen(text)+6 < sizeof(framed));
+    snprintf(framed,sizeof(framed),"%s\033[201~",text);
+    terminal_push_bytes(framed);
+}
+static void test_prompt_paste(void) {
+    /* F2 prompt (input_mode 1) receives pastes instead of dropping them. */
+    input_mode=1; search_mode=0; file_mode=0; pane_focus=0; show_viz=0;
+    input_len=0; input_buf[0]=0;
+    feed_paste("hello world");
+    read_paste();
+    assert(input_len==11 && !strcmp(input_buf,"hello world"));
+    /* Newlines collapse: the prompt is a single line, Enter means submit. */
+    input_mode=1; input_len=0; input_buf[0]=0;
+    feed_paste("a\nb");
+    read_paste();
+    assert(!strcmp(input_buf,"a b"));
+    /* Truncation at capacity, with a notice. */
+    input_mode=1; search_mode=0; file_mode=0; pane_focus=0; show_viz=0;
+    memset(input_buf,'x',AI_PROMPT_MAX-1); input_buf[AI_PROMPT_MAX-1]=0;
+    input_len=AI_PROMPT_MAX-1;
+    feed_paste("abcdef");
+    read_paste();
+    assert(input_len==AI_PROMPT_MAX);
+    assert(!strncmp(input_buf+AI_PROMPT_MAX-1,"a",1));
+    assert(strstr(status_msg,"paste truncated"));
+    /* Command line (input_mode 2, opened with :) appends the same way,
+       with the full buffer as its cap. */
+    input_mode=2; search_mode=0; file_mode=0; pane_focus=0; show_viz=0;
+    input_len=0; input_buf[0]=0;
+    feed_paste(":join ");
+    read_paste();
+    assert(!strcmp(input_buf,":join "));
+    input_mode=0; input_len=0; input_buf[0]=0;
+}
 static void test_commands(void) {
     char root[]="/tmp/tompouce-ex-XXXXXX", file[1024], missing[1024], saved[1024];
     assert(mkdtemp(root));
@@ -846,6 +885,7 @@ int main(void) {
     test_vi_motions();
     test_completion();
     test_commands();
+    test_prompt_paste();
     test_reference_browser();
     test_tutor_copy();
     test_file_load_picker();

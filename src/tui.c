@@ -6378,6 +6378,23 @@ static void read_paste(void) {
     if (!overflow && matched == 6 && search_mode && !strchr(text,'\n') && n <= 240) {
         snprintf(search_buf,sizeof(search_buf),"%s",text); search_len = (int)n;
         search_sel = 0; search_dirty = 1;
+    } else if (!overflow && matched == 6 && input_mode && !search_mode && !file_mode && !pane_focus) {
+        /* F2 prompt / : command line: append, truncating at the same
+           capacity the typing path uses. Newlines become spaces: the
+           prompt is a single line, and Enter already means submit. */
+        size_t lim=input_mode==2 ||
+            !strncmp(input_buf,"/join ",6) ||
+            !strncmp(input_buf,":join ",6) ||
+            !strncmp(input_buf,"/collab join ",13)?
+            sizeof(input_buf)-1:(size_t)AI_PROMPT_MAX;
+        size_t room=lim>(size_t)input_len?lim-(size_t)input_len:0;
+        size_t take=n<room?n:room;
+        size_t i;
+        for (i=0;i<take;i++)
+            input_buf[input_len++]=(char)(text[i]=='\n'?' ':text[i]);
+        input_buf[input_len]=0;
+        if (take<n)
+            snprintf(status_msg,sizeof(status_msg),"paste truncated");
     } else if (!overflow && matched == 6 && !input_mode && !search_mode && !file_mode && !pane_focus) {
         int a = editor_offset(cur_line, cur_col), b = a;
         if (sel_active) selection_bounds(&a, &b);

@@ -54,6 +54,7 @@ typedef struct {
     int blob_store;
 } DirectorConfig;
 void director_sessions_init(void);
+unsigned director_session_count(void);
 DirectorSession *director_session_create(struct lws *wsi);
 void director_session_free(DirectorSession *session);
 DirectorSession *director_session_lookup(struct lws *wsi);

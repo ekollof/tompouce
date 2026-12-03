@@ -28,6 +28,11 @@ void director_sessions_init(void) {
     session_count=0;
     recent_pos=0;
 }
+/* Open transports (pre- and post-auth). Aggregate count only; the
+   health endpoint reports it without exposing who is connected. */
+unsigned director_session_count(void) {
+    return session_count;
+}
 DirectorSession *director_session_create(struct lws *wsi) {
     DirectorSession *session;
     unsigned i;

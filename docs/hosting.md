@@ -145,8 +145,9 @@ cmake --build build --target tompouce-director
 curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:7420/j/create
 # 200 once the director runs with the loopback listen below.
 curl -s http://127.0.0.1:7420/healthz
-# {"status":"ok"} — constant public response for uptime monitoring.
-# (`/metrics` is still a planned Phase 6 endpoint, not yet served.)
+# {"status":"ok","rooms":0,"members":0,"connections":0} — aggregate counts
+# only, no ids or names. (`/metrics` is still a planned Phase 6 endpoint,
+# not yet served.)
 ```
 
 There is no config-file system yet (TODO): the director is configured
@@ -360,8 +361,9 @@ stays URI-free either way.
    or static server, depending on the split). (`/j/x` 404s without those
    headers — that only proves *something* answered, so use the valid
    room form for the header proof.)
-   Uptime check: `GET https://host/healthz` returns 200 with the constant
-   body `{"status":"ok"}`.
+   Uptime check: `GET https://host/healthz` returns 200 with JSON status
+   (`{"status":"ok","rooms":N,"members":N,"connections":N}` — aggregate
+   counts, no ids or names).
 2. A WebSocket handshake against `/v1` upgrades (101).
 3. ACME still green (the challenge path is untouched by the jam rules).
 4. Logs: no room id and no `Referer` anywhere in the proxy logs after a

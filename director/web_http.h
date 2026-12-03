@@ -1,11 +1,14 @@
 #ifndef DIRECTOR_WEB_HTTP_H
 #define DIRECTOR_WEB_HTTP_H
 #include <libwebsockets.h>
+#include <stddef.h>
 /* Static Jam web pages embedded in the director (§6.4). Serves /j/<room>,
    /j/create, /j/owner and the /j/dist/ files with the full CSP header set,
-   plus the constant public /healthz response. Returns
+   plus the /healthz aggregate-counts JSON. Returns
    0 when the path is not a web-collab route so the blob endpoint can
    handle its own paths. */
+size_t director_web_health(char *out, size_t cap, unsigned rooms,
+    unsigned members, unsigned connections);
 int director_web_http(struct lws *wsi, enum lws_callback_reasons reason,
     void *in, size_t len);
 #endif

@@ -3242,7 +3242,8 @@ overrides of the §18.3 self-hosted defaults above):
 - **Packaging:** the container from §18.2 or the systemd unit from §18.1,
   behind a proxy from `docs/hosting.md` (on castor: relayd+httpd via Salt).
   Run as `DynamicUser`, read-only filesystem, no capabilities.
-- **Health and metrics:** `GET /healthz` (public, constant response) and
+- **Health and metrics:** `GET /healthz` (public JSON status with
+  aggregate counts only: rooms, members, connections) and
   `/metrics` (Prometheus text, bound to loopback only): rooms, members,
   connections, eval rate, rate-limit drops by type, PoW difficulty, store
   bytes, event-loop lag, rejected plaintext frames.

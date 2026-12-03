@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 static int failures=0;
 static void check(int ok, const char *what, int line) {
     if (!ok) {
@@ -106,6 +107,20 @@ int main(void) {
         for (i=0;i<10;i++) n+=allowed(&r,RL_INVITE,0);
         CHECK(n==10,"invite burst 10");
         CHECK(!allowed(&r,RL_INVITE,0),"invite 11th denied");
+    }
+    /* Drop counters: only over-limit frames count, per kind. */
+    {
+        RateState r;
+        int i;
+        uint64_t before=rl_drops_total(RL_PROFILE);
+        rl_init(&r,0);
+        CHECK(rl_drops_total(RL_PROFILE)==before,"no drops yet");
+        for (i=0;i<2;i++) CHECK(allowed(&r,RL_PROFILE,0),"profile burst");
+        CHECK(!allowed(&r,RL_PROFILE,0),"profile over");
+        CHECK(rl_drops_total(RL_PROFILE)==before+1,"one profile drop");
+        CHECK(rl_drops_total((RateKind)99)==0,"bad kind reads zero");
+        CHECK(!strcmp(rl_kind_name(RL_PING),"ping"),"ping label");
+        CHECK(!strcmp(rl_kind_name(RL_NKINDS),"unknown"),"unknown label");
     }
     /* Error replies are throttled to one per second. */
     {

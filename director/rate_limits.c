@@ -1,4 +1,24 @@
 #include "rate_limits.h"
+/* Process-wide drop counters for /metrics. Aggregate only: no member,
+   room or address is recorded, only the kind that was over limit.
+   Single-threaded event loop, no atomics needed. */
+static uint64_t rl_drop_total[RL_NKINDS];
+uint64_t rl_drops_total(RateKind kind) {
+    if (kind<0 || kind>=RL_NKINDS) return 0;
+    return rl_drop_total[kind];
+}
+const char *rl_kind_name(RateKind kind) {
+    switch (kind) {
+    case RL_EVAL: return "eval";
+    case RL_TEMPO: return "tempo";
+    case RL_PING: return "ping";
+    case RL_PROFILE: return "profile";
+    case RL_MSG: return "msg";
+    case RL_INVITE: return "invite";
+    case RL_NKINDS: break;
+    }
+    return "unknown";
+}
 static void rl_params(RateKind kind, double *rate, double *burst) {
     switch (kind) {
     case RL_EVAL:
@@ -69,6 +89,7 @@ int rl_check(RateState *r, RateKind kind, uint64_t now_us, int *close_conn) {
         r->tokens[kind]-=1.0;
         return 1;
     }
+    rl_drop_total[kind]++;
     if (!r->over_set) {
         r->over_since_us=now_us;
         r->over_set=1;

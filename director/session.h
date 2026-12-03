@@ -3,6 +3,8 @@
 #include "room.h"
 #include <stddef.h>
 #include <stdint.h>
+/* Single binary version string, reported by --version and /metrics. */
+#define DIRECTOR_VERSION "0.1.0"
 struct lws;
 /* Per-connection state. The room layer never sees sockets; this layer
    never interprets sealed payloads. */
@@ -55,6 +57,7 @@ typedef struct {
 } DirectorConfig;
 void director_sessions_init(void);
 unsigned director_session_count(void);
+uint64_t director_uptime_s(void);
 DirectorSession *director_session_create(struct lws *wsi);
 void director_session_free(DirectorSession *session);
 DirectorSession *director_session_lookup(struct lws *wsi);

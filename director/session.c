@@ -14,6 +14,8 @@
 #define DIRECTOR_NAME_MAX 128
 static DirectorSession *sessions[DIRECTOR_SESSIONS_MAX];
 static unsigned session_count=0;
+/* Monotonic start time for the uptime gauge, captured at init. */
+static uint64_t start_us=0;
 /* Recent evals for ack relay: eval_seq -> author member id. */
 #define DIRECTOR_RECENT_EVALS 64
 static struct {
@@ -26,7 +28,13 @@ void director_sessions_init(void) {
     memset(sessions,0,sizeof(sessions));
     memset(recent_evals,0,sizeof(recent_evals));
     session_count=0;
+    start_us=director_now_us();
     recent_pos=0;
+}
+/* Monotonic start time for the uptime gauge. */
+uint64_t director_uptime_s(void) {
+    uint64_t now=director_now_us();
+    return start_us && now>=start_us ? (now-start_us)/1000000u : 0;
 }
 /* Open transports (pre- and post-auth). Aggregate count only; the
    health endpoint reports it without exposing who is connected. */

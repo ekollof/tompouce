@@ -15,7 +15,6 @@
 #include <stdlib.h>
 #include <string.h>
 #define DIRECTOR_DEFAULT_PORT 7420
-#define DIRECTOR_VERSION "0.1.0"
 #define DIRECTOR_SOURCE "https://github.com/ekollof/tompouce"
 static volatile int stop_service=0;
 static DirectorConfig config;

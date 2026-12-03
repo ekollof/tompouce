@@ -37,4 +37,6 @@ int rl_check(RateState *r, RateKind kind, uint64_t now_us, int *close_conn);
    keep error storms from becoming an amplifier. Updates *last_err_us on
    true. */
 int rl_error_ok(uint64_t *last_err_us, uint64_t now_us);
+uint64_t rl_drops_total(RateKind kind);
+const char *rl_kind_name(RateKind kind);
 #endif

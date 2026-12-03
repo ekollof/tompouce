@@ -977,7 +977,7 @@ client (through libcurl) before a WebSocket exists.
 | `GET /v1/codes/<code>` | Returns the passphrase-wrapped invite `{w, kdf, room}` for a join code (§14.4). Unknown codes return an indistinguishable decoy. |
 | `GET /v1/invites/<id>` | Returns `{state:"ok"|"expired"|"revoked"|"exhausted"|"unknown", role, expires}` so the landing page can say whether a link is still good. |
 | `GET /`, `/j/<room>`, `/o/<room>`, `/assets/*` | The static web front end (§6.4). |
-| `GET /healthz`, `/metrics` | Ops (§18.4). `/metrics` binds to loopback only. |
+| `GET /healthz`, `/metrics` | Public ops (§18.4): aggregate counts only, no ids or names. |
 
 #### Director → client
 
@@ -3244,9 +3244,10 @@ overrides of the §18.3 self-hosted defaults above):
   Run as `DynamicUser`, read-only filesystem, no capabilities.
 - **Health and metrics:** `GET /healthz` (public JSON status with
   aggregate counts only: rooms, members, connections) and
-  `/metrics` (Prometheus text, bound to loopback only): rooms, members,
-  connections, eval rate, rate-limit drops by type, PoW difficulty, store
-  bytes, event-loop lag, rejected plaintext frames.
+  `GET /metrics` (public Prometheus text: uptime, the same gauges,
+  build version, per-kind rate-limit drops). Both carry no ids, names,
+  keys or addresses, and both send `Access-Control-Allow-Origin: *` so
+  split static front doors can read them cross-origin.
 - **Alerts:** event-loop lag above 50 ms for 5 minutes, rooms above 80% of the
   cap, store above 80% of disk, certificate expiry under 14 days, 5xx rate.
 - **Logging and privacy:** the director logs no room ids at info level, no

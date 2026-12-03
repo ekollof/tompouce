@@ -3,6 +3,7 @@
    Only a fixed allowlist of paths is served, with the full CSP header set
    and no-store on every response. No user input reaches a file path. */
 #include "web_http.h"
+#include "rate_limits.h"
 #include "room.h"
 #include "session.h"
 #include <stdio.h>
@@ -74,6 +75,56 @@ size_t director_web_health(char *out, size_t cap, unsigned rooms,
     if (n<0 || (size_t)n>=cap) return 0;
     return (size_t)n;
 }
+/* Prometheus text exposition. Same aggregate-only rule as /healthz:
+   counts and uptime, never ids, names, keys or addresses. The version
+   label comes from the build constant; anything outside a plain version
+   token fails closed so a future caller cannot inject metric lines. */
+size_t director_web_metrics(char *out, size_t cap, const char *version,
+    uint64_t uptime_s, unsigned rooms, unsigned members,
+    unsigned connections, const uint64_t *drops) {
+    static const char head[]=
+        "# HELP tompouce_uptime_seconds Seconds since the director started.\n"
+        "# TYPE tompouce_uptime_seconds counter\n"
+        "# HELP tompouce_rooms Active rooms.\n"
+        "# TYPE tompouce_rooms gauge\n"
+        "# HELP tompouce_members Members present across all rooms.\n"
+        "# TYPE tompouce_members gauge\n"
+        "# HELP tompouce_connections Open transports.\n"
+        "# TYPE tompouce_connections gauge\n"
+        "# HELP tompouce_build_info Director build version.\n"
+        "# TYPE tompouce_build_info gauge\n"
+        "# HELP tompouce_rate_limit_drops_total Dropped frames by rate-limit kind.\n"
+        "# TYPE tompouce_rate_limit_drops_total counter\n";
+    int n, k;
+    size_t used=0;
+    if (!out || !version || !drops || cap<2048) return 0;
+    for (k=0;version[k];k++) {
+        char c=version[k];
+        if (!((c>='0' && c<='9') || (c>='a' && c<='z') ||
+                (c>='A' && c<='Z') || c=='.' || c=='+' || c=='-'))
+            return 0;
+    }
+    n=snprintf(out+used,cap-used,
+        "%s"
+        "tompouce_uptime_seconds %llu\n"
+        "tompouce_rooms %u\n"
+        "tompouce_members %u\n"
+        "tompouce_connections %u\n"
+        "tompouce_build_info{version=\"%s\"} 1\n",
+        head,(unsigned long long)uptime_s,rooms,members,connections,
+        version);
+    if (n<0 || (size_t)n>=cap-used) return 0;
+    used+=(size_t)n;
+    for (k=0;k<RL_NKINDS;k++) {
+        n=snprintf(out+used,cap-used,
+            "tompouce_rate_limit_drops_total{kind=\"%s\"} %llu\n",
+            rl_kind_name((RateKind)k),
+            (unsigned long long)drops[k]);
+        if (n<0 || (size_t)n>=cap-used) return 0;
+        used+=(size_t)n;
+    }
+    return used;
+}
 static const WebAsset *find_asset(const char *path) {
     unsigned i;
     for (i=0;i<sizeof(web_assets)/sizeof(web_assets[0]);i++)
@@ -104,7 +155,7 @@ static int web_route(const char *uri, const WebAsset **out) {
     return *out!=NULL;
 }
 static int send_bytes(struct lws *wsi, const unsigned char *data,
-    size_t len, const char *type) {
+    size_t len, const char *type, int cors) {
     unsigned char buf[LWS_PRE+4096];
     unsigned char *p=buf+LWS_PRE, *end=buf+sizeof(buf);
     static const unsigned char csp[]=
@@ -117,10 +168,19 @@ static int send_bytes(struct lws *wsi, const unsigned char *data,
     static const unsigned char nosniff[]="nosniff";
     static const unsigned char permissions[]=
         "camera=(), microphone=(), geolocation=()";
+    static const unsigned char cors_header[]="access-control-allow-origin:";
+    static const unsigned char star[]="*";
     static const unsigned char type_header[]="content-type:";
     size_t sent=0;
-    if (lws_add_http_header_status(wsi,HTTP_STATUS_OK,&p,end) ||
-        lws_add_http_header_content_length(wsi,(lws_filepos_t)len,
+    if (lws_add_http_header_status(wsi,HTTP_STATUS_OK,&p,end))
+        return -1;
+    /* CORS only on the public aggregate endpoints (/healthz, /metrics),
+       whose bodies carry no per-room or per-user data. Never on pages,
+       assets or the JSON API. */
+    if (cors && lws_add_http_header_by_name(wsi,cors_header,
+            star,(int)(sizeof(star)-1),&p,end))
+        return -1;
+    if (lws_add_http_header_content_length(wsi,(lws_filepos_t)len,
             &p,end) ||
         lws_add_http_header_by_name(wsi,(const unsigned char *)"cache-control:",
             no_store,(int)(sizeof(no_store)-1),&p,end) ||
@@ -156,7 +216,20 @@ static int send_bytes(struct lws *wsi, const unsigned char *data,
     return lws_http_transaction_completed(wsi);
 }
 static int send_asset(struct lws *wsi, const WebAsset *asset) {
-    return send_bytes(wsi,asset->data,asset->len,asset->type);
+    return send_bytes(wsi,asset->data,asset->len,asset->type,0);
+}
+/* Shared room/member census for the status endpoints. */
+static void count_rooms_members(unsigned *rooms, unsigned *members) {
+    unsigned i, j;
+    *rooms=0;
+    *members=0;
+    for (i=0;i<DIRECTOR_ROOMS_MAX;i++) {
+        DirectorRoom *room=director_room_at(i);
+        if (!room || !room->used) continue;
+        (*rooms)++;
+        for (j=0;j<DIRECTOR_MEMBERS_MAX;j++)
+            *members+=(unsigned)room->members[j].used;
+    }
 }
 int director_web_http(struct lws *wsi, enum lws_callback_reasons reason,
     void *in, size_t len) {
@@ -171,15 +244,9 @@ int director_web_http(struct lws *wsi, enum lws_callback_reasons reason,
         return 0;
     if (!strcmp(path,"/healthz")) {
         char body[128];
-        unsigned rooms=0,members=0,i,j;
+        unsigned rooms=0,members=0;
         size_t n;
-        for (i=0;i<DIRECTOR_ROOMS_MAX;i++) {
-            DirectorRoom *room=director_room_at(i);
-            if (!room || !room->used) continue;
-            rooms++;
-            for (j=0;j<DIRECTOR_MEMBERS_MAX;j++)
-                members+=(unsigned)room->members[j].used;
-        }
+        count_rooms_members(&rooms,&members);
         n=director_web_health(body,sizeof(body),rooms,members,
             director_session_count());
         if (!n) {
@@ -188,7 +255,28 @@ int director_web_http(struct lws *wsi, enum lws_callback_reasons reason,
             return -1;
         }
         (void)send_bytes(wsi,(const unsigned char *)body,n,
-            "application/json");
+            "application/json",1);
+        return -1;
+    }
+    if (!strcmp(path,"/metrics")) {
+        char body[2048];
+        unsigned rooms=0,members=0;
+        uint64_t drops[RL_NKINDS];
+        int k;
+        size_t n;
+        count_rooms_members(&rooms,&members);
+        for (k=0;k<RL_NKINDS;k++)
+            drops[k]=rl_drops_total((RateKind)k);
+        n=director_web_metrics(body,sizeof(body),DIRECTOR_VERSION,
+            director_uptime_s(),rooms,members,
+            director_session_count(),drops);
+        if (!n) {
+            lws_return_http_status(wsi,
+                HTTP_STATUS_INTERNAL_SERVER_ERROR,NULL);
+            return -1;
+        }
+        (void)send_bytes(wsi,(const unsigned char *)body,n,
+            "text/plain; version=0.0.4",1);
         return -1;
     }
     if (strncmp(uri,"/j/",3)!=0 && strncmp(uri,"/o/",3)!=0)

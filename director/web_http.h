@@ -9,6 +9,9 @@
    handle its own paths. */
 size_t director_web_health(char *out, size_t cap, unsigned rooms,
     unsigned members, unsigned connections);
+size_t director_web_metrics(char *out, size_t cap, const char *version,
+    uint64_t uptime_s, unsigned rooms, unsigned members,
+    unsigned connections, const uint64_t *drops);
 int director_web_http(struct lws *wsi, enum lws_callback_reasons reason,
     void *in, size_t len);
 #endif

@@ -68,6 +68,8 @@ set/remove rules keep applying to all traffic:
     match request path "/o/*" forward to <director>
     match request path "/v1/*" forward to <director>
     match request path "/v1" forward to <director>
+    match request path "/healthz" forward to <director>
+    match request path "/metrics" forward to <director>
 ```
 
 Path matching ignores the query string but is case-sensitive; anything else
@@ -363,7 +365,9 @@ stays URI-free either way.
    room form for the header proof.)
    Uptime check: `GET https://host/healthz` returns 200 with JSON status
    (`{"status":"ok","rooms":N,"members":N,"connections":N}` — aggregate
-   counts, no ids or names).
+   counts, no ids or names). `GET https://host/metrics` returns 200
+   Prometheus text (same gauges plus uptime, build version, per-kind
+   rate-limit drops); both send `Access-Control-Allow-Origin: *`.
 2. A WebSocket handshake against `/v1` upgrades (101).
 3. ACME still green (the challenge path is untouched by the jam rules).
 4. Logs: no room id and no `Referer` anywhere in the proxy logs after a

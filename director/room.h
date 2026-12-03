@@ -74,6 +74,10 @@ typedef struct {
     uint32_t seq;
     uint16_t epoch;
     uint8_t kind;
+    /* Frame flags (only CP_BIN_FLAG_PLAINTEXT exists today). Sealed
+       rooms always store 0; lobbies store 1 so replays and late joins
+       decode the same way live relays do. */
+    uint8_t flags;
     /* Runtime-only arrival order. Persistence reload assigns fresh order;
        snapshot requests never survive a director restart. */
     uint64_t serial;
@@ -253,8 +257,8 @@ int director_room_has_delay(const DirectorRoom *room);
    1 on success, 0 on invalid input/allocation failure, -1 when the log is
    at its hard cap. Only kinds 1/4 enter the log. */
 int director_store_frame(DirectorRoom *room, unsigned slot, uint32_t member,
-    uint32_t seq, uint16_t epoch, uint8_t kind, const uint8_t *payload,
-    size_t len, int is_snapshot);
+    uint32_t seq, uint16_t epoch, uint8_t kind, uint8_t flags,
+    const uint8_t *payload, size_t len, int is_snapshot);
 int director_store_needs_snapshot(const DirectorRoom *room, unsigned slot);
 int director_store_begin_snapshot(DirectorRoom *room, unsigned slot,
     uint32_t member, const uint8_t pk[32], uint16_t epoch, uint64_t now_us);

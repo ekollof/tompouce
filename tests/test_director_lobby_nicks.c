@@ -1,8 +1,10 @@
-/* Lobby nick exchange: two concurrent bare-link clients must see each
-   other's nicks, not member-N fallbacks. Uses the real director binary
-   with --lobby plus throwaway openssl certificates (nothing committed);
-   each client runs in its own forked process with an isolated config
-   directory, mirroring two machines. */
+/* Lobby visibility end to end: two concurrent bare-link clients must
+   see each other's nicks (not member-N fallbacks), exchange a live doc
+   edit while both are joined, and a late joiner must still receive that
+   edit from the join replay after its author has left. Uses the real
+   director binary with --lobby plus throwaway openssl certificates
+   (nothing committed); each client runs in its own forked process with
+   an isolated config directory, mirroring two machines. */
 #include "collab.h"
 #include "collab_proto.h"
 #include <arpa/inet.h>
@@ -198,30 +200,12 @@ static void start_director(int port) {
     test_child=pid;
     wait_tcp(port);
 }
-/* Child process: one lobby client. Joins with nick `self`, waits for a
-   joined peer whose nick is `peer`, and exits 0 on sighting (1 on
-   timeout). The parent forks before any collab use, so no client
-   thread state crosses the fork. */
-static void client_main(int port, const char *self, const char *peer,
-    const char *homedir) {
-    CollabLink link;
-    char err[256]="";
+/* Child processes: one lobby client each, forked before any collab use
+   so no client thread state crosses the fork. */
+/* Phase 1 (nick sighting): wait until a joined peer with the expected
+   nick is listed. Returns 1 on sighting. */
+static int wait_for_peer(const char *peer) {
     int i;
-    CHECK(sodium_init()>=0,"sodium");
-    CHECK(setenv("XDG_CONFIG_HOME",homedir,1)==0,"config env");
-    CHECK(setenv("XDG_CACHE_HOME",homedir,1)==0,"cache env");
-    memset(&link,0,sizeof(link));
-    link.kind=COLLAB_LINK_LOBBY;
-    snprintf(link.host,sizeof(link.host),"localhost");
-    link.port=(unsigned)port;
-    snprintf(link.room,sizeof(link.room),"%s",ROOM);
-    if (!collab_join_link_tls(&link,self,ca_cert,NULL,NULL,err,
-            sizeof(err))) {
-        fprintf(stderr,"lobby join as %s failed: %s\n",self,
-            err[0]?err:"?");
-        _exit(1);
-    }
-    cl_link_clear(&link);
     for (i=0;i<100;i++) {
         uint32_t ids[16];
         int n=collab_member_ids(ids,16), k;
@@ -229,17 +213,132 @@ static void client_main(int port, const char *self, const char *peer,
             char nick[64]="";
             if (ids[k]==collab_self_id()) continue;
             collab_member_nick(ids[k],nick,sizeof(nick));
-            if (!strcmp(nick,peer)) {
-                collab_leave_room();
-                collab_disconnect();
-                _exit(0);
-            }
+            if (!strcmp(nick,peer)) return 1;
         }
         collab_poll(200);
     }
-    fprintf(stderr,"lobby client %s never saw %s\n",self,peer);
+    return 0;
+}
+/* Phase 2 (live doc): the peer is present, so arrival must come through
+   live frames, not the join replay. Returns 1 when seen. */
+static int wait_for_text(const char *expect) {
+    int i;
+    for (i=0;i<100;i++) {
+        char *cur=collab_doc_text(0);
+        int found=cur && strstr(cur,expect);
+        free(cur);
+        if (found) return 1;
+        collab_poll(200);
+    }
+    return 0;
+}
+/* Alice: join, wait for bob, append the probe, hold the room so bob's
+   receipt is live, then leave. */
+static void client_alice(int port, const char *homedir) {
+    CollabLink link;
+    char err[256]="";
+    char *cur;
+    size_t len;
+    (void)homedir;
+    memset(&link,0,sizeof(link));
+    link.kind=COLLAB_LINK_LOBBY;
+    snprintf(link.host,sizeof(link.host),"localhost");
+    link.port=(unsigned)port;
+    snprintf(link.room,sizeof(link.room),"%s",ROOM);
+    if (!collab_join_link_tls(&link,"alice",ca_cert,NULL,NULL,err,
+            sizeof(err))) {
+        fprintf(stderr,"lobby join as alice failed: %s\n",
+            err[0]?err:"?");
+        _exit(1);
+    }
+    cl_link_clear(&link);
+    if (!wait_for_peer("bob")) {
+        fprintf(stderr,"alice never saw bob\n");
+        collab_leave_room();
+        collab_disconnect();
+        _exit(1);
+    }
+    cur=collab_doc_text(0);
+    len=cur?strlen(cur):0;
+    free(cur);
+    if (!collab_submit_edit(0,len,len,"lobby-sync-probe",err,
+            sizeof(err))) {
+        fprintf(stderr,"alice submit failed: %s\n",err[0]?err:"?");
+        collab_leave_room();
+        collab_disconnect();
+        _exit(1);
+    }
+    sleep(8);
     collab_leave_room();
     collab_disconnect();
+    _exit(0);
+}
+/* Bob: join, wait for alice, then wait for her probe through live
+   frames (both joined, so the replay path cannot deliver it). */
+static void client_bob(int port, const char *homedir) {
+    CollabLink link;
+    char err[256]="";
+    int ok;
+    (void)homedir;
+    memset(&link,0,sizeof(link));
+    link.kind=COLLAB_LINK_LOBBY;
+    snprintf(link.host,sizeof(link.host),"localhost");
+    link.port=(unsigned)port;
+    snprintf(link.room,sizeof(link.room),"%s",ROOM);
+    if (!collab_join_link_tls(&link,"bob",ca_cert,NULL,NULL,err,
+            sizeof(err))) {
+        fprintf(stderr,"lobby join as bob failed: %s\n",
+            err[0]?err:"?");
+        _exit(1);
+    }
+    cl_link_clear(&link);
+    if (!wait_for_peer("alice")) {
+        fprintf(stderr,"bob never saw alice\n");
+        collab_leave_room();
+        collab_disconnect();
+        _exit(1);
+    }
+    ok=wait_for_text("lobby-sync-probe");
+    if (!ok) fprintf(stderr,"bob never saw the live probe\n");
+    collab_leave_room();
+    collab_disconnect();
+    _exit(ok?0:1);
+}
+/* Carol: join after everyone left and check the same probe arrives via
+   the join replay, whose author has departed. Exercises the
+   departed-author replay path (no roster entry for the author). */
+static void client_carol(int port, const char *homedir) {
+    CollabLink link;
+    char err[256]="";
+    int ok;
+    (void)homedir;
+    memset(&link,0,sizeof(link));
+    link.kind=COLLAB_LINK_LOBBY;
+    snprintf(link.host,sizeof(link.host),"localhost");
+    link.port=(unsigned)port;
+    snprintf(link.room,sizeof(link.room),"%s",ROOM);
+    if (!collab_join_link_tls(&link,"carol",ca_cert,NULL,NULL,err,
+            sizeof(err))) {
+        fprintf(stderr,"lobby join as carol failed: %s\n",
+            err[0]?err:"?");
+        _exit(1);
+    }
+    cl_link_clear(&link);
+    ok=wait_for_text("lobby-sync-probe");
+    if (!ok) fprintf(stderr,"carol never saw the replayed probe\n");
+    collab_leave_room();
+    collab_disconnect();
+    _exit(ok?0:1);
+}
+/* Child entry: isolated config, then the role main. The fork happens
+   before any collab use, so no client thread state crosses it. */
+static void child_main(int port, const char *homedir,
+    void (*role)(int, const char *)) {
+    CHECK(sodium_init()>=0,"sodium");
+    CHECK(setenv("XDG_CONFIG_HOME",homedir,1)==0,"config env");
+    CHECK(setenv("XDG_CACHE_HOME",homedir,1)==0,"cache env");
+    CHECK(mkdir(homedir,0700)==0,"child home");
+    role(port,homedir);
     _exit(1);
 }
 int main(void) {
@@ -262,21 +361,34 @@ int main(void) {
     if (alice==0) {
         char home[1256];
         snprintf(home,sizeof(home),"%s/alice",ha);
-        CHECK(mkdir(home,0700)==0,"alice home");
-        client_main(port,"alice","bob",home);
+        child_main(port,home,client_alice);
     }
     bob=fork();
     CHECK(bob>=0,"bob fork");
     if (bob==0) {
         char home[1256];
         snprintf(home,sizeof(home),"%s/bob",hb);
-        CHECK(mkdir(home,0700)==0,"bob home");
-        client_main(port,"bob","alice",home);
+        child_main(port,home,client_bob);
     }
     CHECK(waitpid(alice,&status,0)==alice,"alice wait");
-    CHECK(WIFEXITED(status) && WEXITSTATUS(status)==0,"alice saw bob");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status)==0,
+        "alice shared nick and edit");
     CHECK(waitpid(bob,&status,0)==bob,"bob wait");
-    CHECK(WIFEXITED(status) && WEXITSTATUS(status)==0,"bob saw alice");
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status)==0,
+        "bob saw nick and live edit");
+    {
+        pid_t carol;
+        char home[1256];
+        snprintf(home,sizeof(home),"%s/carol",ha);
+        /* Both members have left by now; carol's only path to the probe
+           is the join replay from its departed author. */
+        carol=fork();
+        CHECK(carol>=0,"carol fork");
+        if (carol==0) child_main(port,home,client_carol);
+        CHECK(waitpid(carol,&status,0)==carol,"carol wait");
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status)==0,
+            "carol saw replayed edit");
+    }
     /* The director logged both joins (room, lobby, member, role) to
        stderr: operator visibility for exactly this scenario. */
     {
@@ -298,6 +410,6 @@ int main(void) {
         CHECK(strstr(buf,"role=editor")!=NULL,"director logged roles");
     }
     stop_director();
-    printf("director lobby nicks ok\n");
+    printf("director lobby nicks+sync ok\n");
     return 0;
 }

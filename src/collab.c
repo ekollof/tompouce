@@ -3387,17 +3387,33 @@ static int collab_handle_binary(const uint8_t *frame, size_t len) {
     }
     if (hdr.slot>=CP_SLOTS_MAX) return 1;
     at=collab_member_find(hdr.member);
-    if (at<0 || !collab_members[at].verified ||
-        !collab_author_may_write(hdr.member,hdr.slot)) return 1;
     if ((hdr.flags&CP_BIN_FLAG_PLAINTEXT) && collab_lobby_mode) {
         if (!collab_plain_copy(payload,payload_len,&plain,&plainlen))
             return 1;
-    } else if ((rc=ccr_open_frame(collab_sub_frame,collab_roomid,
-            hdr.epoch,hdr.slot,hdr.kind,hdr.seq,collab_members[at].pk,
-            payload,payload_len,&plain,&plainlen))!=1 ||
-        !plain || !plainlen) {
-        free(plain);
-        return 1;
+        if (collab_synced_flag &&
+            (at<0 || !collab_members[at].verified ||
+             !collab_author_may_write(hdr.member,hdr.slot))) {
+            /* Live frames need a verified writer in the current roster.
+               Pre-sync replay skips this: the director vetted admission
+               and ACLs when it stored the frame, so late joiners also
+               apply history from departed authors. */
+            free(plain);
+            return 1;
+        }
+    } else {
+        if (at<0) return 1;
+        if ((rc=ccr_open_frame(collab_sub_frame,collab_roomid,
+                hdr.epoch,hdr.slot,hdr.kind,hdr.seq,collab_members[at].pk,
+                payload,payload_len,&plain,&plainlen))!=1 ||
+            !plain || !plainlen) {
+            free(plain);
+            return 1;
+        }
+        if (!collab_members[at].verified ||
+            !collab_author_may_write(hdr.member,hdr.slot)) {
+            free(plain);
+            return 1;
+        }
     }
     if (!collab_synced_flag) {
         if (!collab_replay_add((int)hdr.slot,plain,plainlen)) {

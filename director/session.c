@@ -1078,7 +1078,7 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
             header[11]=(uint8_t)slot->snapshot.seq;
             header[12]=(uint8_t)(slot->snapshot.epoch>>8);
             header[13]=(uint8_t)slot->snapshot.epoch;
-            header[14]=0;
+            header[14]=slot->snapshot.flags;
             header[15]=0;
             header[16]=(uint8_t)(slot->snapshot.len>>24);
             header[17]=(uint8_t)(slot->snapshot.len>>16);
@@ -1111,7 +1111,7 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
             header[11]=(uint8_t)entry->seq;
             header[12]=(uint8_t)(entry->epoch>>8);
             header[13]=(uint8_t)entry->epoch;
-            header[14]=0;
+            header[14]=entry->flags;
             header[15]=0;
             header[16]=(uint8_t)(entry->len>>24);
             header[17]=(uint8_t)(entry->len>>16);
@@ -2488,7 +2488,7 @@ static void dispatch_control(DirectorSession *s, const CpMsg *msg,
 /* --- binary frames --- */
 static void relay_binary(DirectorRoom *room, DirectorSession *except,
     uint8_t kind, unsigned slot, uint32_t member, uint32_t seq,
-    uint16_t epoch, const uint8_t *payload, size_t len) {
+    uint16_t epoch, uint8_t flags, const uint8_t *payload, size_t len) {
     uint8_t *frame=malloc(20+len);
     if (!frame) return;
     frame[0]=CP_BIN_VER;
@@ -2505,7 +2505,10 @@ static void relay_binary(DirectorRoom *room, DirectorSession *except,
     frame[11]=(uint8_t)seq;
     frame[12]=(uint8_t)(epoch>>8);
     frame[13]=(uint8_t)epoch;
-    frame[14]=0;
+    /* Preserve the frame flags verbatim: sealed rooms send 0, lobbies
+       send PLAINTEXT, and receivers choose decrypt vs verbatim copy on
+       this bit. Zeroing it here silently drops every lobby frame. */
+    frame[14]=flags;
     frame[15]=0;
     frame[16]=(uint8_t)(len>>24);
     frame[17]=(uint8_t)(len>>16);
@@ -2705,12 +2708,13 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
     }
     if (hdr.kind==2) {
         relay_binary(s->room,s,hdr.kind,hdr.slot,s->member->id,hdr.seq,
-            hdr.epoch,payload,payload_len);
+            hdr.epoch,hdr.flags,payload,payload_len);
         return;
     }
     {
         int stored=director_store_frame(s->room,hdr.slot,s->member->id,
-            hdr.seq,hdr.epoch,hdr.kind,payload,payload_len,hdr.kind==3);
+            hdr.seq,hdr.epoch,hdr.kind,hdr.flags,payload,payload_len,
+            hdr.kind==3);
         if (stored<0) {
             send_error(s,CP_E_SIZE,"slot log full",0,0);
             return;
@@ -2725,7 +2729,7 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
         (void)director_store_finish_snapshot(s->room,hdr.slot,s->member->id,
             s->member->pk,hdr.epoch);
     relay_binary(s->room,s,hdr.kind,hdr.slot,s->member->id,hdr.seq,
-        hdr.epoch,payload,payload_len);
+        hdr.epoch,hdr.flags,payload,payload_len);
     snapshot_maybe_request(s->room,hdr.slot,director_now_us());
 }
 /* --- RX entry --- */

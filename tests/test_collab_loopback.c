@@ -758,24 +758,24 @@ int main(void) {
             memset(bad,0x33,sizeof(bad));
             CHECK(!director_store_needs_snapshot(room,0),
                 "compaction idle");
-            CHECK(director_store_frame(room,0,1,1,0,2,blob,sizeof(blob),
+            CHECK(director_store_frame(room,0,1,1,0,2,0,blob,sizeof(blob),
                 0)==0,"kind2 never stored");
-            CHECK(director_store_frame(room,0,1,1,0,9,blob,sizeof(blob),
+            CHECK(director_store_frame(room,0,1,1,0,9,0,blob,sizeof(blob),
                 0)==0,"bad kind rejected");
-            CHECK(director_store_frame(room,0,0,1,0,1,blob,sizeof(blob),
+            CHECK(director_store_frame(room,0,0,1,0,1,0,blob,sizeof(blob),
                 0)==0,"member 0 rejected");
-            CHECK(director_store_frame(room,0,17,1,0,1,blob,sizeof(blob),
+            CHECK(director_store_frame(room,0,17,1,0,1,0,blob,sizeof(blob),
                 0)==0,"member bound enforced");
-            CHECK(director_store_frame(room,0,1,0,0,1,blob,sizeof(blob),
+            CHECK(director_store_frame(room,0,1,0,0,1,0,blob,sizeof(blob),
                 0)==0,"seq 0 rejected");
-            CHECK(director_store_frame(room,0,0,0,0,3,blob,sizeof(blob),
+            CHECK(director_store_frame(room,0,0,0,0,3,0,blob,sizeof(blob),
                 1)==0,"snapshot attribution validated");
             for (i=0;i<140;i++) {
                 uint32_t member=(i%2)?2u:1u, seq;
                 if (member==1) seq=++s1;
                 else seq=++s2;
                 CHECK(director_store_frame(room,0,member,seq,0,
-                    (i%3)==2?4u:1u,blob,sizeof(blob),0)==1,
+                    (i%3)==2?4u:1u,0,blob,sizeof(blob),0)==1,
                     "log fill");
             }
             CHECK(s1==70 && s2==70,"interleaved high-water");
@@ -794,9 +794,9 @@ int main(void) {
                 director_now_us()),"no double request");
             /* Arrives after the request: lower than the frozen high-water
                mark but newer than the cutoff, so it must survive. */
-            CHECK(director_store_frame(room,0,1,1,0,1,blob,sizeof(blob),
+            CHECK(director_store_frame(room,0,1,1,0,1,0,blob,sizeof(blob),
                 0)==1,"post-request survivor stored");
-            CHECK(director_store_frame(room,0,1,99,0,3,blob,sizeof(blob),
+            CHECK(director_store_frame(room,0,1,99,0,3,0,blob,sizeof(blob),
                 1)==1,"snapshot installed");
             CHECK(!director_store_finish_snapshot(room,0,2,pk2,0),
                 "wrong member refused");
@@ -816,9 +816,9 @@ int main(void) {
             CHECK(!director_store_begin_snapshot(room,0,1,pk1,0,
                 director_now_us()),"no rerun below threshold");
             for (i=room->slots[0].log_count;i<DIRECTOR_LOG_CAP;i++)
-                CHECK(director_store_frame(room,0,1,1000+i,0,1,blob,
+                CHECK(director_store_frame(room,0,1,1000+i,0,1,0,blob,
                     sizeof(blob),0)==1,"fill to cap");
-            CHECK(director_store_frame(room,0,1,9999,0,1,blob,
+            CHECK(director_store_frame(room,0,1,9999,0,1,0,blob,
                 sizeof(blob),0)==-1,"hard cap refuses");
             /* A snapshot installed before the request cannot satisfy it:
                freshness requires an install after begin. */
@@ -826,7 +826,7 @@ int main(void) {
                 director_now_us()),"second begin ok");
             CHECK(!director_store_finish_snapshot(room,0,1,pk1,0),
                 "stale snapshot refused");
-            CHECK(director_store_frame(room,0,1,50000,0,3,blob,
+            CHECK(director_store_frame(room,0,1,50000,0,3,0,blob,
                 sizeof(blob),1)==1,"fresh snapshot installed");
             CHECK(director_store_finish_snapshot(room,0,1,pk1,0),
                 "fresh finish compacts");

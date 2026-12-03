@@ -388,8 +388,8 @@ int director_room_has_delay(const DirectorRoom *room) {
     return 0;
 }
 int director_store_frame(DirectorRoom *room, unsigned slot, uint32_t member,
-    uint32_t seq, uint16_t epoch, uint8_t kind, const uint8_t *payload,
-    size_t len, int is_snapshot) {
+    uint32_t seq, uint16_t epoch, uint8_t kind, uint8_t flags,
+    const uint8_t *payload, size_t len, int is_snapshot) {
     DirectorSlot *state;
     DirectorStored *entry;
     uint8_t *copy;
@@ -413,6 +413,7 @@ int director_store_frame(DirectorRoom *room, unsigned slot, uint32_t member,
         state->snapshot.seq=seq;
         state->snapshot.epoch=epoch;
         state->snapshot.kind=kind;
+        state->snapshot.flags=flags;
         state->has_snapshot=1;
         state->used=1;
         if (state->snapshot_req_pending &&
@@ -440,6 +441,7 @@ int director_store_frame(DirectorRoom *room, unsigned slot, uint32_t member,
     entry->seq=seq;
     entry->epoch=epoch;
     entry->kind=kind;
+    entry->flags=flags;
     entry->serial=++state->next_log_serial;
     state->log_count++;
     state->used=1;

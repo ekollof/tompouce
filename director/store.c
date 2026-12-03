@@ -129,12 +129,13 @@ static cJSON *store_frame(const DirectorStored *frame) {
     cJSON_AddNumberToObject(obj,"seq",(double)frame->seq);
     cJSON_AddNumberToObject(obj,"epoch",(double)frame->epoch);
     cJSON_AddNumberToObject(obj,"kind",(double)frame->kind);
+    cJSON_AddNumberToObject(obj,"flags",(double)frame->flags);
     cJSON_AddItemToObject(obj,"data",data);
     return obj;
 }
 static int store_load_frame(const cJSON *obj, uint32_t *member,
-    uint32_t *seq, uint16_t *epoch, uint8_t *kind, uint8_t **raw_out,
-    size_t *len_out) {
+    uint32_t *seq, uint16_t *epoch, uint8_t *kind, uint8_t *flags,
+    uint8_t **raw_out, size_t *len_out) {
     const cJSON *item;
     size_t outlen=0;
     double v;
@@ -162,6 +163,15 @@ static int store_load_frame(const cJSON *obj, uint32_t *member,
     v=item->valuedouble;
     if (!(v>=0) || v>255 || v!=(double)(uint8_t)v) return 0;
     *kind=(uint8_t)v;
+    /* Older stores predate the flags byte: absent means sealed (0),
+       which is exactly what those stores only ever held. */
+    *flags=0;
+    item=cJSON_GetObjectItemCaseSensitive(obj,"flags");
+    if (cJSON_IsNumber(item)) {
+        v=item->valuedouble;
+        if (!(v>=0) || v>255 || v!=(double)(uint8_t)v) return 0;
+        *flags=(uint8_t)v;
+    }
     item=cJSON_GetObjectItemCaseSensitive(obj,"data");
     if (!store_unb64(item,&raw,&outlen,STORE_BLOB_MAX)) {
         free(raw);
@@ -663,10 +673,10 @@ static int store_load_room(const char *room_id, const char *path,
             if (cJSON_IsObject(snap)) {
                 uint32_t member, seq;
                 uint16_t epoch;
-                uint8_t kind, *raw=NULL;
+                uint8_t kind, flags, *raw=NULL;
                 size_t outlen=0;
                 if (!store_load_frame(snap,&member,&seq,&epoch,&kind,
-                        &raw,&outlen) || kind!=3 || !member ||
+                        &flags,&raw,&outlen) || kind!=3 || !member ||
                         member>DIRECTOR_MEMBERS_MAX || !seq) {
                     free(raw);
                     goto done;
@@ -677,6 +687,7 @@ static int store_load_room(const char *room_id, const char *path,
                 state->snapshot.seq=seq;
                 state->snapshot.epoch=epoch;
                 state->snapshot.kind=kind;
+                state->snapshot.flags=flags;
                 state->has_snapshot=1;
             }
             log=cJSON_GetObjectItemCaseSensitive(entry,"log");
@@ -688,12 +699,12 @@ static int store_load_room(const char *room_id, const char *path,
                 cJSON_ArrayForEach(frame,log) {
                     uint32_t member, seq;
                     uint16_t epoch;
-                    uint8_t kind, *raw=NULL;
+                    uint8_t kind, flags, *raw=NULL;
                     size_t outlen=0;
                     DirectorStored *dst;
                     if (!cJSON_IsObject(frame)) goto done;
                     if (!store_load_frame(frame,&member,&seq,&epoch,&kind,
-                            &raw,&outlen) || (kind!=1 && kind!=4) ||
+                            &flags,&raw,&outlen) || (kind!=1 && kind!=4) ||
                             !member || member>DIRECTOR_MEMBERS_MAX || !seq) {
                         free(raw);
                         goto done;
@@ -706,6 +717,7 @@ static int store_load_room(const char *room_id, const char *path,
                     dst->seq=seq;
                     dst->epoch=epoch;
                     dst->kind=kind;
+                    dst->flags=flags;
                     dst->serial=++state->next_log_serial;
                     state->log_count++;
                 }

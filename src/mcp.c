@@ -35,6 +35,8 @@
 #include <limits.h>
 #include <sys/random.h>
 #include <signal.h>
+#include <pthread.h>
+#include <stdatomic.h>
 
 static volatile sig_atomic_t mcp_stop_requested;
 static void mcp_handle_signal(int signum) { (void)signum; mcp_stop_requested=1; }
@@ -1059,7 +1061,9 @@ void mcp_wait_input(int terminal_fd, int timeout_ms) {
     fd_set ready;
     FD_ZERO(&ready);
     int highest = -1;
-    int descriptors[] = {terminal_fd,mcp_input_fd,mcp_input_fd < 0 ? mcp_listen_fd : -1};
+    int descriptors[] = {terminal_fd,
+        mcp_service_active()?-1:mcp_input_fd,
+        mcp_service_active()||mcp_input_fd>=0?-1:mcp_listen_fd};
     for (size_t i = 0; i < sizeof(descriptors)/sizeof(descriptors[0]); i++) {
         int fd = descriptors[i];
         if (fd < 0 || fd >= FD_SETSIZE) continue;
@@ -1072,6 +1076,53 @@ void mcp_wait_input(int terminal_fd, int timeout_ms) {
     (void)select(highest+1,&ready,NULL,NULL,&timeout);
 }
 
+static atomic_int mcp_service_halt;
+static atomic_int mcp_service_on;
+static pthread_t mcp_service_tid;
+/* Block briefly for a client or a frame so the service thread does not spin.
+   The UI thread does not share these descriptors while the service runs. */
+static void mcp_service_wait(void) {
+    fd_set fds;
+    int hi=-1, listen_fd, client;
+    struct timeval tv={0,50000};
+    FD_ZERO(&fds);
+    listen_fd=mcp_listen_fd;
+    client=mcp_input_fd;
+    if (listen_fd>=0 && client<0 && listen_fd<FD_SETSIZE) {
+        FD_SET(listen_fd,&fds);
+        hi=listen_fd;
+    }
+    if (client>=0 && client<FD_SETSIZE) {
+        FD_SET(client,&fds);
+        if (client>hi) hi=client;
+    }
+    if (hi<0) {
+        usleep(20000);
+        return;
+    }
+    select(hi+1,&fds,NULL,NULL,&tv);
+}
+static void *mcp_service_main(void *unused) {
+    (void)unused;
+    while (!atomic_load(&mcp_service_halt)) {
+        mcp_service_wait();
+        mcp_poll();
+    }
+    return NULL;
+}
+void mcp_service_start(void) {
+    if (atomic_load(&mcp_service_on)) return;
+    atomic_store(&mcp_service_halt,0);
+    if (pthread_create(&mcp_service_tid,NULL,mcp_service_main,NULL)) return;
+    atomic_store(&mcp_service_on,1);
+}
+void mcp_service_stop(void) {
+    if (!atomic_load(&mcp_service_on)) return;
+    atomic_store(&mcp_service_halt,1);
+    pthread_join(mcp_service_tid,NULL);
+    atomic_store(&mcp_service_on,0);
+}
+int mcp_service_active(void) { return atomic_load(&mcp_service_on); }
 void mcp_poll(void) {
     if (mcp_listen_fd >= 0 && mcp_input_fd < 0) {
         fd_set lfds;
@@ -1160,10 +1211,12 @@ void mcp_run(int ui_mode, int tcp_port) {
             log_console("mcp: cannot reopen /dev/tty for input");
         if (!freopen("/dev/tty", "w", stdout))
             log_console("mcp: cannot reopen /dev/tty for output");
+        mcp_service_start();
         tui_init();
         if (mcp_init_code && mcp_init_code[0]) tui_load_initial(mcp_init_code);
         tui_run();
         tui_shutdown();
+        mcp_service_stop();
         mcp_drop_client();
         if (mcp_listen_fd >= 0) {
             close(mcp_listen_fd);

@@ -6579,7 +6579,7 @@ void tui_run(void) {
             replace_code_with(current_code);
             note_synced(1);
         }
-        mcp_poll();
+        if (!mcp_service_active()) mcp_poll();
 #ifdef HAVE_COLLAB
         if (!collab_editor_active)
 #endif

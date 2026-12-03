@@ -292,6 +292,9 @@ int collab_samples_any_mismatch(void);
 /* Display nick for a member: verified sealed profile, else "member-<id>".
    Returns 1 for a verified nick, 0 for the fallback. */
 int collab_member_nick(uint32_t id, char *buf, size_t cap);
+/* Certificate role for a member ("owner", "editor" or "listener").
+   Returns 1 on a known member, 0 leaving buf as "?" otherwise. */
+int collab_member_role(uint32_t id, char *buf, size_t cap);
 /* User-facing session actions (M2). All require a joined room unless
    noted; they return nonzero on send. */
 int collab_send_profile_update(char *err, size_t errlen);
@@ -578,6 +581,9 @@ static inline int collab_samples_any_mismatch(void) { return 0; }
 static inline uint32_t collab_self_id(void) { return 0; }
 static inline int collab_member_count(void) { return 0; }
 static inline int collab_member_nick(uint32_t id, char *buf, size_t cap) {
+    (void)id; (void)buf; (void)cap; return 0;
+}
+static inline int collab_member_role(uint32_t id, char *buf, size_t cap) {
     (void)id; (void)buf; (void)cap; return 0;
 }
 static inline int collab_send_profile_update(char *err, size_t errlen) {

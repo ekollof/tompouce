@@ -5066,6 +5066,17 @@ int collab_member_nick(uint32_t id, char *buf, size_t cap) {
     snprintf(buf,cap,"member-%u",id);
     return 0;
 }
+int collab_member_role(uint32_t id, char *buf, size_t cap) {
+    int at;
+    if (!buf || !cap) return 0;
+    at=collab_member_find(id);
+    if (at<0) {
+        snprintf(buf,cap,"?");
+        return 0;
+    }
+    snprintf(buf,cap,"%s",collab_members[at].role);
+    return 1;
+}
 /* Sends auth with a fresh member keypair, a proof when claiming, and
    returns after auth_ok. The challenge comes from the welcome frame. */
 static int collab_auth(const char *room_id, int as_owner, char *err,

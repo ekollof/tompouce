@@ -98,6 +98,7 @@ static int show_reference = 0;
 static int show_console = 1;
 static int show_state = 0;
 static int show_tracks = 0;
+static int show_roster = 0;
 static int show_viz = 0;
 static int editor_scope = 1;
 static int inline_visuals = 1;
@@ -3922,7 +3923,7 @@ static void right_geom(int *mid_out, int *h_out, int *w_out, int *state_h_out, i
     if (mid < 24) mid = 24;
     if (mid > cols - 20) mid = cols - 20;
     if (mid < 0) mid = 0;
-    if (!show_console && !show_docs && !show_reference && !show_state && !show_tracks && !search_mode && !file_mode)
+    if (!show_console && !show_docs && !show_reference && !show_state && !show_tracks && !show_roster && !search_mode && !file_mode)
         mid = cols;
     int h = rows - 3 - viz_h;
     if (h < 0) h = 0;
@@ -3931,6 +3932,14 @@ static void right_geom(int *mid_out, int *h_out, int *w_out, int *state_h_out, i
     int sh = 0;
     if (show_state && h >= 14 && w >= 30) sh = h>=30?19:(h>=22?15:11);
     int th = 0;
+#ifdef HAVE_COLLAB
+    if (show_roster && collab_joined() && h - sh >= 16 && w >= 24) {
+        int need = collab_member_count() + 2;
+        if (need < 4) need = 4;
+        if (need > 12) need = 12;
+        if (h - sh - need >= 5) th = need;
+    } else
+#endif
     if (show_tracks && h - sh >= 16 && w >= 24) {
         int need = scheduler_song_count() + 2;
         if (need < 4) need = 4;
@@ -3991,6 +4000,7 @@ static const DocLine cheat[] = {
     {3, "F4                Toggle engine / editor diagnostics"},
     {3, "F6                Open / close the sound and prebake browser"},
     {3, "F9                Toggle the song track list"},
+    {3, "F7 (in room)      Toggle the room occupant list"},
     {3, "F10 / F11         Narrow / widen the editor pane"},
     {3, "F12               Fullscreen piano roll + scope (Esc returns)"},
     {3, "Ctrl+Left/Right   Adjust live slider at cursor"},
@@ -4696,10 +4706,53 @@ static void collab_focus_step(int direction) {
     }
 }
 #endif
+#ifdef HAVE_COLLAB
+/* Room occupants for the F7 panel: nick, role, self and ghost markers.
+   Renders cached roster state only; opening it never touches the net. */
+static void draw_roster_at(int r0, int c0, int h, int w) {
+    uint32_t ids[16], self;
+    char title[128], b[256], nick[64], role[16];
+    int n, i, visible=h-2;
+    n=collab_member_ids(ids,16);
+    self=collab_self_id();
+    if (n<0) n=0;
+    if (n>16) n=16;
+    if (collab_is_lobby())
+        snprintf(title,sizeof(title)," occupants %s (%d) public (F7:hide) ",
+            collab_lobby_name(),n);
+    else
+        snprintf(title,sizeof(title)," occupants %.4s..%.4s (%d) E2E (F7:hide) ",
+            collab_room_id(),collab_room_id()+22,n);
+    terminal_move(r0,c0+2);
+    terminal_write(title);
+    for (i=0;i<visible;i++) blank_inner(r0+1+i,c0+1,w-2);
+    for (i=0;i<n && i<visible;i++) {
+        int ghost=!collab_member_verified(ids[i]);
+        nick[0]=0;
+        collab_member_nick(ids[i],nick,sizeof(nick));
+        if (!collab_member_role(ids[i],role,sizeof(role)))
+            snprintf(role,sizeof(role),"%s","?");
+        snprintf(b,sizeof(b),"%c %-12.12s %-8.8s%s%s",
+            ids[i]==self?'*':' ',nick[0]?nick:"?",
+            role,ghost?" [ghost]":"",ids[i]==self?" (you)":"");
+        terminal_move(r0+1+i,c0+1);
+        if (ids[i]==self) terminal_style_reverse();
+        {
+            int used=draw_text(r0+1+i,c0+1,b,w-2,0);
+            if (used<w-2) blank_inner(r0+1+i,c0+1+used,w-2-used);
+        }
+        if (ids[i]==self) terminal_style_reset();
+    }
+}
+#endif
 static void draw_tracks_at(int r0, int c0, int h, int w) {
     if (h < 4 || w < 12) return;
     terminal_box(r0, c0, h, w);
 #ifdef HAVE_COLLAB
+    if (show_roster && collab_joined()) {
+        draw_roster_at(r0,c0,h,w);
+        return;
+    }
     if (collab_joined()) {
         draw_room_slots_at(r0,c0,h,w);
         return;
@@ -6883,6 +6936,14 @@ void tui_run(void) {
             } else search_mode = 0;
             continue;
         case (int)NCKEY_F00+7:
+#ifdef HAVE_COLLAB
+            if (collab_joined()) {
+                show_roster = !show_roster;
+                snprintf(status_msg, 256, show_roster ?
+                    "room occupants on" : "room occupants off");
+                continue;
+            }
+#endif
             if (scheduler_song_on()) {
                 scheduler_song_set(0);
                 snprintf(status_msg, 256, "song off");

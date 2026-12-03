@@ -437,6 +437,19 @@ int main(void) {
         expect_bad("https://example.com/j/not-a-room");
     }
 
+    /* Roster accessors fail closed with no joined room: unknown member
+       gets the "?" role and "member-<id>" nick, both returning 0. */
+    {
+        char role[16], nick[64];
+        snprintf(role,sizeof(role),"x");
+        CHECK(!collab_member_role(999,role,sizeof(role)),
+            "unknown member role fails");
+        CHECK(!strcmp(role,"?"),"unknown member role placeholder");
+        CHECK(!collab_member_nick(999,nick,sizeof(nick)),
+            "unknown member nick falls back");
+        CHECK(!strcmp(nick,"member-999"),"unknown member nick text");
+    }
+
     cl_link_clear(&link);
     snprintf(path,sizeof(path),"%s/tompouce/collab.json",dir);
     unlink(path);

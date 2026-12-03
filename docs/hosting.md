@@ -102,10 +102,6 @@ vhosts (AdSense, Matomo and the contact form on lucyscarlett break):
 match response header set "Content-Security-Policy" value "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 ```
 
-```
-match response header set "Content-Security-Policy" value "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
-```
-
 `script-src 'self'` covers the external `/live.js`. To pin the file
 instead of (or in addition to) trusting same-origin scripts, add its
 hash — recompute after any widget change (`openssl dgst -sha256 -binary
@@ -114,6 +110,17 @@ bakery-site/public/live.js | openssl base64 -A`):
 ```
 'sha256-Jz/8pbDT/LPb0pd94iFpxbPxVKvzt15Gidf85WnbpX4='
 ```
+
+Second enforcement point: browsers apply the *intersection* of the
+response header and any `<meta http-equiv="Content-Security-Policy">`
+in the page, so a directive missing from either one blocks even when the
+other allows it. The Hugo theme carries such a meta tag
+(`bakery-site/layouts/_default/baseof.html`); it must keep at least
+`script-src 'self'` and `connect-src 'self'` in sync with the header
+above. (This exact failure shipped once: the meta tag predated the
+widget and vetoed it while every header checked out.) `frame-ancestors`
+and `Permissions-Policy` are ignored in `<meta>` — those live in the
+headers only.
 
 ## 4. Setting up the director (per platform)
 

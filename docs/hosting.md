@@ -353,10 +353,13 @@ stays URI-free either way.
 
 ## 8. Verification (every proxy, every deploy)
 
-1. Route proof: `GET https://host/j/x` must answer with the director's
+1. Route proof: `GET https://host/j/<26-char-room>` (any 26 lowercase
+   base32 chars, e.g. all `a`) must answer 200 with the director's
    headers (`content-security-policy:` carrying `frame-ancestors 'none'`);
    `GET https://host/` must answer with the front-door headers (director
-   or static server, depending on the split).
+   or static server, depending on the split). (`/j/x` 404s without those
+   headers — that only proves *something* answered, so use the valid
+   room form for the header proof.)
    Uptime check: `GET https://host/healthz` returns 200 with the constant
    body `{"status":"ok"}`.
 2. A WebSocket handshake against `/v1` upgrades (101).

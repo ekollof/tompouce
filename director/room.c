@@ -285,6 +285,11 @@ DirectorMember *director_member_by_id(DirectorRoom *room, uint32_t id) {
             return &room->members[i];
     return NULL;
 }
+const char *director_member_role_name(const DirectorMember *m) {
+    if (!m) return "editor";
+    if (m->is_owner) return "owner";
+    return m->is_listener ? "listener" : "editor";
+}
 void director_member_remove(DirectorRoom *room, DirectorMember *member) {
     if (!room || !member) return;
     free(member->profile);

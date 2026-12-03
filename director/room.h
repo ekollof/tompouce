@@ -220,6 +220,8 @@ DirectorMember *director_member_add(DirectorRoom *room, const uint8_t *pk,
     int is_owner, uint64_t now_us);
 DirectorMember *director_member_by_pk(DirectorRoom *room, const uint8_t *pk);
 DirectorMember *director_member_by_id(DirectorRoom *room, uint32_t id);
+/* Role label for rosters and diagnostics: owner, listener or editor. */
+const char *director_member_role_name(const DirectorMember *m);
 void director_member_remove(DirectorRoom *room, DirectorMember *member);
 /* Resume-token bearer check for the blob HTTP endpoint (§11.2). Returns
    nonzero when the member holds the token live. Read-only: unlike WS

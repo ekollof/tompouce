@@ -5,6 +5,7 @@
 #include "blob_store.h"
 #include "codes.h"
 #include "web_api.h"
+#include "web_debug.h"
 #include "web_http.h"
 #include "session.h"
 #include "store.h"
@@ -154,6 +155,12 @@ static void usage(const char *program) {
         "  --lobby-idle SECONDS\n"
         "                      wipe an empty lobby after this long idle\n"
         "                      (default 300, min 60, max 86400)\n"
+        "  --debug-listen [HOST:]PORT\n"
+        "                      loopback-only operator introspection\n"
+        "                      (/debug/rooms live census, /debug/health).\n"
+        "                      Plaintext HTTP, refused unless HOST is\n"
+        "                      loopback (default 127.0.0.1); never forward\n"
+        "                      this port from the front door. Off unless set\n"
         "  --version           print the version and exit\n",
         program);
 }
@@ -233,6 +240,26 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
     return 0;
 }
 static struct lws_protocols protocols[2];
+/* Debug-only listener: plain HTTP, loopback-bound, no sessions, no
+   assets, no blob endpoint. Unknown paths 404. */
+static int debug_callback(struct lws *wsi, enum lws_callback_reasons reason,
+    void *user, void *in, size_t len) {
+    char uri[1024], *query;
+    (void)user;
+    (void)in;
+    (void)len;
+    if (reason!=LWS_CALLBACK_HTTP) return 0;
+    if (lws_hdr_copy(wsi,uri,sizeof(uri),WSI_TOKEN_GET_URI)<=0 &&
+        lws_hdr_copy(wsi,uri,sizeof(uri),WSI_TOKEN_PUT_URI)<=0)
+        return 0;
+    query=strchr(uri,'?');
+    if (query) *query=0;
+    if (!uri[0]) return 0;
+    if (director_web_debug(wsi,uri)) return -1;
+    lws_return_http_status(wsi,HTTP_STATUS_NOT_FOUND,NULL);
+    return -1;
+}
+static struct lws_protocols debug_protocols[2];
 static void protocols_init(void) {
     /* Field assignment (not an initializer list): struct lws_protocols
        grows across libwebsockets versions and static storage zeroes the
@@ -240,13 +267,19 @@ static void protocols_init(void) {
     protocols[0].name=CP_SUBPROTOCOL;
     protocols[0].callback=callback;
     protocols[0].rx_buffer_size=16384;
+    debug_protocols[0].name="tompouce-debug";
+    debug_protocols[0].callback=debug_callback;
 }
 int main(int argc, char **argv) {
     struct lws_context_creation_info info;
     struct lws_context *context;
+    struct lws_vhost *debug_vhost=NULL;
     const char *listen_host="127.0.0.1";
     static char host[256];
     int listen_port=DIRECTOR_DEFAULT_PORT;
+    const char *debug_host=NULL;
+    static char debug_host_buf[256];
+    int debug_port=0;
     int i;
     memset(&config,0,sizeof(config));
     config.server_name="tompouce-director";
@@ -338,6 +371,16 @@ int main(int argc, char **argv) {
             listen_host=host[0]?host:NULL;
             continue;
         }
+        if (!strcmp(argv[i],"--debug-listen") && i+1<argc) {
+            if (!parse_listen(argv[++i],debug_host_buf,
+                    sizeof(debug_host_buf),&debug_port) ||
+                !debug_port) {
+                fprintf(stderr,"tompouce-director: bad debug address\n");
+                return 1;
+            }
+            debug_host=debug_host_buf;
+            continue;
+        }
         fprintf(stderr,"tompouce-director: unknown argument %s\n",argv[i]);
         usage(argv[0]);
         return 1;
@@ -402,6 +445,33 @@ int main(int argc, char **argv) {
     if (insecure_lan)
         fprintf(stderr,"tompouce-director: warning: plaintext non-loopback "
             "listener enabled by --insecure-lan\n");
+    if (debug_host) {
+        /* The debug port is loopback-only, always: unlike the main
+           listener it must never be reachable through the front door,
+           so there is no --insecure-lan style opt-out. A second vhost
+           on the same context (not a second context: two lws contexts
+           in one process break each other's polling). */
+        if (!listen_is_loopback(debug_host)) {
+            fprintf(stderr,"tompouce-director: refusing non-loopback "
+                "debug bind on %s:%d\n",debug_host,debug_port);
+            lws_context_destroy(context);
+            return 1;
+        }
+        memset(&info,0,sizeof(info));
+        info.port=debug_port;
+        info.iface=debug_host;
+        info.protocols=debug_protocols;
+        debug_vhost=lws_create_vhost(context,&info);
+        if (!debug_vhost) {
+            fprintf(stderr,"tompouce-director: cannot listen (debug) on "
+                "%s:%d\n",debug_host,debug_port);
+            lws_context_destroy(context);
+            return 1;
+        }
+        fprintf(stderr,"tompouce-director: debug listening on http://%s:%d "
+            "(loopback only, never forward this port)\n",
+            debug_host,debug_port);
+    }
     director_store_load_all();
     director_lobbies_reconcile(director_now_us());
     service_context=context;

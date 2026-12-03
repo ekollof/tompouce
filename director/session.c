@@ -764,7 +764,6 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
 }
 /* --- join --- */
 static void add_member_cert(cJSON *entry, const DirectorMember *m);
-static const char *member_role_name(const DirectorMember *m);
 static int slot_writable(const DirectorRoom *room, const DirectorMember *m,
     unsigned slot);
 static int slot_may_edit(DirectorSession *s, unsigned slot);
@@ -785,7 +784,7 @@ static void send_member_event(DirectorRoom *room, const char *type,
     cJSON_AddStringToObject(obj,"t",type);
     cJSON_AddNumberToObject(entry,"member",(double)member->id);
     cJSON_AddStringToObject(entry,"pk",pk);
-    cJSON_AddStringToObject(entry,"role",member_role_name(member));
+    cJSON_AddStringToObject(entry,"role",director_member_role_name(member));
     cJSON_AddNumberToObject(entry,"color_idx",(double)(member->id%8));
     if (member->profile)
         cJSON_AddStringToObject(entry,"profile",member->profile);
@@ -827,10 +826,6 @@ static void add_member_cert(cJSON *entry, const DirectorMember *m) {
         return;
     }
     cJSON_AddItemToObject(entry,"cert",cert);
-}
-static const char *member_role_name(const DirectorMember *m) {
-    if (m->is_owner) return "owner";
-    return m->is_listener ? "listener" : "editor";
 }
 static void build_clock(cJSON *obj, const DirectorRoom *room) {
     cJSON *epoch=cJSON_CreateObject();
@@ -935,7 +930,7 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
     }
     cJSON_AddItemToObject(out,"room",robj);
     cJSON_AddNumberToObject(you,"member",(double)s->member->id);
-    cJSON_AddStringToObject(you,"role",member_role_name(s->member));
+    cJSON_AddStringToObject(you,"role",director_member_role_name(s->member));
     cJSON_AddNumberToObject(you,"color_idx",
         (double)(s->member->id%8));
     cJSON_AddItemToObject(out,"you",you);
@@ -950,7 +945,7 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
         cp_b64_encode(m->pk,sizeof(m->pk),pk,sizeof(pk));
         cJSON_AddNumberToObject(entry,"member",(double)m->id);
         cJSON_AddStringToObject(entry,"pk",pk);
-        cJSON_AddStringToObject(entry,"role",member_role_name(m));
+        cJSON_AddStringToObject(entry,"role",director_member_role_name(m));
         cJSON_AddNumberToObject(entry,"color_idx",(double)(m->id%8));
         if (m->profile) cJSON_AddStringToObject(entry,"profile",m->profile);
         add_member_cert(entry,m);

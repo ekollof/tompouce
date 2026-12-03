@@ -113,6 +113,15 @@ if(WITH_COLLAB)
 else()
     message(STATUS "collab_transport: skipped, WITH_COLLAB off")
 endif()
+# Loopback-only operator introspection (no openssl fixture: plaintext loopback plus raw-socket HTTP/1.0 in the test itself).
+if(WITH_COLLAB AND TARGET tompouce-director)
+    tompouce_test(director_debug)
+    target_include_directories(test_director_debug PRIVATE director include)
+    target_link_libraries(test_director_debug PRIVATE PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB)
+    add_dependencies(test_director_debug tompouce-director)
+    target_compile_definitions(test_director_debug PRIVATE "TOMPOUCE_DIRECTOR_BIN=\"$<TARGET_FILE:tompouce-director>\"")
+    set_tests_properties(director_debug PROPERTIES TIMEOUT 120)
+endif()
 # Real TLS chain/hostname/mTLS coverage. The openssl CLI only creates an
 # isolated fixture; the director and client still use their normal TLS stacks.
 if(WITH_COLLAB AND TARGET tompouce-director)

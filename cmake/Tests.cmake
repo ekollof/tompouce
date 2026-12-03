@@ -60,14 +60,16 @@ if(WITH_COLLAB)
     tompouce_test(collab_flow)
     tompouce_test(collab_latency)
     tompouce_test(collab_link)
-    tompouce_test(director_codes)
-    tompouce_test(director_api)
-    target_include_directories(test_director_codes PRIVATE director)
-    target_include_directories(test_director_api PRIVATE director)
-    target_link_libraries(test_director_codes PRIVATE
-        PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB)
-    target_link_libraries(test_director_api PRIVATE
-        PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB)
+    if(WITH_DIRECTOR)
+        tompouce_test(director_codes)
+        tompouce_test(director_api)
+        target_include_directories(test_director_codes PRIVATE director)
+        target_include_directories(test_director_api PRIVATE director)
+        target_link_libraries(test_director_codes PRIVATE
+            PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB)
+        target_link_libraries(test_director_api PRIVATE
+            PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB)
+    endif()
     tompouce_test(blob_store)
     target_include_directories(test_blob_store PRIVATE director)
     target_compile_definitions(test_collab_link PRIVATE
@@ -265,8 +267,11 @@ set_tests_properties(text_encoding PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT
 add_test(NAME collab_link_vectors COMMAND node js/test-collab-link-vectors.mjs)
 set_tests_properties(collab_link_vectors PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 30)
 add_test(NAME collab_acceptance COMMAND node scripts/collab-acceptance-qa.mjs)
-set_tests_properties(collab_acceptance PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120
-    ENVIRONMENT "TOMPOUCE_DIRECTOR_BIN=$<TARGET_FILE:tompouce-director>")
+set_tests_properties(collab_acceptance PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120)
+if(TARGET tompouce-director)
+    set_tests_properties(collab_acceptance PROPERTIES
+        ENVIRONMENT "TOMPOUCE_DIRECTOR_BIN=$<TARGET_FILE:tompouce-director>")
+endif()
 add_test(NAME web_collab COMMAND node scripts/web-collab-qa.mjs /tmp/tompouce-web-collab-qa)
 set_tests_properties(web_collab PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120)
 add_test(NAME qr_render COMMAND node scripts/qr-render-qa.mjs)

@@ -35,8 +35,8 @@ DIRECTOR_PACKAGES = {
     'arch': ['gcc', 'make', 'cmake', 'ninja', 'pkgconf', 'xxd', 'libwebsockets', 'libsodium', 'cjson', 'ca-certificates'],
     'debian': ['build-essential', 'cmake', 'ninja-build', 'pkg-config', 'xxd', 'libwebsockets-dev', 'libsodium-dev', 'libcjson-dev', 'ca-certificates'],
     'fedora': ['gcc', 'make', 'cmake', 'ninja-build', 'pkgconf-pkg-config', 'xxd', 'libwebsockets-devel', 'libsodium-devel', 'cjson-devel', 'ca-certificates'],
-    'openbsd': ['cmake', 'libwebsockets', 'libsodium', 'cjson'],
-    'freebsd': ['cmake', 'ninja', 'pkgconf', 'libwebsockets', 'libsodium', 'cjson', 'ca-certificates'],
+    'openbsd': ['bash', 'cmake', 'libwebsockets', 'libsodium', 'cjson'],
+    'freebsd': ['bash', 'cmake', 'ninja', 'pkgconf', 'libwebsockets', 'libsodium', 'cjson', 'ca-certificates'],
 }
 # Service templates rendered by --director. Placeholders are @BIN@ (installed
 # binary), @LISTEN@, @STATE_DIR@ and @SERVICE_USER@; render_template refuses
@@ -569,8 +569,8 @@ def director_service_kind(service, system):
     return service
 
 
-def installed_library_version(name):
-    version = subprocess.run(['pkg-config', '--modversion', name], capture_output=True, text=True)
+def installed_library_version(name, environment=None):
+    version = subprocess.run(['pkg-config', '--modversion', name], capture_output=True, text=True, env=environment)
     if version.returncode != 0:
         raise ValueError(f'missing {name} development files; install the documented dependencies or use --skip-deps')
     match = re.match(r'(\d+)\.(\d+)(?:\.(\d+))?', version.stdout.strip())
@@ -605,6 +605,18 @@ def run_director(args, parser, prefix):
     state = (args.state_dir.expanduser() if args.state_dir else prefix / 'var' / 'tompouce-director').absolute()
     if not re.fullmatch(r'/[A-Za-z0-9_./-]+', str(state)) or '..' in state.parts:
         parser.error('use an absolute --state-dir without spaces, shell metacharacters or ..')
+    xxd = None
+    if args.xxd:
+        xxd = args.xxd.expanduser().absolute()
+        if not xxd.is_file() or not os.access(xxd, os.X_OK):
+            parser.error('--xxd must point at an executable xxd binary or compatible shim (only "xxd -i -n SYMBOL" is used)')
+    lws_prefix = None
+    if args.lws_prefix:
+        lws_prefix = args.lws_prefix.expanduser().absolute()
+        if not re.fullmatch(r'/[A-Za-z0-9_./-]+', str(lws_prefix)) or '..' in lws_prefix.parts:
+            parser.error('use an absolute --lws-prefix without spaces, shell metacharacters or ..')
+        if not (lws_prefix / 'lib' / 'pkgconfig').is_dir() and not (lws_prefix / 'lib64' / 'pkgconfig').is_dir():
+            parser.error('--lws-prefix has no lib/pkgconfig (or lib64/pkgconfig) underneath it')
     binary = prefix / 'bin' / 'tompouce-director'
     support = prefix / 'share' / 'tompouce-director'
     for relative in ('CMakeLists.txt', 'cmake/Embed.cmake', 'director/main.c',
@@ -615,7 +627,21 @@ def run_director(args, parser, prefix):
     generator = 'Ninja' if shutil.which('ninja') else 'Unix Makefiles'
     configure = ['cmake', '-S', str(SOURCE), '-B', '<build>', '-G', generator,
                  '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF', '-DWITH_ENGINE=OFF', '-DWITH_DIRECTOR=ON']
+    environment = os.environ.copy()
+    if xxd:
+        configure.append(f'-DXXD_EXECUTABLE={xxd}')
+    if lws_prefix:
+        hits = [str(lws_prefix / variant) for variant in ('lib/pkgconfig', 'lib64/pkgconfig')
+                if (lws_prefix / variant).is_dir()]
+        if environment.get('PKG_CONFIG_PATH'):
+            hits.append(environment['PKG_CONFIG_PATH'])
+        environment['PKG_CONFIG_PATH'] = os.pathsep.join(hits)
+        configure.append(f'-DCMAKE_PREFIX_PATH={lws_prefix}')
     print(f'Director binary: {binary}\nListen: {args.listen}\nState directory: {state}\nService: {kind}')
+    if xxd:
+        print(f'xxd override: {xxd}')
+    if lws_prefix:
+        print(f'libwebsockets prefix: {lws_prefix}')
     if family:
         print('System packages: ' + ' '.join(dependency_command(family, {}, False, DIRECTOR_PACKAGES)))
     print('Plan: dependencies → director-only CMake build → install binary → service files → enable steps')
@@ -631,19 +657,19 @@ def run_director(args, parser, prefix):
         if family == 'debian':
             run(privilege + ['apt-get', 'update'])
         run(privilege + dependency_command(family, {}, False, DIRECTOR_PACKAGES))
-    for tool in ('cmake', 'pkg-config', 'xxd'):
+    for tool in ['cmake', 'pkg-config'] + ([] if xxd else ['xxd']):
         if not shutil.which(tool):
             raise ValueError(f'missing build tool: {tool}')
-    if installed_library_version('libwebsockets') < (4, 5):
+    if installed_library_version('libwebsockets', environment) < (4, 5):
         raise ValueError('libwebsockets is older than the required 4.5; see docs/hosting.md section 4 for the source-build fallback')
-    if installed_library_version('libsodium') < (1, 0, 20):
+    if installed_library_version('libsodium', environment) < (1, 0, 20):
         raise ValueError('libsodium is older than the required 1.0.20')
-    if subprocess.run(['pkg-config', '--exists', 'libcjson'], capture_output=True).returncode != 0:
+    if subprocess.run(['pkg-config', '--exists', 'libcjson'], capture_output=True, env=environment).returncode != 0:
         raise ValueError('missing libcjson development files')
     with tempfile.TemporaryDirectory(prefix='tompouce-director-build-') as temporary:
         build = Path(temporary) / 'build'
-        run([part if part != '<build>' else str(build) for part in configure])
-        run(['cmake', '--build', str(build), '--parallel', str(args.jobs), '--target', 'tompouce-director'])
+        run([part if part != '<build>' else str(build) for part in configure], env=environment)
+        run(['cmake', '--build', str(build), '--parallel', str(args.jobs), '--target', 'tompouce-director'], env=environment)
         built = build / 'tompouce-director'
         if not built.is_file():
             raise ValueError('director build did not produce a binary')
@@ -769,6 +795,8 @@ def main(argv=None):
     parser.add_argument('--service', default='auto', choices=('auto', 'systemd', 'systemd-user', 'openbsd', 'freebsd', 'sysv', 'none'),
                         help='service file to install (default: auto by platform; never enabled automatically)')
     parser.add_argument('--service-user', help='dedicated service account for BSD rc and SysV (default: _tompouce-director on BSD, tompouce-director on Linux)')
+    parser.add_argument('--xxd', type=Path, help='xxd binary for asset embedding (default: first xxd on PATH; only "xxd -i -n SYMBOL" is used, so a minimal shim suffices)')
+    parser.add_argument('--lws-prefix', type=Path, help='prefix of a hand-built libwebsockets >= 4.5.8 (adds <prefix>/lib/pkgconfig to PKG_CONFIG_PATH and CMAKE_PREFIX_PATH)')
     parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 2, 4), help='parallel build/download jobs, 1..16')
     parser.add_argument('--dry-run', action='store_true', help='print the plan without changes or downloads')
     args = parser.parse_args(argv)

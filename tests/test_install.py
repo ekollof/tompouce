@@ -309,6 +309,21 @@ class InstallerTest(unittest.TestCase):
             self.assertIn('127.0.0.1:7420', result.stdout)
             self.assertFalse(prefix.exists())
 
+    def test_director_overrides_accepted_and_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            lws = Path(root) / 'lws' / 'lib' / 'pkgconfig'
+            lws.mkdir(parents=True)
+            base = ['bash', 'install.sh', '--director', '--dry-run', '--skip-deps',
+                    '--prefix', root + '/uncreated', '--xxd', '/bin/true', '--lws-prefix', str(lws.parent.parent)]
+            result = subprocess.run(base, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('xxd override: /bin/true', result.stdout)
+            self.assertIn('libwebsockets prefix:', result.stdout)
+            bad_xxd = base[:-4] + ['--xxd', root + '/missing-xxd']
+            self.assertNotEqual(subprocess.run(bad_xxd, capture_output=True, text=True).returncode, 0)
+            bad_lws = base[:-2] + [root]
+            self.assertNotEqual(subprocess.run(bad_lws, capture_output=True, text=True).returncode, 0)
+
     def test_director_rejects_engine_options(self):
         with tempfile.TemporaryDirectory() as root:
             base = ['bash', 'install.sh', '--director', '--dry-run', '--skip-deps', '--prefix', root + '/uncreated']
@@ -335,6 +350,8 @@ class InstallerTest(unittest.TestCase):
                    'openbsd': 'libwebsockets', 'freebsd': 'libwebsockets'}
         for family, marker in markers.items():
             self.assertIn(marker, installer.DIRECTOR_PACKAGES[family])
+        for family in ('openbsd', 'freebsd'):
+            self.assertIn('bash', installer.DIRECTOR_PACKAGES[family])
         self.assertEqual(installer.dependency_command('openbsd', {}, False, installer.DIRECTOR_PACKAGES)[0], 'pkg_add')
         self.assertEqual(installer.dependency_command('freebsd', {}, False, installer.DIRECTOR_PACKAGES)[:2], ['pkg', 'install'])
         for family in markers:

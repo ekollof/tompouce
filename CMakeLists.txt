@@ -68,7 +68,11 @@ add_custom_target(embedded_web_assets DEPENDS ${web_asset_incs})
 if(WITH_DIRECTOR)
     pkg_check_modules(LIBWEBSOCKETS REQUIRED IMPORTED_TARGET libwebsockets>=4.5.8)
     include(CheckCSourceCompiles)
-    set(CMAKE_REQUIRED_LIBRARIES PkgConfig::LIBWEBSOCKETS)
+    # Use the full pkg-config flags, not just the imported target: outside
+    # the default linker path (for example /usr/local/lib on OpenBSD) the
+    # probe needs the -L entries or it fails while the real target links fine.
+    set(CMAKE_REQUIRED_INCLUDES ${LIBWEBSOCKETS_INCLUDE_DIRS})
+    set(CMAKE_REQUIRED_LIBRARIES ${LIBWEBSOCKETS_LDFLAGS})
     check_c_source_compiles([=[
         #include <libwebsockets.h>
         #if !defined(LWS_WITH_TLS) || defined(LWS_WITH_MBEDTLS)
@@ -76,6 +80,7 @@ if(WITH_DIRECTOR)
         #endif
         int main(void) { return 0; }
     ]=] LIBWEBSOCKETS_NATIVE_TLS)
+    unset(CMAKE_REQUIRED_INCLUDES)
     unset(CMAKE_REQUIRED_LIBRARIES)
     if(NOT LIBWEBSOCKETS_NATIVE_TLS)
         message(FATAL_ERROR "WITH_DIRECTOR needs libwebsockets with OpenSSL-compatible TLS support")

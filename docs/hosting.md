@@ -108,6 +108,26 @@ otherwise the rendered files land in
 commands. The manual steps underneath are the fallback — and what the
 installer does.
 
+Three platform gotchas, all handled by flags:
+
+- `install.sh` itself is bash (`#!/usr/bin/env bash`), and OpenBSD's base
+  `sh` is pdksh — so `bash` is in the installer's OpenBSD/FreeBSD
+  dependency lists. If Salt (or you) invokes the installer, use bash
+  explicitly on those machines.
+- `xxd` has no standalone OpenBSD port (only version-pinned `vim-*`).
+  Only `xxd -i -n SYMBOL` is ever used (`cmake/Embed.cmake`), so a minimal
+  shim suffices: pass it with `--xxd /path/to/xxd`. Without the flag the
+  installer requires `xxd` on `PATH`, and CMake needs either that or
+  `-DXXD_EXECUTABLE=` (which `--xxd` forwards).
+- Ports libwebsockets is 4.3.2, below the 4.5.8 floor — the installer
+  fails closed with the floor message. Build ≥ 4.5.8 from a release
+  tarball into a prefix and hand it to the installer with
+  `--lws-prefix /opt/lws` (adds its `lib/pkgconfig` to `PKG_CONFIG_PATH`
+  and `CMAKE_PREFIX_PATH` for the configure, the floor checks and the
+  build). The tarball build itself stays manual/Salt-side; the Salt
+  reference fetches a `source_hash`-pinned tarball and runs `ldconfig -m`
+  afterwards.
+
 Build dependencies (all platforms): a C11 compiler, CMake ≥ 3.20,
 pkg-config, ninja or make, a `xxd` binary on `PATH` (the embed step
 needs it), plus `libwebsockets ≥ 4.5.8` with OpenSSL-compatible TLS,

@@ -614,7 +614,7 @@ def run_director(args, parser, prefix):
     family = distro()[0] if not args.skip_deps else None
     generator = 'Ninja' if shutil.which('ninja') else 'Unix Makefiles'
     configure = ['cmake', '-S', str(SOURCE), '-B', '<build>', '-G', generator,
-                 '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF', '-DWITH_DIRECTOR=ON']
+                 '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF', '-DWITH_ENGINE=OFF', '-DWITH_DIRECTOR=ON']
     print(f'Director binary: {binary}\nListen: {args.listen}\nState directory: {state}\nService: {kind}')
     if family:
         print('System packages: ' + ' '.join(dependency_command(family, {}, False, DIRECTOR_PACKAGES)))

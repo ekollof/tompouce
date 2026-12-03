@@ -119,7 +119,7 @@ run build` regenerates the committed `web-collab/dist/`).
 Build and smoke-test (all platforms):
 
 ```
-cmake -S . -B build -DWITH_DIRECTOR=ON
+cmake -S . -B build -DWITH_ENGINE=OFF -DWITH_DIRECTOR=ON
 cmake --build build --target tompouce-director
 ./build/tompouce-director --version
 curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:7420/j/create

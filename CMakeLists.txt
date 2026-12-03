@@ -33,6 +33,68 @@ endif()
 find_package(PkgConfig REQUIRED)
 find_package(Threads REQUIRED)
 find_program(XXD_EXECUTABLE xxd REQUIRED)
+
+# The engine and the director build independently. Director-only
+# (-DWITH_ENGINE=OFF -DWITH_DIRECTOR=ON) needs just libwebsockets,
+# libsodium and libcjson, so it configures on machines without ALSA,
+# audio libraries or tree-sitter (for example the OpenBSD host).
+option(WITH_ENGINE "Build the full Tompouce engine" ON)
+option(WITH_DIRECTOR "Build the standalone tompouce-director server" OFF)
+
+function(tompouce_embed input output symbol)
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/${output}"
+        COMMAND "${CMAKE_COMMAND}" -DXXD=${XXD_EXECUTABLE}
+            -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/${input}
+            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/generated/${output}
+            -DSYMBOL=${symbol} -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Embed.cmake"
+        DEPENDS "${input}" cmake/Embed.cmake VERBATIM)
+endfunction()
+# Static Jam web pages (§6.4) are embedded into the director so it stays a
+# single self-hosted binary. Regenerate dist with `npm --prefix web-collab
+# run build` when the pages change.
+set(web_asset_incs "")
+foreach(asset join.html join.css join.js qr.js code.js create.html create.js
+        owner.html owner.js manifest.json licenses.txt)
+    string(REGEX REPLACE "[./-]" "_" asset_symbol "${asset}")
+    tompouce_embed(web-collab/dist/${asset} webcollab_${asset_symbol}.inc
+        webcollab_${asset_symbol})
+    list(APPEND web_asset_incs
+        "${CMAKE_CURRENT_BINARY_DIR}/generated/webcollab_${asset_symbol}.inc")
+endforeach()
+add_custom_target(embedded_web_assets DEPENDS ${web_asset_incs})
+
+# Standalone collab director. Deliberately outside tompouce_core: a server
+# must not link the engine. Shares only the protocol codec sources.
+if(WITH_DIRECTOR)
+    pkg_check_modules(LIBWEBSOCKETS REQUIRED IMPORTED_TARGET libwebsockets>=4.5.8)
+    include(CheckCSourceCompiles)
+    set(CMAKE_REQUIRED_LIBRARIES PkgConfig::LIBWEBSOCKETS)
+    check_c_source_compiles([=[
+        #include <libwebsockets.h>
+        #if !defined(LWS_WITH_TLS) || defined(LWS_WITH_MBEDTLS)
+        #error native OpenSSL-compatible TLS is required
+        #endif
+        int main(void) { return 0; }
+    ]=] LIBWEBSOCKETS_NATIVE_TLS)
+    unset(CMAKE_REQUIRED_LIBRARIES)
+    if(NOT LIBWEBSOCKETS_NATIVE_TLS)
+        message(FATAL_ERROR "WITH_DIRECTOR needs libwebsockets with OpenSSL-compatible TLS support")
+    endif()
+    pkg_check_modules(LIBSODIUM REQUIRED IMPORTED_TARGET libsodium>=1.0.20)
+    pkg_check_modules(LIBCJSON REQUIRED IMPORTED_TARGET libcjson)
+    add_executable(tompouce-director director/main.c director/session.c
+        director/room.c director/store.c director/blob_store.c director/blob_http.c
+        director/codes.c director/web_api.c director/web_http.c director/rate_limits.c src/collab_proto.c src/collab_crypto.c)
+    target_include_directories(tompouce-director PRIVATE include director
+        "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    add_dependencies(tompouce-director embedded_web_assets)
+    target_compile_options(tompouce-director PRIVATE -Wall -Wextra -Werror -pedantic)
+    target_link_libraries(tompouce-director PRIVATE PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM PkgConfig::LIBCJSON m)
+    add_test(NAME director_starts COMMAND tompouce-director --version)
+    set_tests_properties(director_starts PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 60)
+endif()
+
+if(WITH_ENGINE)
 pkg_check_modules(LILV QUIET IMPORTED_TARGET lilv-0)
 if(LILV_FOUND)
     set(TOMPOUCE_HAVE_LV2 1)
@@ -163,38 +225,6 @@ if(WITH_V8)
     endif()
 endif()
 
-# Standalone collab director. Deliberately outside tompouce_core: a server
-# must not link the engine. Shares only the protocol codec sources.
-option(WITH_DIRECTOR "Build the standalone tompouce-director server" OFF)
-if(WITH_DIRECTOR)
-    pkg_check_modules(LIBWEBSOCKETS REQUIRED IMPORTED_TARGET libwebsockets>=4.5.8)
-    include(CheckCSourceCompiles)
-    set(CMAKE_REQUIRED_LIBRARIES PkgConfig::LIBWEBSOCKETS)
-    check_c_source_compiles([=[
-        #include <libwebsockets.h>
-        #if !defined(LWS_WITH_TLS) || defined(LWS_WITH_MBEDTLS)
-        #error native OpenSSL-compatible TLS is required
-        #endif
-        int main(void) { return 0; }
-    ]=] LIBWEBSOCKETS_NATIVE_TLS)
-    unset(CMAKE_REQUIRED_LIBRARIES)
-    if(NOT LIBWEBSOCKETS_NATIVE_TLS)
-        message(FATAL_ERROR "WITH_DIRECTOR needs libwebsockets with OpenSSL-compatible TLS support")
-    endif()
-    pkg_check_modules(LIBSODIUM REQUIRED IMPORTED_TARGET libsodium>=1.0.20)
-    pkg_check_modules(LIBCJSON REQUIRED IMPORTED_TARGET libcjson)
-    add_executable(tompouce-director director/main.c director/session.c
-        director/room.c director/store.c director/blob_store.c director/blob_http.c
-        director/codes.c director/web_api.c director/web_http.c director/rate_limits.c src/collab_proto.c src/collab_crypto.c)
-    target_include_directories(tompouce-director PRIVATE include director
-        "${CMAKE_CURRENT_BINARY_DIR}/generated")
-    add_dependencies(tompouce-director embedded_web_assets)
-    target_compile_options(tompouce-director PRIVATE -Wall -Wextra -Werror -pedantic)
-    target_link_libraries(tompouce-director PRIVATE PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM PkgConfig::LIBCJSON m)
-    add_test(NAME director_starts COMMAND tompouce-director --version)
-    set_tests_properties(director_starts PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 60)
-endif()
-
 option(WITH_CSOUND "Enable Csound when available" ON)
 set(default_csound "")
 foreach(candidate "$ENV{HOME}/.local/opt/tompouce-csound7" "$ENV{HOME}/.local/opt/strudelterm-csound7")
@@ -238,14 +268,6 @@ if(TREE_SITTER_PREFIX)
     list(APPEND CMAKE_INSTALL_RPATH "${tree_libdir}")
 endif()
 
-function(tompouce_embed input output symbol)
-    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/${output}"
-        COMMAND "${CMAKE_COMMAND}" -DXXD=${XXD_EXECUTABLE}
-            -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/${input}
-            -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/generated/${output}
-            -DSYMBOL=${symbol} -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Embed.cmake"
-        DEPENDS "${input}" cmake/Embed.cmake VERBATIM)
-endfunction()
 tompouce_embed(js/dist/runtime.js runtime.inc strudel_js_bundle)
 tompouce_embed(thirdparty/strudel-csound/presets.orc presets.inc strudel_csound_presets)
 tompouce_embed(js/dist/collab.js collab.inc collab_js_bundle)
@@ -253,19 +275,6 @@ add_custom_target(embedded_resources DEPENDS
     "${CMAKE_CURRENT_BINARY_DIR}/generated/runtime.inc"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/presets.inc"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/collab.inc")
-# Static Jam web pages (§6.4) are embedded into the director so it stays a
-# single self-hosted binary. Regenerate dist with `npm --prefix web-collab
-# run build` when the pages change.
-set(web_asset_incs "")
-foreach(asset join.html join.css join.js qr.js code.js create.html create.js
-        owner.html owner.js manifest.json licenses.txt)
-    string(REGEX REPLACE "[./-]" "_" asset_symbol "${asset}")
-    tompouce_embed(web-collab/dist/${asset} webcollab_${asset_symbol}.inc
-        webcollab_${asset_symbol})
-    list(APPEND web_asset_incs
-        "${CMAKE_CURRENT_BINARY_DIR}/generated/webcollab_${asset_symbol}.inc")
-endforeach()
-add_custom_target(embedded_web_assets DEPENDS ${web_asset_incs})
 
 add_library(quickjs STATIC thirdparty/quickjs/quickjs.c thirdparty/quickjs/cutils.c
     thirdparty/quickjs/libregexp.c thirdparty/quickjs/libunicode.c thirdparty/quickjs/dtoa.c)
@@ -346,6 +355,7 @@ if(BUILD_TESTING)
     find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
     include(cmake/Tests.cmake)
 endif()
+endif() # WITH_ENGINE
 
 # Bundle rebuilding is explicit; ordinary builds use the committed JS bundles.
 foreach(bundle js companion)

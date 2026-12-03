@@ -1454,18 +1454,46 @@ int javascript_play_styles(const JsProgram *p, double now, int *off, int *len,
     return javascript_editor_play_styles(p,NULL,now,off,len,color,flags,max);
 }
 
+/* Editor text for one room slot inside the composite source. The
+   composite joins slot texts with a newline, and editor_flatten may add
+   one more. Returns the slot's byte origin, or -1. */
+static int slot_editor_origin(const JsProgram *p, const char *editor, int *bytes_out) {
+    size_t total, elen;
+    if (!p || !editor || p->nslots<1 || !p->source) return -1;
+    total=strlen(p->source);
+    elen=strlen(editor);
+    for (int i=0;i<p->nslots;i++) {
+        int base=p->slot_bases[i];
+        int next=i+1<p->nslots?p->slot_bases[i+1]:(int)total;
+        int text_end=next>base?next-1:base;
+        size_t slen;
+        if (base<0 || text_end<base || (size_t)text_end>total) continue;
+        slen=(size_t)(text_end-base);
+        if ((elen==slen && !memcmp(p->source+base,editor,slen)) ||
+            (elen==slen+1 && editor[slen]=='\n' && !memcmp(p->source+base,editor,slen))) {
+            if (bytes_out) *bytes_out=(int)slen;
+            return base;
+        }
+    }
+    return -1;
+}
 int javascript_editor_play_styles(const JsProgram *p, const char *editor, double now, int *off, int *len,
                                   uint32_t *color, unsigned *flags, int max) {
     int n = 0;
     if (!p) return 0;
     pthread_mutex_lock((pthread_mutex_t *)&p->spans_lock);
+    int slot_bytes=0;
+    int slot_at=slot_editor_origin(p,editor,&slot_bytes);
     int identity=!editor || visual_source_matches(p->source,editor);
-    int mapped=editor && visual_source_matches(p->visual_source,editor);
-    if (!identity && !mapped) { pthread_mutex_unlock((pthread_mutex_t *)&p->spans_lock); return 0; }
+    int mapped=editor && slot_at<0 && visual_source_matches(p->visual_source,editor);
+    if (!identity && !mapped && slot_at<0) { pthread_mutex_unlock((pthread_mutex_t *)&p->spans_lock); return 0; }
     for (int i = 0; i < JS_SPANS && n < max; i++) {
         if (p->spans[i].len <= 0 || now < p->spans[i].begin || now >= p->spans[i].end) continue;
         int at=p->spans[i].off, length=p->spans[i].len;
-        if (!identity) {
+        if (slot_at>=0 && !identity) {
+            if (at<slot_at || at>=slot_at+slot_bytes || length>slot_at+slot_bytes-at) continue;
+            at-=slot_at;
+        } else if (!identity) {
             int found=0;
             for (int j=0;j<p->nhighlight_map;j++) {
                 const struct HighlightRange *range=&p->highlight_map[j];

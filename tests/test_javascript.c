@@ -902,7 +902,7 @@ static void test_collab_slots(void) {
     }
     /* Namespaced branch ids: authorship stays attributable per slot. */
     {
-        CollabSlotText slots[]={{0,"$: note(60).s('sine')"},{3,"$: note(64).s('sine')"}};
+        CollabSlotText slots[]={{0,"$: note(\"c3\").s('sine')"},{3,"$: note(\"e3\").s('sine')"}};
         cJSON *metadata=NULL;
         JsProgram *program=javascript_compile_slots(slots,2,120,NULL,&remote,&metadata,error,sizeof(error));
         if (!program) fprintf(stderr,"slots ids: %s\n",error);
@@ -920,6 +920,21 @@ static void test_collab_slots(void) {
             if (!strncmp(id->valuestring,"3/",2)) seen3=1;
         }
         assert(seen0 && seen3);
+        javascript_cache_spans(program,haps,0,2);
+        {
+            int off[8], len[8], n, i;
+            const char *mark0=strstr(slots[0].text,"c3");
+            const char *mark1=strstr(slots[1].text,"e3");
+            n=javascript_editor_play_styles(program,slots[0].text,.1,off,len,NULL,NULL,8);
+            assert(n>0);
+            for (i=0;i<n && !(off[i]==(int)(mark0-slots[0].text) && len[i]==2);i++) {}
+            assert(i<n);
+            n=javascript_editor_play_styles(program,slots[1].text,.1,off,len,NULL,NULL,8);
+            assert(n>0);
+            for (i=0;i<n && !(off[i]==(int)(mark1-slots[1].text) && len[i]==2);i++) {}
+            assert(i<n);
+            assert(!javascript_editor_play_styles(program,"note(99).s('sine')",.1,off,len,NULL,NULL,8));
+        }
         cJSON_Delete(haps); javascript_free(program);
     }
     /* Per-slot exception: one slot's throw must not silence the other. */

@@ -1957,16 +1957,14 @@ static void collab_doc_session_reset(void) {
     cd_close();
 }
 static int collab_solos_off_flag=0;
-/* Provisional room→local cycle mapping (M4 replaces it with the clock
-   filter). The join anchors the room epoch to the local cursor: later
-   director at_cycle values land at local_cursor + (at - room_now), where
-   room_now advances with the wall clock from the join instant (audio time
-   can freeze while stopped; the wall clock never does, so late evals
-   still take the no-rewind path). Exact when room and local tempo agree
-   (the loopback/test case); tempo skew, drift and cross-machine delay
-   are M4's job. */
+/* Room→local cycle mapping. Director at_cycle is seconds of the room
+   epoch, not of this client's membership. collab_epoch_c is that epoch's
+   start cycle; a clock update replaces it without moving the join wall.
+   Counting only time-since-join therefore schedules the eval a full
+   epoch-age later, and two clients that joined seconds apart start
+   seconds apart. The fitted room cycle is the same clock the director
+   used. Without a fit yet, land on the local cursor instead of guessing. */
 static double collab_epoch_c=0.0;
-static double collab_join_wall=0.0;
 static double collab_room_cps=0.5;
 /* M4 room-cycle anchor (§8.5): server microseconds of the joined epoch. */
 static uint64_t collab_epoch_us=0;
@@ -2046,7 +2044,6 @@ static void collab_session_reset(void) {
     sodium_memzero(collab_invite_ipk,sizeof(collab_invite_ipk));
     sodium_memzero(collab_invite_buf,sizeof(collab_invite_buf));
     collab_epoch_c=0.0;
-    collab_join_wall=0.0;
     collab_room_cps=0.5;
     collab_epoch_us=0;
     collab_applied_c=0.0;
@@ -2601,8 +2598,8 @@ static cJSON *collab_expect(const char *want, int timeout_ms, char *err,
    them at the next window without rewinding, like a late local load. */
 static double collab_pending_for(double at_cycle) {
     double room_now, local_cursor, pending;
-    room_now=collab_epoch_c+(now_seconds()-collab_join_wall)*
-        collab_room_cps;
+    if (!collab_room_cycle_now(&room_now) || !isfinite(room_now))
+        room_now=at_cycle;
     pthread_mutex_lock(&tracks_lock);
     local_cursor=(track_count==1 && tracks[0].javascript)?
         tracks[0].js_cursor:room_now;
@@ -5595,7 +5592,6 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
             collab_staged_cps=cps;
         }
         pthread_mutex_unlock(&collab_clock_lock);
-        collab_join_wall=now_seconds();
     }
     if (!cd_is_open() && !cd_open(err,errlen)) {
         cJSON_Delete(joined);

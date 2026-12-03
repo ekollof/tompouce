@@ -24,6 +24,33 @@ double scheduler_start_time = 0.0;
    generator re-anchors the room mapping instead of slewing. The soak
    gate reads it through the accessor below. */
 static unsigned long long schedule_collab_reanchors = 0;
+/* Steering waits until the fit's uncertainty has stopped moving. A slew
+   while epsilon is still settling, or after a compile hitch, is the
+   audible drift. Local phase runs until then; the lock-in is one step. */
+static int collab_steer_settled;
+static double collab_steer_quiet_since;
+static double collab_steer_eps;
+static int collab_steer_ready(double now) {
+    double eps;
+    if (!collab_audio_trusted()) {
+        collab_steer_quiet_since=0.0;
+        collab_steer_settled=0;
+        return 0;
+    }
+    eps=collab_clock_epsilon_us();
+    /* No fitted uncertainty (the filter is not running). Tests steer
+       immediately. A live fit waits until epsilon holds within 2 ms. */
+    if (!isfinite(eps) || eps<0.0) return 1;
+    if (collab_steer_quiet_since==0.0 || fabs(eps-collab_steer_eps)>2000.0) {
+        collab_steer_quiet_since=now;
+        collab_steer_eps=eps;
+        collab_steer_settled=0;
+        return 0;
+    }
+    if (!collab_steer_settled && now-collab_steer_quiet_since>=1.0)
+        collab_steer_settled=1;
+    return collab_steer_settled;
+}
 static double schedule_reanchor_last_ms = 0.0;
 static CcReanchorLog schedule_reanchor_log = CC_REANCHOR_LOG_INIT;
 static unsigned long long scheduler_collab_reanchors(void)
@@ -827,7 +854,11 @@ int scheduler_editor_play_styles(double now, const char *editor, int *off, int *
     pthread_mutex_lock(&tracks_lock);
     for (int ti=0;ti<track_count && n<max;ti++) {
         Track *t=&tracks[ti];
-        if (t->javascript && t->active && !t->mute && javascript_matches(t->javascript,current_code))
+        /* Local programs must still be the evaluated buffer. A room
+           program's source is the slot composite; the editor is one slot,
+           so the match lives in the style query. */
+        if (t->javascript && t->active && !t->mute &&
+            (editor || javascript_matches(t->javascript,current_code)))
             n+=javascript_editor_play_styles(t->javascript,editor,now,off+n,len+n,color?color+n:NULL,flags?flags+n:NULL,max-n);
     }
     pthread_mutex_unlock(&tracks_lock);
@@ -899,8 +930,11 @@ static int schedule_live_javascript(double now) {
     if (collab_joined())
         collab_clock_audio_sample((uint64_t)(now_seconds()*1000000.0),
             now*1000000.0);
-    else if (tracks[0].collab_clock)
-        tracks[0].collab_clock=0;
+    else {
+        collab_steer_quiet_since=0.0;
+        collab_steer_settled=0;
+        if (tracks[0].collab_clock) tracks[0].collab_clock=0;
+    }
     Track *track=&tracks[0];
     if (track->js_seconds<=0) {
         if (!track->javascript) track->next_cycle=now+.11;
@@ -945,7 +979,8 @@ static int schedule_live_javascript(double now) {
         /* A staged tempo change takes effect exactly at c_b; the
            correction below then re-anchors onto it. */
         if (trusted) collab_room_apply_staged();
-        if (!track->collab_clock && trusted && cps>0) {
+        if (!track->collab_clock && trusted && cps>0 &&
+            collab_steer_ready(now)) {
             double c_now=0.0, anchor=0.0, a_at=0.0;
             if (collab_room_cycle_now(&c_now) &&
                 collab_audio_time_for_cycle(floor(c_now),collab_latency_total_us(),&a_at)) {
@@ -978,6 +1013,11 @@ static int schedule_live_javascript(double now) {
                 e_ms=(phase-a_target)*1000.0;
                 dec=collab_correct_window(e_ms,epoch_changed,&slew);
             }
+            /* Local phase until the fit holds still. An absurd error or a
+               tempo epoch still moves; a settling slew does not. */
+            if (!collab_steer_ready(now) && !epoch_changed &&
+                !cc_reanchor_absurd(e_ms))
+                dec=CC_CORRECT_NONE;
             if (dec==CC_CORRECT_REANCHOR) {
                 double anchor=floor(begin)+1.0, at=0.0;
                 char line[128];
@@ -1079,6 +1119,10 @@ static int schedule_live_javascript(double now) {
         if (gap>1.0) {
             phase=now;
             if (isfinite(seconds) && seconds>0.0) {
+                /* A room stall must not walk the cycle forward. A shorter
+                   gap is the normal 100 ms phase lead; rebasing that
+                   makes every tick look 100 ms late and re-anchors
+                   forever, so the pattern never stays scheduled. */
                 if (room_clock) origin=phase-begin*seconds;
                 else begin=(now-origin)/seconds;
             }

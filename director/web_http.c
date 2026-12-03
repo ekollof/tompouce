@@ -46,6 +46,12 @@ static const WebAsset web_assets[]={
     {"/j/dist/licenses.txt",webcollab_licenses_txt,
         sizeof(webcollab_licenses_txt),"text/plain; charset=utf-8"}
 };
+/* Health endpoint body. Constant bytes by design (see the ops section of
+   multiplayer.md): monitoring may hit this often, and it must carry no
+   room ids, keys or version-dependent output. */
+static const unsigned char healthz_body[]="{\"status\":\"ok\"}";
+static const WebAsset healthz_asset={"/healthz",healthz_body,
+    sizeof(healthz_body)-1,"application/json"};
 static const WebAsset *find_asset(const char *path) {
     unsigned i;
     for (i=0;i<sizeof(web_assets)/sizeof(web_assets[0]);i++)
@@ -66,13 +72,18 @@ static int web_route(const char *uri, const WebAsset **out) {
     char path[256];
     const char *query;
     size_t len;
-    if (!uri || (strncmp(uri,"/j/",3)!=0 && strncmp(uri,"/o/",3)!=0))
-        return 0;
+    if (!uri) return 0;
     query=strchr(uri,'?');
     len=query?(size_t)(query-uri):strlen(uri);
     if (!len || len>=sizeof(path)) return 0;
     memcpy(path,uri,len);
     path[len]=0;
+    if (!strcmp(path,"/healthz")) {
+        *out=&healthz_asset;
+        return 1;
+    }
+    if (strncmp(uri,"/j/",3)!=0 && strncmp(uri,"/o/",3)!=0)
+        return 0;
     if (!strcmp(path,"/j/create")) *out=find_asset("/j/dist/create.html");
     else if (path[1]=='o' && path[2]=='/' && room_ok(path+3))
         *out=find_asset("/j/dist/owner.html");
@@ -141,7 +152,8 @@ int director_web_http(struct lws *wsi, enum lws_callback_reasons reason,
     if (reason!=LWS_CALLBACK_HTTP) return 0;
     if (lws_hdr_copy(wsi,uri,sizeof(uri),WSI_TOKEN_GET_URI)<=0)
         return 0;
-    if (strncmp(uri,"/j/",3)!=0 && strncmp(uri,"/o/",3)!=0)
+    if (strncmp(uri,"/j/",3)!=0 && strncmp(uri,"/o/",3)!=0 &&
+        strncmp(uri,"/healthz",8)!=0)
         return 0;
     if (!web_route(uri,&asset)) {
         lws_return_http_status(wsi,HTTP_STATUS_NOT_FOUND,NULL);

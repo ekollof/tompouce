@@ -63,6 +63,10 @@ if(WITH_COLLAB)
     if(WITH_DIRECTOR)
         tompouce_test(director_codes)
         tompouce_test(director_api)
+        tompouce_test(director_health)
+        add_dependencies(test_director_health embedded_web_assets)
+        target_link_libraries(test_director_health PRIVATE
+            PkgConfig::LIBWEBSOCKETS)
         target_include_directories(test_director_codes PRIVATE director)
         target_include_directories(test_director_api PRIVATE director)
         target_link_libraries(test_director_codes PRIVATE

@@ -399,6 +399,44 @@ int main(void) {
         strstr(output,"join cancelled")==NULL,"cli accept prompt");
     CHECK(strstr(output,key_b64)==NULL,"accept hides key");
 
+    /* Bare lobby links carry no fragment: same host/path grammar,
+       COLLAB_LINK_LOBBY kind, no secret material to clear. */
+    {
+        CollabLink lobby;
+        char detail[512];
+        snprintf(text,sizeof(text),"https://example.com/j/%s",room);
+        CHECK(cl_parse_link(text,&lobby,err,sizeof(err)),"bare lobby parses");
+        CHECK(lobby.kind==COLLAB_LINK_LOBBY,"bare lobby kind");
+        CHECK(!strcmp(lobby.host,"example.com") && lobby.port==443,
+            "bare lobby host");
+        CHECK(!strcmp(lobby.room,room),"bare lobby room");
+        CHECK(cl_describe_link(&lobby,detail,sizeof(detail)),
+            "lobby describe ok");
+        CHECK(strstr(detail,"public lobby")!=NULL,"lobby warns no E2E");
+        CHECK(strstr(detail,"resets when empty")!=NULL,
+            "lobby describe mentions reset");
+        cl_link_clear(&lobby);
+        snprintf(text,sizeof(text),"tompouce://join/example.com/%s",room);
+        CHECK(cl_parse_link(text,&lobby,err,sizeof(err)),
+            "bare native lobby parses");
+        CHECK(lobby.kind==COLLAB_LINK_LOBBY &&
+            !strcmp(lobby.host,"example.com") && lobby.port==443,
+            "bare native lobby fields");
+        /* Lobby links round-trip through the builder as bare links
+           (no fragment, no secrets). */
+        CHECK(cl_build_link(&lobby,1,custom,sizeof(custom))>0,
+            "bare lobby builds");
+        CHECK(!strcmp(custom,text),"bare lobby round-trips");
+        cl_link_clear(&lobby);
+        /* Non-room paths, owner paths and queries still need a fragment. */
+        expect_bad("https://example.com/j/room");
+        expect_bad("https://example.com/o/mfrggzdfmztwq2lknnwg23tpoa");
+        expect_bad("https://example.com/j/mfrggzdfmztwq2lknnwg23tpoa?x=1");
+        expect_bad("https://example.com/x/mfrggzdfmztwq2lknnwg23tpoa");
+        expect_bad("tompouce://join/example.com");
+        expect_bad("https://example.com/j/not-a-room");
+    }
+
     cl_link_clear(&link);
     snprintf(path,sizeof(path),"%s/tompouce/collab.json",dir);
     unlink(path);

@@ -1695,6 +1695,11 @@ static uint8_t collab_self_sk[CCR_SK_BYTES];
 static int collab_have_keys=0;
 static uint8_t collab_roomkey[CCR_KEY_BYTES];
 static int collab_have_roomkey=0;
+/* Public-lobby mode: no room key exists anywhere client-side, frames go
+   out and are accepted in the clear, and joined reported e2e:false with
+   a lobby name. Set on joined, cleared with everything else on reset. */
+static int collab_lobby_mode=0;
+static char collab_lobby_title[64];
 static uint8_t collab_sub_frame[CCR_KEY_BYTES];
 static uint8_t collab_sub_ctrl[CCR_KEY_BYTES];
 static uint8_t collab_admission[CCR_KEY_BYTES];
@@ -1733,6 +1738,7 @@ static struct {
     int have_owner_seed;
     uint8_t resume[32];
     int have_resume;
+    int via_lobby;
 } collab_last;
 static void collab_last_clear(void) {
     sodium_memzero(&collab_last,sizeof(collab_last));
@@ -2027,6 +2033,8 @@ static void collab_session_reset(void) {
     collab_have_roomkey=0;
     collab_key_epoch_value=0;
     collab_have_opk=0;
+    collab_lobby_mode=0;
+    collab_lobby_title[0]=0;
     collab_roomid[0]=0;
     collab_joined_flag=0;
     collab_synced_flag=0;
@@ -2415,6 +2423,13 @@ static void collab_verify_member(int at) {
     m=&collab_members[at];
     m->verified=0;
     m->is_owner=0;
+    if (collab_lobby_mode) {
+        /* Public lobby: no owner key or certificates exist anywhere by
+           design. Admission on the member signature is the whole trust
+           decision, so every joined member is a verified plain editor. */
+        m->verified=1;
+        return;
+    }
     if (!collab_have_opk) return;
     opk=collab_pin_strength>0?collab_pinned_opk:collab_opk;
     if (!memcmp(m->pk,collab_opk,CCR_PK_BYTES)) {
@@ -2759,10 +2774,47 @@ static int collab_send_doc_frame(uint8_t kind, int slot, const uint8_t *update,
     int ok=0, slot_ok;
     if (kind==2) slot_ok=slot==(int)CP_AWARENESS_SLOT;
     else slot_ok=slot>=0 && slot<CP_SLOTS_MAX;
-    if (!collab_transport || !collab_joined_flag || !collab_have_roomkey ||
+    if (!collab_transport || !collab_joined_flag ||
+        (!collab_have_roomkey && !collab_lobby_mode) ||
         !collab_have_keys || !slot_ok || !update || !len ||
-        len>cap-COLLAB_FRAME_SEAL_OVERHEAD ||
         collab_bin_seq==UINT32_MAX) return 0;
+    if (collab_lobby_mode) {
+        /* Public lobby: the room key does not exist, so frames go out
+           in the clear with the plaintext bit set. Same framing, no
+           sealed envelope. */
+        if (len>cap-CP_BIN_HEADER) return 0;
+        seq=collab_bin_seq+1;
+        collab_bin_seq=seq;
+        frame_len=CP_BIN_HEADER+len;
+        frame=malloc(frame_len);
+        if (!frame) goto done;
+        frame[0]=CP_BIN_VER;
+        frame[1]=kind;
+        frame[2]=(uint8_t)(((uint16_t)slot)>>8);
+        frame[3]=(uint8_t)slot;
+        frame[4]=frame[5]=frame[6]=frame[7]=0; /* director assigns member */
+        frame[8]=(uint8_t)(seq>>24);
+        frame[9]=(uint8_t)(seq>>16);
+        frame[10]=(uint8_t)(seq>>8);
+        frame[11]=(uint8_t)seq;
+        frame[12]=(uint8_t)(collab_key_epoch_value>>8);
+        frame[13]=(uint8_t)collab_key_epoch_value;
+        frame[14]=CP_BIN_FLAG_PLAINTEXT;
+        frame[15]=0;
+        frame[16]=(uint8_t)(len>>24);
+        frame[17]=(uint8_t)(len>>16);
+        frame[18]=(uint8_t)(len>>8);
+        frame[19]=(uint8_t)len;
+        memcpy(frame+CP_BIN_HEADER,update,len);
+        ok=ctr_send_binary(collab_transport,frame,frame_len);
+        if (ok && kind!=2 && slot>=0 && slot<CP_SLOTS_MAX &&
+            collab_self_member>0 &&
+            collab_self_member<=COLLAB_MAX_MEMBERS &&
+            seq>collab_doc_seen[slot][collab_self_member])
+            collab_doc_seen[slot][collab_self_member]=seq;
+        goto done;
+    }
+    if (len>cap-COLLAB_FRAME_SEAL_OVERHEAD) return 0;
     seq=collab_bin_seq+1;
     if (!ccr_seal_frame(collab_sub_frame,collab_roomid,
             collab_key_epoch_value,(uint16_t)slot,kind,seq,collab_self_pk,
@@ -3255,6 +3307,18 @@ static void collab_clock_pump(void) {
 /* Verify and decrypt before parsing CRDT or awareness bytes. Unknown
    authors, ghosts, plaintext debug frames, stale/future epochs and ACL
    violations fail closed. */
+/* Plaintext lobby payload: copy verbatim instead of decrypting. The
+   sender was already verified as a joined member with write rights;
+   in a public lobby there is no key to check against, by design. */
+static int collab_plain_copy(const uint8_t *payload, size_t payload_len,
+    uint8_t **plain, size_t *plainlen) {
+    if (!payload || !payload_len || !plain || !plainlen) return 0;
+    *plain=malloc(payload_len);
+    if (!*plain) return 0;
+    memcpy(*plain,payload,payload_len);
+    *plainlen=payload_len;
+    return 1;
+}
 static int collab_handle_binary(const uint8_t *frame, size_t len) {
     CpBinHeader hdr;
     const uint8_t *payload=NULL;
@@ -3263,12 +3327,16 @@ static int collab_handle_binary(const uint8_t *frame, size_t len) {
     char *deltas=NULL;
     char err[256]="";
     int at, rc;
-    if (!frame || !collab_joined_flag || !collab_have_roomkey ||
+    if (!frame || !collab_joined_flag ||
+        (!collab_have_roomkey && !collab_lobby_mode) ||
         !collab_have_keys) return 1;
     if (cp_parse_binary(frame,len,&hdr,&payload,&payload_len)!=CP_E_NONE)
         return 1;
-    if (hdr.flags&CP_BIN_FLAG_PLAINTEXT || hdr.epoch!=
-        collab_key_epoch_value) return 1;
+    if (hdr.epoch!=collab_key_epoch_value) return 1;
+    /* Sealed rooms reject plaintext outright. Lobbies accept it: every
+       frame is public by design, and the sender is verified as a joined
+       member with write rights below. */
+    if ((hdr.flags&CP_BIN_FLAG_PLAINTEXT) && !collab_lobby_mode) return 1;
     if (hdr.kind==2) {
         uint32_t client=0;
         if (hdr.slot!=CP_AWARENESS_SLOT || hdr.member==collab_self_member)
@@ -3278,10 +3346,13 @@ static int collab_handle_binary(const uint8_t *frame, size_t len) {
         if (!hdr.seq) return 1;
         if (collab_members[at].has_awareness_seq &&
             (hdr.seq<=collab_members[at].awareness_seq)) return 1;
-        rc=ccr_open_frame(collab_sub_frame,collab_roomid,hdr.epoch,hdr.slot,
-            hdr.kind,hdr.seq,collab_members[at].pk,payload,payload_len,&plain,
-            &plainlen);
-        if (rc!=1 || !plain || !plainlen) {
+        if ((hdr.flags&CP_BIN_FLAG_PLAINTEXT) && collab_lobby_mode) {
+            if (!collab_plain_copy(payload,payload_len,&plain,&plainlen))
+                return 1;
+        } else if ((rc=ccr_open_frame(collab_sub_frame,collab_roomid,
+                hdr.epoch,hdr.slot,hdr.kind,hdr.seq,collab_members[at].pk,
+                payload,payload_len,&plain,&plainlen))!=1 ||
+            !plain || !plainlen) {
             free(plain);
             return 1;
         }
@@ -3310,10 +3381,13 @@ static int collab_handle_binary(const uint8_t *frame, size_t len) {
     at=collab_member_find(hdr.member);
     if (at<0 || !collab_members[at].verified ||
         !collab_author_may_write(hdr.member,hdr.slot)) return 1;
-    rc=ccr_open_frame(collab_sub_frame,collab_roomid,hdr.epoch,hdr.slot,
-        hdr.kind,hdr.seq,collab_members[at].pk,payload,payload_len,&plain,
-        &plainlen);
-    if (rc!=1 || !plain || !plainlen) {
+    if ((hdr.flags&CP_BIN_FLAG_PLAINTEXT) && collab_lobby_mode) {
+        if (!collab_plain_copy(payload,payload_len,&plain,&plainlen))
+            return 1;
+    } else if ((rc=ccr_open_frame(collab_sub_frame,collab_roomid,
+            hdr.epoch,hdr.slot,hdr.kind,hdr.seq,collab_members[at].pk,
+            payload,payload_len,&plain,&plainlen))!=1 ||
+        !plain || !plainlen) {
         free(plain);
         return 1;
     }
@@ -4953,6 +5027,12 @@ int collab_joined(void) {
 int collab_synced(void) {
     return collab_synced_flag;
 }
+int collab_is_lobby(void) {
+    return collab_joined_flag && collab_lobby_mode;
+}
+const char *collab_lobby_name(void) {
+    return collab_lobby_mode?collab_lobby_title:"";
+}
 uint64_t collab_last_eval_seq(void) {
     return collab_last_eval_applied;
 }
@@ -4985,7 +5065,7 @@ static int collab_auth(const char *room_id, int as_owner, char *err,
     char *pk_b64=NULL, *sig_b64=NULL, *proof_b64=NULL;
     cJSON *auth=NULL, *reply=NULL;
     int ok=0;
-    if (!collab_have_keys || !collab_have_roomkey ||
+    if (!collab_have_keys || (!collab_have_roomkey && collab_join_mode!=3) ||
         !collab_have_challenge) {
         collab_fail(err,errlen,"collab: no keys or challenge for auth");
         return 0;
@@ -5101,6 +5181,14 @@ static int collab_auth(const char *room_id, int as_owner, char *err,
         cJSON_AddStringToObject(auth,"resume",resume_b64);
         free(resume_b64);
         free(proof_b64);
+    } else if (collab_join_mode==3) {
+        /* Public lobby: the director admits on the member signature
+           alone, so no proof, invite or resume is attached. */
+        sodium_memzero(sig,sizeof(sig));
+        sodium_memzero(mac,sizeof(mac));
+        free(pk_b64);
+        free(sig_b64);
+        free(proof_b64);
     } else {
         proof_b64=collab_b64enc(mac,sizeof(mac));
         sodium_memzero(sig,sizeof(sig));
@@ -5171,7 +5259,7 @@ static char *collab_sealed_profile(void) {
 static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
     int as_owner, int use_invite, const uint8_t *invite_id,
     const uint8_t *isk, const uint8_t *pinned_opk, int use_resume,
-    const uint8_t *resume_token, const uint8_t *owner_seed,
+    const uint8_t *resume_token, const uint8_t *owner_seed, int use_lobby,
     char *err, size_t errlen) {
     uint8_t master[CCR_SEED_BYTES];
     uint8_t pk[CCR_PK_BYTES], sk[CCR_SK_BYTES];
@@ -5184,7 +5272,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         collab_fail(err,errlen,"collab: connect first");
         return 0;
     }
-    if (!room_id || !room_key) {
+    if (!room_id || (!room_key && !use_lobby)) {
         collab_fail(err,errlen,"collab: room id and key required");
         return 0;
     }
@@ -5216,7 +5304,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
             collab_last_eval_room_cycle=0.0;
         }
     }
-    collab_join_mode=use_resume?2:(use_invite?1:0);
+    collab_join_mode=use_resume?2:(use_invite?1:(use_lobby?3:0));
     if (use_resume) {
         if (!resume_token) {
             collab_fail(err,errlen,"collab: resume token required");
@@ -5263,11 +5351,13 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
     memcpy(collab_self_sk,sk,sizeof(sk));
     sodium_memzero(sk,sizeof(sk));
     collab_have_keys=1;
-    memcpy(collab_roomkey,room_key,CCR_KEY_BYTES);
-    collab_have_roomkey=1;
-    ccr_admission_key(room_key,collab_admission);
-    ccr_subkey(room_key,2,collab_sub_ctrl);
-    ccr_subkey(room_key,1,collab_sub_frame);
+    if (!use_lobby) {
+        memcpy(collab_roomkey,room_key,CCR_KEY_BYTES);
+        collab_have_roomkey=1;
+        ccr_admission_key(room_key,collab_admission);
+        ccr_subkey(room_key,2,collab_sub_ctrl);
+        ccr_subkey(room_key,1,collab_sub_frame);
+    }
     collab_key_epoch_value=0;
     snprintf(collab_roomid,sizeof(collab_roomid),"%s",room_id);
     if (!collab_auth(room_id,as_owner,err,errlen)) {
@@ -5275,8 +5365,8 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         return 0;
     }
     {
-        char *profile=collab_sealed_profile();
-        if (!profile) {
+        char *profile=use_lobby?NULL:collab_sealed_profile();
+        if (!use_lobby && !profile) {
             collab_fail(err,errlen,"collab: could not seal profile");
             collab_session_reset();
             return 0;
@@ -5290,8 +5380,12 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         }
         cJSON_AddStringToObject(join,"t","join");
         cJSON_AddStringToObject(join,"room",room_id);
-        cJSON_AddStringToObject(join,"profile",profile);
-        free(profile);
+        /* Lobbies get no profile: there is no key to seal it with, and
+           none is needed — the director accepts the bare join. */
+        if (profile) {
+            cJSON_AddStringToObject(join,"profile",profile);
+            free(profile);
+        }
         if (!collab_send_json(join)) {
             cJSON_Delete(join);
             collab_fail(err,errlen,"collab: join send failed");
@@ -5307,8 +5401,28 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
     }
     room=cJSON_GetObjectItemCaseSensitive(joined,"room");
     you=cJSON_GetObjectItemCaseSensitive(joined,"you");
-    if (!cJSON_IsObject(room) ||
-        !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(room,"e2e"))) {
+    if (!cJSON_IsObject(room)) {
+        cJSON_Delete(joined);
+        collab_fail(err,errlen,"collab: bad joined message");
+        collab_session_reset();
+        return 0;
+    }
+    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(room,"e2e"))) {
+        if (use_lobby) {
+            cJSON_Delete(joined);
+            collab_fail(err,errlen,"collab: lobby expected plaintext");
+            collab_session_reset();
+            return 0;
+        }
+    } else if (use_lobby &&
+        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(room,"lobby"))) {
+        const cJSON *lname=cJSON_GetObjectItemCaseSensitive(room,
+            "lobby_name");
+        collab_lobby_mode=1;
+        if (cJSON_IsString(lname) && lname->valuestring)
+            snprintf(collab_lobby_title,sizeof(collab_lobby_title),"%s",
+                lname->valuestring);
+    } else {
         cJSON_Delete(joined);
         collab_fail(err,errlen,"collab: room is not end-to-end");
         collab_session_reset();
@@ -5590,7 +5704,13 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
     collab_last.valid=1;
     snprintf(collab_last.url,sizeof(collab_last.url),"%s",collab_url);
     snprintf(collab_last.room_id,sizeof(collab_last.room_id),"%s",room_id);
-    memcpy(collab_last.room_key,room_key,CCR_KEY_BYTES);
+    if (use_lobby) {
+        /* No key material exists for a lobby; reconnect re-joins the
+           same open way instead of resuming. */
+        sodium_memzero(collab_last.room_key,sizeof(collab_last.room_key));
+    } else {
+        memcpy(collab_last.room_key,room_key,CCR_KEY_BYTES);
+    }
     if (owner_seed) {
         memcpy(collab_last.owner_seed,owner_seed,CCR_SEED_BYTES);
         collab_last.have_owner_seed=1;
@@ -5603,6 +5723,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
     if (!use_resume) {
         collab_last.as_owner=as_owner;
         collab_last.via_invite=use_invite?1:0;
+        collab_last.via_lobby=use_lobby?1:0;
         if (use_invite && invite_id && isk) {
             memcpy(collab_last.invite_id,invite_id,CCR_INVITE_ID_BYTES);
             memcpy(collab_last.isk,isk,CCR_SK_BYTES);
@@ -5624,7 +5745,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
 int collab_join_room(const char *room_id, const uint8_t room_key[32],
     int as_owner, char *err, size_t errlen) {
     return collab_join_inner(room_id,room_key,as_owner,0,NULL,NULL,NULL,0,
-        NULL,NULL,err,errlen);
+        NULL,NULL,0,err,errlen);
 }
 int collab_join_invite(const char *room_id, const uint8_t room_key[32],
     const char *invite_id, const uint8_t isk[64],
@@ -5641,7 +5762,7 @@ int collab_join_invite(const char *room_id, const uint8_t room_key[32],
         return 0;
     }
     return collab_join_inner(room_id,room_key,0,1,decoded,isk,pinned_opk,0,
-        NULL,NULL,err,errlen);
+        NULL,NULL,0,err,errlen);
 }
 int collab_join_link_tls(const CollabLink *link, const char *nick_override,
     const char *ca_file, const char *client_cert, const char *client_key,
@@ -5650,10 +5771,11 @@ int collab_join_link_tls(const CollabLink *link, const char *nick_override,
     char url[512], owner_path[1100];
     uint8_t owner_sk[CCR_SK_BYTES], owner_pk[CCR_PK_BYTES];
     uint8_t existing_sk[CCR_SK_BYTES], existing_pk[CCR_PK_BYTES];
-    int owner, owner_file_present=0, joined=0;
+    int owner, lobby, owner_file_present=0, joined=0;
     if (!link || (link->kind!=COLLAB_LINK_INVITE &&
-            link->kind!=COLLAB_LINK_OWNER)) {
-        collab_fail(err,errlen,"collab: not an invite or owner link");
+            link->kind!=COLLAB_LINK_OWNER &&
+            link->kind!=COLLAB_LINK_LOBBY)) {
+        collab_fail(err,errlen,"collab: not an invite, owner or lobby link");
         return 0;
     }
     if (nick_override &&
@@ -5678,6 +5800,7 @@ int collab_join_link_tls(const CollabLink *link, const char *nick_override,
         return 0;
     }
     owner=link->kind==COLLAB_LINK_OWNER;
+    lobby=link->kind==COLLAB_LINK_LOBBY;
     if (owner) {
         if (crypto_sign_seed_keypair(owner_pk,owner_sk,link->owner_seed)!=0 ||
             sodium_memcmp(owner_pk,link->opk,sizeof(owner_pk))!=0) {
@@ -5718,15 +5841,21 @@ int collab_join_link_tls(const CollabLink *link, const char *nick_override,
     if (client_key)
         snprintf(cfg.client_key,sizeof(cfg.client_key),"%s",client_key);
     if (!collab_connect(&cfg,err,errlen)) goto fail;
-    if (owner) {
+    if (lobby) {
+        /* No key material: the director admits lobby joins on the
+           member signature alone, and the joined frame carries
+           e2e:false. collab_key_epoch stays 0, matching the lobby. */
+        joined=collab_join_inner(link->room,NULL,0,0,NULL,NULL,NULL,0,
+            NULL,NULL,1,err,errlen);
+    } else if (owner) {
         joined=collab_join_inner(link->room,link->room_key,1,0,NULL,NULL,
-            link->opk,0,NULL,link->owner_seed,err,errlen);
+            link->opk,0,NULL,link->owner_seed,0,err,errlen);
     } else {
         joined=collab_join_inner(link->room,link->room_key,0,1,
-            link->invite_id,link->isk,link->opk,0,NULL,NULL,err,errlen);
+            link->invite_id,link->isk,link->opk,0,NULL,NULL,0,err,errlen);
     }
     if (!joined) goto disconnect;
-    if (collab_key_epoch()!=link->epoch) {
+    if (!lobby && collab_key_epoch()!=link->epoch) {
         collab_fail(err,errlen,"collab: link key epoch is stale");
         collab_leave_room();
         goto fail;
@@ -5766,7 +5895,7 @@ int collab_reconnect(char *err, size_t errlen) {
     uint8_t resume[32];
     uint8_t invite_id[16], isk[CCR_SK_BYTES];
     uint8_t owner_seed[CCR_SEED_BYTES];
-    int as_owner, via_invite, have_resume, have_owner_seed;
+    int as_owner, via_invite, via_lobby, have_resume, have_owner_seed;
     CollabConfig cfg;
     if (!collab_last.valid) {
         collab_fail(err,errlen,"collab: no session to resume (join first)");
@@ -5777,6 +5906,7 @@ int collab_reconnect(char *err, size_t errlen) {
     memcpy(room_key,collab_last.room_key,sizeof(room_key));
     as_owner=collab_last.as_owner;
     via_invite=collab_last.via_invite;
+    via_lobby=collab_last.via_lobby;
     have_resume=collab_last.have_resume;
     memcpy(resume,collab_last.resume,sizeof(resume));
     memcpy(invite_id,collab_last.invite_id,sizeof(invite_id));
@@ -5795,7 +5925,7 @@ int collab_reconnect(char *err, size_t errlen) {
     snprintf(cfg.client_key,sizeof(cfg.client_key),"%s",collab_tls_client_key);
     if (!collab_connect(&cfg,err,errlen)) goto fail;
     if (have_resume && collab_join_inner(room_id,room_key,0,0,NULL,NULL,
-            NULL,1,resume,NULL,err,errlen)) {
+            NULL,1,resume,NULL,0,err,errlen)) {
         sodium_memzero(room_key,sizeof(room_key));
         sodium_memzero(resume,sizeof(resume));
         sodium_memzero(isk,sizeof(isk));
@@ -5808,9 +5938,18 @@ int collab_reconnect(char *err, size_t errlen) {
     if (have_resume)
         log_console("Jam: resume refused, re-admitting");
     if (!collab_connect(&cfg,err,errlen)) goto fail;
+    if (via_lobby) {
+        int ok=collab_join_inner(room_id,NULL,0,0,NULL,NULL,NULL,0,
+            NULL,NULL,1,err,errlen);
+        sodium_memzero(room_key,sizeof(room_key));
+        sodium_memzero(resume,sizeof(resume));
+        sodium_memzero(isk,sizeof(isk));
+        sodium_memzero(owner_seed,sizeof(owner_seed));
+        return ok;
+    }
     if (via_invite) {
         int ok=collab_join_inner(room_id,room_key,0,1,invite_id,isk,NULL,
-            0,NULL,NULL,err,errlen);
+            0,NULL,NULL,0,err,errlen);
         sodium_memzero(room_key,sizeof(room_key));
         sodium_memzero(resume,sizeof(resume));
         sodium_memzero(isk,sizeof(isk));
@@ -5819,7 +5958,7 @@ int collab_reconnect(char *err, size_t errlen) {
     }
     {
         int ok=collab_join_inner(room_id,room_key,as_owner,0,NULL,NULL,
-            NULL,0,NULL,have_owner_seed?owner_seed:NULL,err,errlen);
+            NULL,0,NULL,have_owner_seed?owner_seed:NULL,0,err,errlen);
         sodium_memzero(room_key,sizeof(room_key));
         sodium_memzero(resume,sizeof(resume));
         sodium_memzero(isk,sizeof(isk));
@@ -5942,7 +6081,8 @@ int collab_submit_edit(int slot, size_t a_byte, size_t b_byte,
     /* The local edit is accepted even while offline or if the socket write
        fails. The next successful resync carries it as a kind=4 diff. */
     if (!collab_update_empty(update,update_len) && collab_transport &&
-        collab_joined_flag && collab_have_roomkey && collab_have_keys &&
+        collab_joined_flag &&
+        (collab_have_roomkey || collab_lobby_mode) && collab_have_keys &&
         !collab_send_doc_frame(1,slot,update,update_len))
         log_console("Jam: edit for slot %d queued (send failed or too large)",
             slot);
@@ -5993,8 +6133,9 @@ static int collab_doc_undo_redo(int slot, int redo, char *err, size_t errlen) {
         free(update);
         return 0;
     }
-    if (collab_transport && collab_joined_flag && collab_have_roomkey &&
-        collab_have_keys && !collab_send_doc_frame(1,slot,update,update_len))
+    if (collab_transport && collab_joined_flag &&
+        (collab_have_roomkey || collab_lobby_mode) && collab_have_keys &&
+        !collab_send_doc_frame(1,slot,update,update_len))
         log_console("Jam: %s for slot %d queued (send failed or too large)",
             redo?"redo":"undo",slot);
     ok=1;

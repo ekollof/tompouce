@@ -165,8 +165,11 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
         return 0;
     }
     fragment=memchr(text,'#',len);
-    if (!fragment || fragment==text+len-1 ||
-        memchr(text,'?',(size_t)(fragment-text))) {
+    if (fragment && fragment==text+len-1) {
+        cl_fail(err,errlen,"missing fragment or query rejected");
+        return 0;
+    }
+    if (memchr(text,'?',fragment?(size_t)(fragment-text):len)) {
         cl_fail(err,errlen,"missing fragment or query rejected");
         return 0;
     }
@@ -178,14 +181,28 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
         cl_fail(err,errlen,"unsupported scheme");
         return 0;
     }
-    path=memchr(text+scheme_len,'/',(size_t)(fragment-text-scheme_len));
+    path=memchr(text+scheme_len,'/',
+        (size_t)((fragment?fragment:text+len)-text-scheme_len));
     if (!path || !cl_authority(text+scheme_len,(size_t)(path-text-scheme_len),
             host,sizeof(host),&port)) {
         cl_fail(err,errlen,"bad authority");
         return 0;
     }
-    path_len=(size_t)(fragment-path);
-    if ((path_len==29 && !memcmp(path,"/j/",3)) ||
+    path_len=(size_t)((fragment?fragment:text+len)-path);
+    if (!fragment) {
+        /* Bare room link: a public-lobby join carries no secret
+           material, so there is no fragment to parse. Anything that is
+           not exactly /j/<room> (or the tompouce-native /<room>) is
+           still rejected here, and the director admits only actual
+           lobbies. */
+        if (!((path_len==29 && !memcmp(path,"/j/",3)) ||
+                (scheme_len==16 && path_len==27 && path[0]=='/'))) {
+            cl_fail(err,errlen,"missing fragment or query rejected");
+            return 0;
+        }
+        kind=COLLAB_LINK_LOBBY;
+        room_offset=path_len==27?1:3;
+    } else if ((path_len==29 && !memcmp(path,"/j/",3)) ||
         (scheme_len==16 && path_len==27 && path[0]=='/')) {
         kind=COLLAB_LINK_INVITE;
         room_offset=path_len==27?1:3;
@@ -202,6 +219,14 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
     if (!ccr_room_ok(room)) {
         cl_fail(err,errlen,"bad room id");
         return 0;
+    }
+    if (!fragment) {
+        out->kind=kind;
+        snprintf(out->host,sizeof(out->host),"%s",host);
+        out->port=port;
+        snprintf(out->room,sizeof(out->room),"%s",room);
+        ok=1;
+        goto done;
     }
     part=fragment+1;
     while (part<text+len) {
@@ -356,6 +381,16 @@ size_t cl_build_link(const CollabLink *link, int custom_scheme, char *out,
         !cl_build_authority(link,authority,sizeof(authority))) return 0;
     olen=cp_b64_encode(link->opk,sizeof(link->opk),o,sizeof(o));
     klen=cp_b64_encode(link->room_key,sizeof(link->room_key),k,sizeof(k));
+    if (link->kind==COLLAB_LINK_LOBBY) {
+        /* Bare lobby link: no secret material, no fragment. */
+        len=snprintf(out,cap,custom_scheme?
+            "tompouce://join/%s/%s":"https://%s/j/%s",
+            authority,link->room);
+        if (len<0 || (size_t)len>=cap) goto done;
+        wrote=(size_t)len;
+        out[wrote]=0;
+        goto done;
+    }
     if (!olen || !klen) goto done;
     if (link->kind==COLLAB_LINK_INVITE) {
         nlen=cp_b32_encode(link->invite_id,sizeof(link->invite_id),n,sizeof(n));
@@ -395,6 +430,12 @@ int cl_describe_link(const CollabLink *link, char *out, size_t cap) {
         strnlen(link->room,sizeof(link->room))==sizeof(link->room) ||
         !link->port || link->port>65535 || !ccr_room_ok(link->room) ||
         !cl_build_authority(link,authority,sizeof(authority))) return 0;
+    if (link->kind==COLLAB_LINK_LOBBY) {
+        len=snprintf(out,cap,"host=%s room=%s public lobby "
+            "(NOT end-to-end encrypted; resets when empty)",
+            authority,link->room);
+        return len>0 && (size_t)len<cap;
+    }
     ccr_fingerprint(link->opk,fingerprint);
     role=link->kind==COLLAB_LINK_OWNER?"owner":
         "invite role (verified after admission)";

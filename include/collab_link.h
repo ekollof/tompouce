@@ -6,11 +6,13 @@
 #define CL_HOST_MAX 255
 typedef enum {
     COLLAB_LINK_INVITE=1,
-    COLLAB_LINK_OWNER=2
+    COLLAB_LINK_OWNER=2,
+    COLLAB_LINK_LOBBY=3
 } CollabLinkKind;
-/* Parsed invite/owner link. Secrets are binary and must be cleared with
-   cl_link_clear(). Invite links always expand i to a 64-byte Ed25519 secret
-   key; owner links retain the 32-byte owner seed. */
+/* Parsed invite/owner/lobby link. Secrets are binary and must be cleared
+   with cl_link_clear(). Invite links always expand i to a 64-byte Ed25519
+   secret key; owner links retain the 32-byte owner seed. Lobby links carry
+   no secret material at all: anyone may join, nothing is encrypted. */
 typedef struct {
     CollabLinkKind kind;
     char host[CL_HOST_MAX+1];
@@ -32,7 +34,8 @@ int cl_parse_link(const char *text, CollabLink *out, char *err, size_t errlen);
    nonzero. Returns the written length (without NUL), or 0 on error. */
 size_t cl_build_link(const CollabLink *link, int custom_scheme, char *out,
     size_t cap);
-/* Non-secret consent summary: host/port, room, owner fingerprint and role. */
+/* Non-secret consent summary: host/port, room, owner fingerprint and role
+   (lobbies instead warn that they are public and reset when empty). */
 int cl_describe_link(const CollabLink *link, char *out, size_t cap);
 void cl_link_clear(CollabLink *link);
 #endif

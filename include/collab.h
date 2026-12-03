@@ -120,6 +120,10 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
     int as_owner, char *err, size_t errlen);
 int collab_joined(void);
 int collab_synced(void);
+/* Public-lobby state: set when joined.room advertises lobby:true (plaintext
+   transport, no room key). The name is the director's, for join banners. */
+int collab_is_lobby(void);
+const char *collab_lobby_name(void);
 /* Reconnect after a transport drop (§10.4) using the remembered session:
    resume with the rotated token, falling back to the original admission
    when the token is dead. Replays and the last-eval compare run through
@@ -453,6 +457,8 @@ static inline int collab_join_room(const char *room_id,
 }
 static inline int collab_joined(void) { return 0; }
 static inline int collab_synced(void) { return 0; }
+static inline int collab_is_lobby(void) { return 0; }
+static inline const char *collab_lobby_name(void) { return ""; }
 static inline int collab_reconnect(char *err, size_t errlen) {
     (void)err; (void)errlen; return 0;
 }

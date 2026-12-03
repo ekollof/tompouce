@@ -130,6 +130,9 @@ int main(int argc, char **argv) {
             return 1;
         }
         printf("tompouce: joined %s\n",link.room);
+        if (collab_is_lobby())
+            puts("tompouce: public lobby: NOT end-to-end encrypted, "
+                "resets when empty");
         cl_link_clear(&link);
     }
     if (collab_url || collab_nick) {

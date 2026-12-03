@@ -5092,10 +5092,14 @@ static void collab_join_request(const char *text) {
         return;
     }
     if (!collab_join_needs_consent(collab_join_pending.host)) {
-        if (collab_join_link(&collab_join_pending,NULL,err,sizeof(err)))
+        if (collab_join_link(&collab_join_pending,NULL,err,sizeof(err))) {
             snprintf(status_msg,sizeof(status_msg),"joined %s",
                 collab_join_pending.room);
-        else
+            if (collab_is_lobby())
+                log_console("Jam: public lobby '%s': NOT end-to-end "
+                    "encrypted, resets when empty",
+                    collab_lobby_name());
+        } else
             log_console("Jam: join failed: %s",err[0]?err:"no reason");
         cl_link_clear(&collab_join_pending);
         return;
@@ -5117,10 +5121,13 @@ static void collab_join_answer(int yes) {
         cl_link_clear(&collab_join_pending);
         return;
     }
-    if (collab_join_link(&collab_join_pending,NULL,err,sizeof(err)))
+    if (collab_join_link(&collab_join_pending,NULL,err,sizeof(err))) {
         snprintf(status_msg,sizeof(status_msg),"joined %s",
             collab_join_pending.room);
-    else
+        if (collab_is_lobby())
+            log_console("Jam: public lobby '%s': NOT end-to-end encrypted, "
+                "resets when empty",collab_lobby_name());
+    } else
         log_console("Jam: join failed: %s",err[0]?err:"no reason");
     cl_link_clear(&collab_join_pending);
 }

@@ -4538,15 +4538,24 @@ static int collab_handle_eval(cJSON *obj) {
             free(raw);
             return 1;
         }
-        rc=ccr_open_ctrl_typed(collab_sub_ctrl,collab_roomid,
-            collab_key_epoch_value,CCR_CTRL_EVAL,(uint16_t)slot,author_pk,raw,
-            rawlen,&plain,&plainlen,NULL,NULL,NULL);
-        free(raw);
-        if (rc!=1) {
+        if (collab_lobby_mode) {
+            /* Public lobby: enc is base64 of the raw eval JSON (see
+               collab_eval_send). The sender was verified as a joined
+               member with slot rights above; there is no key to open
+               with, by lobby design. */
+            plain=raw;
+            plainlen=rawlen;
+            raw=NULL;
+        } else if ((rc=ccr_open_ctrl_typed(collab_sub_ctrl,collab_roomid,
+                collab_key_epoch_value,CCR_CTRL_EVAL,(uint16_t)slot,
+                author_pk,raw,rawlen,&plain,&plainlen,NULL,NULL,NULL))!=1) {
             /* Stale epoch, forgery or undecryptable: drop and count it.
                Ten failures from one member in a minute warn (M-later). */
+            free(raw);
             free(plain);
             return 1;
+        } else {
+            free(raw);
         }
     }
     if (!ccr_eval_parse((const char *)plain,plainlen,&body_slot,&body_seq,
@@ -5980,7 +5989,8 @@ int collab_eval_send(int slot, const char *body, char *err, size_t errlen) {
     cJSON *req=NULL;
     uint64_t seq;
     int ok=0;
-    if (!collab_transport || !collab_joined_flag || !collab_have_roomkey ||
+    if (!collab_transport || !collab_joined_flag ||
+        (!collab_have_roomkey && !collab_lobby_mode) ||
         !collab_have_keys) {
         collab_fail(err,errlen,"collab: join a room first");
         return 0;
@@ -6018,20 +6028,35 @@ int collab_eval_send(int slot, const char *body, char *err, size_t errlen) {
         collab_fail(err,errlen,"collab: bad eval record");
         return 0;
     }
-    if (!ccr_seal_ctrl(collab_sub_ctrl,collab_roomid,collab_key_epoch_value,
-            CCR_CTRL_EVAL,(uint16_t)slot,collab_self_pk,collab_self_sk,
-            (const uint8_t *)json,strlen(json),&enc,&enclen)) {
+    if (collab_lobby_mode) {
+        /* Public lobby: no room key exists, so the eval JSON travels as
+           base64 in the same opaquely-relayed enc field the director
+           broadcasts. Receivers verify the joined author and slot rights
+           before applying; confidentiality is absent by lobby design,
+           exactly like the plaintext doc frames. */
+        b64=collab_b64enc((const uint8_t *)json,strlen(json));
         free(json);
-        collab_fail(err,errlen,"collab: could not seal eval");
-        return 0;
-    }
-    free(json);
-    b64=collab_b64enc(enc,enclen);
-    sodium_memzero(enc,enclen);
-    free(enc);
-    if (!b64) {
-        collab_fail(err,errlen,"collab: out of memory");
-        return 0;
+        if (!b64) {
+            collab_fail(err,errlen,"collab: out of memory");
+            return 0;
+        }
+    } else {
+        if (!ccr_seal_ctrl(collab_sub_ctrl,collab_roomid,
+                collab_key_epoch_value,CCR_CTRL_EVAL,(uint16_t)slot,
+                collab_self_pk,collab_self_sk,(const uint8_t *)json,
+                strlen(json),&enc,&enclen)) {
+            free(json);
+            collab_fail(err,errlen,"collab: could not seal eval");
+            return 0;
+        }
+        free(json);
+        b64=collab_b64enc(enc,enclen);
+        sodium_memzero(enc,enclen);
+        free(enc);
+        if (!b64) {
+            collab_fail(err,errlen,"collab: out of memory");
+            return 0;
+        }
     }
     req=cJSON_CreateObject();
     if (!req) {

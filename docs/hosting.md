@@ -58,12 +58,12 @@ table <director> { 127.0.0.1 }
 The extra `forward to` is required before filter rules may name the table.
 `default_tls6` shares the protocol, so IPv6 is covered automatically.
 
-In protocol `tlsssl`, add the WebSocket option and the jam routes. The four
+In protocol `tlsssl`, add the WebSocket option and the jam routes. The six
 patterns are pairwise disjoint, so no `quick` is needed, and the header
 set/remove rules keep applying to all traffic:
 
 ```
-    http option websockets
+    http { websockets }
     match request path "/j/*" forward to <director>
     match request path "/o/*" forward to <director>
     match request path "/v1/*" forward to <director>
@@ -88,11 +88,22 @@ httpd needs no change for routing: room-id paths never reach it, so its
 front door on 127.0.0.1:8080 (the Hugo root itself is deployed
 separately). One header is owed on the static responses (Salt-side):
 the front page loads `/live.js` for the live-counts widget, so a strict
-`Content-Security-Policy` must allow it — an inline `<script>` would be
-blocked by any `default-src 'none'` without `script-src`:
+`Content-Security-Policy` must allow both the script and its
+`fetch("/healthz")` — an inline `<script>` would be blocked by any
+`default-src 'none'` without `script-src`, and a policy without
+`connect-src` would block the fetch, leaving "Live stats are
+unreachable" permanently. Scope it per-site in the bakery httpd block,
+not as a protocol-global relayd rule: a global set *replaces* the
+director's CSP on jam responses, stripping `connect-src 'self'` and
+`'wasm-unsafe-eval'` (jam pages break), and it would leak onto the other
+vhosts (AdSense, Matomo and the contact form on lucyscarlett break):
 
 ```
-match response header set "Content-Security-Policy" value "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+match response header set "Content-Security-Policy" value "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+```
+
+```
+match response header set "Content-Security-Policy" value "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 ```
 
 `script-src 'self'` covers the external `/live.js`. To pin the file
@@ -165,8 +176,9 @@ curl -s -o /dev/null -w "%{http_code}\n" http://127.0.0.1:7420/j/create
 # 200 once the director runs with the loopback listen below.
 curl -s http://127.0.0.1:7420/healthz
 # {"status":"ok","rooms":0,"members":0,"connections":0} — aggregate counts
-# only, no ids or names. (`/metrics` is still a planned Phase 6 endpoint,
-# not yet served.)
+# only, no ids or names. (`/metrics` serves the same aggregates as
+# Prometheus text; eval rate, store bytes and event-loop lag stay
+# Phase 6.)
 ```
 
 There is no config-file system yet (TODO): the director is configured

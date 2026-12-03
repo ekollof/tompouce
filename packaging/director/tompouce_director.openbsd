@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/ksh
 # $OpenBSD$
 # OpenBSD rc.d script for the Tompouce collab director.
 # Same shape as the systemd unit: dedicated user, 0700 state dir, restart.

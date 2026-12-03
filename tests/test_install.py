@@ -340,8 +340,10 @@ class InstallerTest(unittest.TestCase):
             self.assertIsNone(re.search(r'@[A-Z_]+@', text), name)
             self.assertIn('127.0.0.1:7420', text, name)
             self.assertIn('/var/lib/tompouce-director', text, name)
-        for name in ('tompouce_director.openbsd', 'tompouce_director.freebsd', 'tompouce-director.sysv'):
-            self.assertTrue((root / name).read_text().startswith('#!/bin/sh'), name)
+        for name, shell in (('tompouce_director.openbsd', '#!/bin/ksh'),
+                              ('tompouce_director.freebsd', '#!/bin/sh'),
+                              ('tompouce-director.sysv', '#!/bin/sh')):
+            self.assertTrue((root / name).read_text().startswith(shell), name)
         with self.assertRaises(ValueError):
             installer.render_template('ExecStart=@BIN@ --x @MISSING@', mapping)
 

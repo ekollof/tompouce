@@ -147,6 +147,11 @@ typedef struct {
     /* Key epoch: bumped only by key rotation. Frames sealed under an older
        epoch are stale. Never moves on transport or tempo changes. */
     uint64_t key_epoch;
+    /* Accepted previous epoch after a rotation (§14.6 grace). Zero when no
+       grace is active; until is server monotonic microseconds. */
+    uint16_t grace_epoch;
+    int grace_valid;
+    uint64_t grace_until_us;
     /* Clock sequence: bumped by transport and tempo epochs. Advertised as
        clock.seq so clients can order epoch broadcasts. */
     uint64_t clock_seq;

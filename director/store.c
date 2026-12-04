@@ -184,7 +184,7 @@ static int store_load_frame(const cJSON *obj, uint32_t *member,
 }
 int director_store_save(const DirectorRoom *room) {
     cJSON *root=NULL, *clock=NULL, *next=NULL, *policy=NULL, *grants=NULL,
-        *slots=NULL, *invites=NULL;
+        *slots=NULL, *invites=NULL, *bans=NULL;
     char path[2048], tmp[2064], *text=NULL;
     int fd=-1, ok=0;
     FILE *file=NULL;
@@ -215,6 +215,31 @@ int director_store_save(const DirectorRoom *room) {
     cJSON_AddNumberToObject(root,"key_epoch",(double)room->key_epoch);
     cJSON_AddNumberToObject(root,"eval_seq",(double)room->eval_seq);
     cJSON_AddBoolToObject(root,"lobby",room->is_lobby?1:0);
+    bans=cJSON_CreateArray();
+    if (!bans) goto done;
+    for (i=0;i<room->banned_n && i<DIRECTOR_MEMBERS_MAX;i++) {
+        cJSON *entry=cJSON_CreateObject();
+        cJSON *pk=store_b64(room->banned_pk[i],CCR_PK_BYTES);
+        if (!entry || !pk) {
+            cJSON_Delete(entry);
+            cJSON_Delete(pk);
+            goto done;
+        }
+        if (!cJSON_AddStringToObject(entry,"pk",pk->valuestring) ||
+            !cJSON_AddNumberToObject(entry,"until",
+                (double)room->banned_until[i])) {
+            cJSON_Delete(entry);
+            cJSON_Delete(pk);
+            goto done;
+        }
+        cJSON_Delete(pk);
+        if (!cJSON_AddItemToArray(bans,entry)) {
+            cJSON_Delete(entry);
+            goto done;
+        }
+    }
+    cJSON_AddItemToObject(root,"bans",bans);
+    bans=NULL;
     {
         cJSON *epoch=cJSON_CreateArray();
         if (!epoch) goto done;
@@ -423,6 +448,7 @@ done:
     cJSON_Delete(grants);
     cJSON_Delete(slots);
     cJSON_Delete(invites);
+    cJSON_Delete(bans);
     return ok;
 }
 void director_store_drop(const char *room_id) {
@@ -509,6 +535,42 @@ static int store_load_room(const char *room_id, const char *path,
     }
     if (!store_get_u64(root,"key_epoch",&v,65536)) goto done;
     room->key_epoch=v;
+    item=cJSON_GetObjectItemCaseSensitive(root,"bans");
+    if (item) {
+        const cJSON *entry;
+        if (!cJSON_IsArray(item) ||
+            cJSON_GetArraySize(item)>DIRECTOR_MEMBERS_MAX) goto done;
+        cJSON_ArrayForEach(entry,item) {
+            const cJSON *pk_item=cJSON_GetObjectItemCaseSensitive(entry,"pk");
+            const cJSON *until_item=cJSON_GetObjectItemCaseSensitive(entry,
+                "until");
+            uint8_t *raw=NULL;
+            size_t rawlen=0;
+            double until;
+            unsigned k;
+            if (!cJSON_IsString(pk_item) || !pk_item->valuestring ||
+                !store_unb64(pk_item,&raw,&rawlen,CCR_PK_BYTES) ||
+                rawlen!=CCR_PK_BYTES ||
+                !cJSON_IsNumber(until_item)) {
+                free(raw);
+                goto done;
+            }
+            until=until_item->valuedouble;
+            if (!(until>=0) || until>65535 || floor(until)!=until) {
+                free(raw);
+                goto done;
+            }
+            for (k=0;k<room->banned_n;k++)
+                if (!memcmp(room->banned_pk[k],raw,CCR_PK_BYTES)) {
+                    free(raw);
+                    goto done;
+                }
+            memcpy(room->banned_pk[room->banned_n],raw,CCR_PK_BYTES);
+            room->banned_until[room->banned_n]=(uint16_t)until;
+            room->banned_n++;
+            free(raw);
+        }
+    }
     if (!store_get_u64(root,"eval_seq",&v,9007199254740992ULL)) goto done;
     room->eval_seq=v;
     /* Absent on pre-lobby files; a missing flag means a normal room. */

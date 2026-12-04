@@ -2521,7 +2521,7 @@ sequenceDiagram
   M->>M: verify osig, open envelope, use e+1 for room frames
   M->>D: rekey_ack {epoch}
   D->>M: snapshot_req for every slot (to the holder), re-sealed under e+1
-  D->>D: reject older epochs and retire the old ciphertext
+  D->>D: accept old epoch for 30 s, then reject and retire its ciphertext
 ```
 
 ```text
@@ -2537,8 +2537,14 @@ osig  = Ed25519_sign(osk, "tpc-rekey-v1" ‖ room_id ‖ epoch(u16) ‖ BLAKE2b(
 - **What rotation does not do.** The ex-member keeps `K_e` and everything they
   saw. A director can retain old-epoch frames and share them with the removed
   member. Rotation protects **future** content.
-- **Ban list.** The director keeps bans by member public key in memory.
-  A restart clears the list. A kick blocks that key until rotation.
+- **Ban list.** The director keeps bans by member public key in memory and
+  persists them in the opaque room store, so a director restart keeps them.
+  A kick blocks that key until rotation; a ban does not expire. IP-prefix
+  bans are not implemented yet.
+- **Grace.** For 30 seconds after a rotation the director still accepts and
+  relays the previous epoch's binary frames, and clients keep the previous
+  frame key to decrypt them. Old-epoch frames are not persisted; after the
+  window both sides reject them.
 - **Cost.** One sealed 64-byte envelope per member, so 16 members is about
   1 KiB. Snapshot re-upload is up to 16 × 256 KiB.
 - **Revoke an invite without a kick:** `invite_revoke` (§14.3). Use it first

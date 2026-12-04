@@ -464,6 +464,13 @@ static int room_banned(const DirectorRoom *room, const uint8_t pk[32]) {
             !memcmp(room->banned_pk[i],pk,CCR_PK_BYTES)) return 1;
     return 0;
 }
+static int room_epoch_allowed(const DirectorRoom *room, uint16_t epoch) {
+    if (!room) return 0;
+    if (epoch==(uint16_t)room->key_epoch) return 1;
+    return room->grace_valid && room->grace_epoch+1==
+        (uint16_t)room->key_epoch && epoch==room->grace_epoch &&
+        director_now_us()<room->grace_until_us;
+}
 static void handle_auth(DirectorSession *s, const CpMsg *msg,
     const DirectorConfig *config) {
     const void *obj=msg->owned;
@@ -1555,7 +1562,8 @@ static void handle_sealed_relay(DirectorSession *s, const CpMsg *msg,
             return;
         }
         if (!s->room->is_lobby &&
-            ((unsigned)raw[0]*256+raw[1])!=(unsigned)s->room->key_epoch) {
+            !room_epoch_allowed(s->room,
+                (uint16_t)((unsigned)raw[0]*256+raw[1]))) {
             send_error(s,CP_E_EPOCH,"stale slider epoch",msg->has_id,msg->id);
             return;
         }
@@ -2322,6 +2330,9 @@ static void handle_rekey(DirectorSession *s, const CpMsg *msg) {
     }
     char *text=rekey_text((uint16_t)epoch,parsed,n,osig);
     if (!text) return;
+    s->room->grace_epoch=(uint16_t)s->room->key_epoch;
+    s->room->grace_valid=1;
+    s->room->grace_until_us=director_now_us()+30u*1000000u;
     s->room->key_epoch=(uint16_t)epoch;
     s->room->dirty=1;
     memset(&s->room->pending_rekey,0,sizeof(s->room->pending_rekey));
@@ -2820,7 +2831,7 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
         send_error(s,CP_E_SCHEMA,"slot out of range",0,0);
         return;
     }
-    if ((uint64_t)hdr.epoch!=s->room->key_epoch) {
+    if (!room_epoch_allowed(s->room,hdr.epoch)) {
         send_error(s,CP_E_EPOCH,hdr.epoch<s->room->key_epoch?
             "stale epoch":"future epoch",0,0);
         return;
@@ -2891,9 +2902,12 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
         return;
     }
     {
-        int stored=director_store_frame(s->room,hdr.slot,s->member->id,
-            hdr.seq,hdr.epoch,hdr.kind,hdr.flags,payload,payload_len,
-            hdr.kind==3);
+        int stored=1;
+        int grace=hdr.epoch!=(uint16_t)s->room->key_epoch;
+        if (!grace)
+            stored=director_store_frame(s->room,hdr.slot,s->member->id,
+                hdr.seq,hdr.epoch,hdr.kind,hdr.flags,payload,payload_len,
+                hdr.kind==3);
         if (stored<0) {
             send_error(s,CP_E_SIZE,"slot log full",0,0);
             return;
@@ -2902,11 +2916,11 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
             send_error(s,CP_E_INTERNAL,"store failed",0,0);
             return;
         }
+        if (!grace) s->room->dirty=1;
+        if (hdr.kind==3 && !grace)
+            (void)director_store_finish_snapshot(s->room,hdr.slot,
+                s->member->id,s->member->pk,hdr.epoch);
     }
-    s->room->dirty=1;
-    if (hdr.kind==3)
-        (void)director_store_finish_snapshot(s->room,hdr.slot,s->member->id,
-            s->member->pk,hdr.epoch);
     relay_binary(s->room,s,hdr.kind,hdr.slot,s->member->id,hdr.seq,
         hdr.epoch,hdr.flags,payload,payload_len);
     snapshot_maybe_request(s->room,hdr.slot,director_now_us());

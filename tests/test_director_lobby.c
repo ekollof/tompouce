@@ -139,6 +139,9 @@ int main(void) {
             CP_BIN_FLAG_PLAINTEXT,body,sizeof(body),1)==1);
         assert(director_store_frame(room,1,1,43,7,4,
             CP_BIN_FLAG_PLAINTEXT,body,sizeof(body),0)==1);
+        memset(room->banned_pk[0],0x5a,CCR_PK_BYTES);
+        room->banned_until[0]=9;
+        room->banned_n=1;
         room->dirty=1;
         assert(director_store_save(room));
         director_room_destroy(room);
@@ -148,6 +151,9 @@ int main(void) {
         assert(room && room->used && room->is_lobby);
         assert(!strcmp(room->id,L4));
         assert(room->slots[1].used);
+        assert(room->banned_n==1 && room->banned_until[0]==9);
+        for (unsigned bi=0;bi<CCR_PK_BYTES;bi++)
+            assert(room->banned_pk[0][bi]==0x5a);
         {
             DirectorSlot *slot=&room->slots[1];
             const DirectorStored *entries[]={&slot->snapshot,&slot->log[0]};

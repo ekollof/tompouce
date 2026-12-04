@@ -1668,11 +1668,12 @@ green, docs updated. Milestones map to brief §19 phases.
       and asks for fresh snapshots; clients install their envelope,
       clear pending state and show `⚠rotate`. `test_collab_crypto` and
       `test_collab_flow` cover the signature/envelope and epoch flow.
-      Remaining: 30 s grace enforcement, durable ban list (today it is
-      in-memory per room and cleared on director restart), ban by IP
-      prefix, and the rest of the M7 list. Offline members receive the
-      stored rekey envelope in `joined.pending_rekey` and clear it on
-      `rekey_ack`.)
+      Kick/ban use owner-signed v2 certificates (action-bound), a bounded
+      in-memory removal/ban list persisted in the room store, and kick
+      admission is blocked until the next epoch. A 30 s grace keeps the
+      previous frame key accepted after rotation; old-epoch frames are
+      relayed but not persisted. Remaining: ban by IP prefix and the rest
+      of the M7 list.)
 - [ ] Public-instance controls: adaptive PoW, quotas, idle expiry, metrics,
       health, log redaction, asset hashes on `/about`.
 - [ ] Config system + store accounting (`store_total_bytes` backstop, unified

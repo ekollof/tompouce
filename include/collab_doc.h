@@ -13,6 +13,11 @@
 int cd_open(char *err, size_t errlen);
 void cd_close(void);
 int cd_is_open(void);
+/* Per-call JS deadline. Default 50 ms; clamps to (0, 10] seconds. */
+void cd_set_budget_seconds(double seconds);
+/* 1 when a deadline interrupted this slot and it needs a fresh doc from
+   the owner's snapshot. */
+int cd_slot_quarantined(int slot);
 /* Fresh empty doc for slot (drops any existing state). */
 int cd_slot_create(int slot, char *err, size_t errlen);
 int cd_slot_drop(int slot);

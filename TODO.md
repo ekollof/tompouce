@@ -1723,8 +1723,9 @@ green, docs updated. Milestones map to brief §19 phases.
       rooms; `/collab save` and joined MCP saves write the marker;
       autoloaded tagged state is skipped and explicit loads warn.
       `test_songfile` and `test_editor` cover the markers/restore path.
-- [ ] Close the remaining §13.7 test gaps (T8, T20/T31, T23, T35);
-      then staging deploy behind relayd with TLS/header/quota checks.
+- [ ] Close the remaining §13.7 test gaps (T20/T31, T23, T35) and wire
+      automatic snapshot re-request/`⚠ resyncing` for a T8-quarantined
+      slot; then staging deploy behind relayd with TLS/header/quota checks.
 
 ### M8 — Flok bridge (later, stretch, brief Phase 7)
 

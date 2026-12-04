@@ -14,16 +14,26 @@
    heap cap. Single-threaded: call only from the collab poll context. */
 
 #define CD_MEMORY_LIMIT (32u*1024u*1024u)
-#define CD_BUDGET_SECONDS 10.0
+#define CD_BUDGET_SECONDS 0.05
+#define CD_OPEN_BUDGET_SECONDS 2.0
+#define CD_BUDGET_MAX 10.0
 
 static JSRuntime *cd_runtime=NULL;
 static JSContext *cd_context=NULL;
 static double cd_deadline=0.0;
+static double cd_budget=CD_BUDGET_SECONDS;
+static int cd_active_slot=-1;
+static int cd_quarantine[CP_SLOTS_MAX];
 
 static int cd_interrupted(JSRuntime *runtime, void *opaque) {
     (void)runtime;
     (void)opaque;
-    return now_seconds()>cd_deadline;
+    if (now_seconds()>cd_deadline) {
+        if (cd_active_slot>=0 && cd_active_slot<CP_SLOTS_MAX)
+            cd_quarantine[cd_active_slot]=1;
+        return 1;
+    }
+    return 0;
 }
 static void cd_fail(char *err, size_t errlen, const char *what) {
     if (err && errlen>0) {
@@ -36,9 +46,16 @@ static int cd_check_slot(int slot, char *err, size_t errlen) {
         cd_fail(err,errlen,"collab doc: bad slot");
         return 0;
     }
+    cd_active_slot=slot;
+    if (cd_quarantine[slot]) {
+        cd_fail(err,errlen,
+            "collab doc: slot quarantined; recreate from a snapshot");
+        return 0;
+    }
     return 1;
 }
 static int cd_check_awareness_slot(int slot, char *err, size_t errlen) {
+    cd_active_slot=(slot>=0 && slot<CP_SLOTS_MAX)?slot:-1;
     if (slot!=CD_AWARENESS_SLOT && !cd_check_slot(slot,err,errlen))
         return 0;
     return 1;
@@ -323,7 +340,7 @@ int cd_open(char *err, size_t errlen) {
         cd_close();
         return 0;
     }
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+CD_OPEN_BUDGET_SECONDS;
     result=JS_Eval(cd_context,(const char *)collab_js_bundle,
         collab_js_bundle_len,"collab.js",JS_EVAL_TYPE_GLOBAL);
     if (JS_IsException(result)) {
@@ -366,6 +383,15 @@ void cd_close(void) {
         JS_FreeRuntime(cd_runtime);
         cd_runtime=NULL;
     }
+    memset(cd_quarantine,0,sizeof(cd_quarantine));
+    cd_active_slot=-1;
+    cd_budget=CD_BUDGET_SECONDS;
+}
+void cd_set_budget_seconds(double seconds) {
+    if (seconds>0.0 && seconds<=CD_BUDGET_MAX) cd_budget=seconds;
+}
+int cd_slot_quarantined(int slot) {
+    return slot>=0 && slot<CP_SLOTS_MAX?cd_quarantine[slot]:0;
 }
 int cd_is_open(void) {
     return cd_runtime!=NULL && cd_context!=NULL;
@@ -373,9 +399,16 @@ int cd_is_open(void) {
 int cd_slot_create(int slot, char *err, size_t errlen) {
     JSValue arg,result;
     int failed=0;
+    if (slot<0 || slot>=CP_SLOTS_MAX) {
+        cd_fail(err,errlen,"collab doc: bad slot");
+        return 0;
+    }
+    /* An explicit create is the snapshot/resync recovery path: clear the
+       quarantine before recreating the doc. */
+    cd_quarantine[slot]=0;
     if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
         return 0;
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+cd_budget;
     arg=JS_NewInt32(cd_context,slot);
     result=cd_call("create",1,(JSValueConst *)&arg,err,errlen,&failed);
     JS_FreeValue(cd_context,arg);
@@ -388,7 +421,9 @@ int cd_slot_drop(int slot) {
     char dummy[1];
     if (slot<0 || slot>=CP_SLOTS_MAX || !cd_runtime || !cd_context)
         return 0;
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_quarantine[slot]=0;
+    cd_active_slot=slot;
+    cd_deadline=now_seconds()+cd_budget;
     arg=JS_NewInt32(cd_context,slot);
     result=cd_call("drop",1,(JSValueConst *)&arg,dummy,0,&failed);
     JS_FreeValue(cd_context,arg);
@@ -408,7 +443,7 @@ int cd_apply_local(int slot, size_t a_byte, size_t b_byte,
     if (!text_utf8) text_utf8="";
     if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
         return 0;
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+cd_budget;
     /* Clamp and snap the byte range against the current text first. */
     {
         JSValue text_arg,text_result;
@@ -490,7 +525,7 @@ int cd_apply_remote(int slot, const uint8_t *update, size_t len,
         cd_fail(err,errlen,"collab doc: empty update");
         return 0;
     }
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+cd_budget;
     /* Snapshot the pre-image for UTF-16->byte conversion first. */
     {
         char *text=cd_text(slot,err,errlen);
@@ -634,7 +669,7 @@ char *cd_text(int slot, char *err, size_t errlen) {
     int failed=0;
     if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
         return NULL;
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+cd_budget;
     arg=JS_NewInt32(cd_context,slot);
     result=cd_call("text",1,(JSValueConst *)&arg,err,errlen,&failed);
     JS_FreeValue(cd_context,arg);
@@ -655,7 +690,7 @@ static int cd_take_slot_bytes(const char *method, int slot, uint8_t **out,
     if (len_out) *len_out=0;
     if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
         return 0;
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+cd_budget;
     arg=JS_NewInt32(cd_context,slot);
     result=cd_call(method,1,(JSValueConst *)&arg,err,errlen,&failed);
     JS_FreeValue(cd_context,arg);
@@ -687,7 +722,7 @@ int cd_sv_of_update(const uint8_t *update, size_t len, uint8_t **out,
         cd_fail(err,errlen,"collab doc: empty update");
         return 0;
     }
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+cd_budget;
     arg=cd_bytes_arg(cd_context,update,len);
     result=cd_call("svOfUpdate",1,(JSValueConst *)&arg,err,errlen,&failed);
     JS_FreeValue(cd_context,arg);
@@ -712,7 +747,7 @@ int cd_merge_updates(const uint8_t **updates, const size_t *lens, size_t n,
         cd_fail(err,errlen,"collab doc: nothing to merge");
         return 0;
     }
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+cd_budget;
     list=JS_NewArray(cd_context);
     if (JS_IsException(list)) {
         cd_take_exception(cd_context,list,err,errlen);
@@ -767,7 +802,7 @@ int cd_diff(int slot, const uint8_t *sv, size_t svlen, uint8_t **out,
         sv=empty_vector;
         svlen=sizeof(empty_vector);
     }
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+cd_budget;
     args[0]=JS_NewInt32(cd_context,slot);
     args[1]=cd_bytes_arg(cd_context,sv,svlen);
     result=cd_call("diff",2,(JSValueConst *)args,err,errlen,&failed);
@@ -790,7 +825,7 @@ static int cd_undo_redo(int slot, int redo, uint8_t **out, size_t *len_out,
     if (len_out) *len_out=0;
     if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
         return 0;
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+cd_budget;
     arg=JS_NewInt32(cd_context,slot);
     result=cd_call(redo?"redo":"undo",1,(JSValueConst *)&arg,err,errlen,
         &failed);
@@ -829,7 +864,7 @@ int cd_awareness_set(int slot, const char *json_state, uint8_t **out,
         cd_fail(err,errlen,"collab doc: awareness state too large");
         return 0;
     }
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+cd_budget;
     args[0]=JS_NewInt32(cd_context,slot);
     parsed=JS_ParseJSON(cd_context,json_state,strlen(json_state),"<state>");
     if (JS_IsException(parsed)) {
@@ -865,7 +900,7 @@ static int cd_awareness_apply_mode(int slot, const uint8_t *update,
         cd_fail(err,errlen,"collab doc: bad awareness update size");
         return 0;
     }
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+cd_budget;
     args[0]=JS_NewInt32(cd_context,slot);
     args[1]=cd_bytes_arg(cd_context,update,len);
     if (checked) {
@@ -915,7 +950,7 @@ int cd_awareness_remove(uint32_t client, char *err, size_t errlen) {
     char dummy[1];
     int failed=0;
     if (!cd_require_open(err,errlen)) return 0;
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+cd_budget;
     args[0]=JS_NewInt32(cd_context,CD_AWARENESS_SLOT);
     args[1]=JS_NewUint32(cd_context,client);
     result=cd_call("awarenessRemove",2,(JSValueConst *)args,dummy,0,
@@ -929,7 +964,7 @@ int cd_awareness_reset(char *err, size_t errlen) {
     JSValue arg,result;
     int failed=0;
     if (!cd_require_open(err,errlen)) return 0;
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+cd_budget;
     arg=JS_NewInt32(cd_context,CD_AWARENESS_SLOT);
     result=cd_call("create",1,(JSValueConst *)&arg,err,errlen,&failed);
     JS_FreeValue(cd_context,arg);
@@ -943,7 +978,7 @@ int cd_awareness_states(int slot, char **json_out, char *err,
     if (json_out) *json_out=NULL;
     if (!cd_check_awareness_slot(slot,err,errlen) ||
         !cd_require_open(err,errlen)) return 0;
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+cd_budget;
     arg=JS_NewInt32(cd_context,slot);
     json=cd_call_json("awarenessStates",1,(JSValueConst *)&arg,err,errlen);
     JS_FreeValue(cd_context,arg);
@@ -960,7 +995,7 @@ uint32_t cd_awareness_client(int slot) {
     if ((slot!=CD_AWARENESS_SLOT &&
         (slot<0 || slot>=CP_SLOTS_MAX)) || !cd_runtime || !cd_context)
         return 0;
-    cd_deadline=now_seconds()+CD_BUDGET_SECONDS;
+    cd_deadline=now_seconds()+cd_budget;
     arg=JS_NewInt32(cd_context,slot);
     result=cd_call("awarenessClient",1,(JSValueConst *)&arg,dummy,0,
         &failed);

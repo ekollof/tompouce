@@ -450,6 +450,32 @@ static void test_c_api(void) {
     assert(!cd_diff(5,NULL,1,&diff,&diff_len,err,sizeof(err)));
     assert(!diff);
     assert(!cd_slot_drop(99));
+    /* Deadline quarantine: a tiny per-call budget interrupts a large
+       update, marks only that slot, and an explicit create recovers it. */
+    {
+        size_t big=256u*1024u;
+        char *blob=malloc(big+1);
+        uint8_t *quarantine_update=NULL;
+        size_t quarantine_len=0;
+        assert(blob);
+        memset(blob,'x',big);
+        blob[big]=0;
+        assert(cd_slot_create(12,err,sizeof(err)));
+        cd_set_budget_seconds(0.000000001);
+        (void)cd_apply_local(12,0,0,blob,&quarantine_update,
+            &quarantine_len,err,sizeof(err));
+        assert(cd_slot_quarantined(12));
+        assert(!cd_text(12,err,sizeof(err)));
+        assert(strstr(err,"quarantined")!=NULL);
+        cd_set_budget_seconds(0.05);
+        assert(cd_slot_create(12,err,sizeof(err)));
+        assert(!cd_slot_quarantined(12));
+        assert(cd_apply_local(12,0,0,"ok",&quarantine_update,
+            &quarantine_len,err,sizeof(err)));
+        free(quarantine_update);
+        free(blob);
+        printf("collab doc quarantine ok\n");
+    }
     cd_close();
     assert(!cd_is_open());
     assert(!cd_apply_local(5,0,0,"x",&update,&update_len,err,sizeof(err)));

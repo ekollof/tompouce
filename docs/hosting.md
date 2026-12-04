@@ -146,7 +146,7 @@ automatically:
 ./install.sh --director [--prefix /usr/local] [--listen 127.0.0.1:7420] \
   [--state-dir /var/lib/tompouce-director] [--service auto] \
   [--lobby NAME=ID ...] [--lobby-idle SECONDS] \
-  [--admin-socket PATH] [--trust-proxy]
+  [--admin-socket PATH] [--config PATH] [--trust-proxy]
 ```
 
 Re-running the installer is the upgrade path. It replaces both
@@ -159,6 +159,8 @@ it is restarted, so a failed upgrade never leaves a missing binary.
 baked into the installed service files (systemd `ExecStart`,
 rc.d `daemon_flags`/`command_args`, SysV `ARGS`), so a reinstall after
 changing them is enough — or edit the service file in place.
+`--config PATH` bakes `--config` into the same service flags; the file
+must already exist and be readable by the service account.
 `--trust-proxy` is valid only with a loopback `--listen`; enable it when
 the local proxy sets `X-ClientIP`/`X-Forwarded-For` and you want the
 per-prefix quotas from §9.
@@ -239,17 +241,30 @@ The director accepts a strict key=value file with `--config PATH`;
 command-line flags override it. The currently implemented keys are:
 
 ```
-room_creation = open-pow       # open-pow | closed
+room_creation = open-pow       # open-pow | invite-only | closed
 store_total_bytes = 0          # 0 disables; bytes across all room files
+creation_tokens_file = /etc/tompouce/jam-tokens   # invite-only only
 ```
 
-`room_creation = closed` refuses both `/v1/pow` and `/v1/rooms`; the
-`invite-only` mode is not implemented yet and is rejected at startup.
+`room_creation = closed` refuses both `/v1/pow` and `/v1/rooms`.
+`room_creation = invite-only` still issues PoW challenges, but
+`POST /v1/rooms` additionally requires a `token` field matching one line
+of `creation_tokens_file`. Each token is a 64-character hex string and is
+single-use for the lifetime of the director process; put one token per
+line, with blank lines and `#` comments allowed. The file is capped at
+64 KiB and 256 tokens. Tokens are bearer secrets: keep the file
+unreadable to others and readable by the director service account
+(for example 0600 owned by the service user, or `root` plus the service
+group at 0640), and restart the director to load a rotated file. The
+client sends
+`TOMPOUCE_COLLAB_CREATION_TOKEN=<64 hex>` on its next `/collab host`;
+after that token is used, unset it before creating another room.
 `store_total_bytes` is a backstop over the JSON room files (the opaque
 snapshot/log records); a save that would exceed it fails and leaves the
 previous file in place. Existing state still loads if the limit is
 lowered below its current size, but no new room can grow until it fits.
-`--room-creation` and `--store-total-bytes` provide one-run overrides.
+`--room-creation`, `--store-total-bytes` and `--creation-tokens-file`
+provide one-run overrides.
 Minimal viable run:
 
 ```

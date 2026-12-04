@@ -732,6 +732,14 @@ def run_director(args, parser, prefix):
     except ValueError as error:
         parser.error(str(error))
     admin_args = f' --admin-socket {admin_socket}'
+    config_args = ''
+    if args.config:
+        config = args.config.expanduser().absolute()
+        if not re.fullmatch(r'/[A-Za-z0-9_./-]+', str(config)) or '..' in config.parts:
+            parser.error('use an absolute --config path without spaces, shell metacharacters or ..')
+        if not config.is_file():
+            parser.error('--config must point at an existing regular file')
+        config_args = f' --config {config}'
     if args.trust_proxy and not listen_is_loopback(args.listen):
         parser.error('--trust-proxy requires a loopback --listen address')
     trust_proxy_args = ' --trust-proxy' if args.trust_proxy else ''
@@ -773,6 +781,8 @@ def run_director(args, parser, prefix):
     print(f'Director binary: {binary}\nDirector client: {ctl_binary}\n'
           f'Listen: {args.listen}\nState directory: {state}\n'
           f'Admin socket: {admin_socket}\nService: {kind}')
+    if args.config:
+        print(f'Config: {config}')
     for name, room in lobbies:
         print(f'Lobby: {name} = {room}')
     if lobbies:
@@ -815,6 +825,7 @@ def run_director(args, parser, prefix):
         install_director_binaries(binary, ctl_binary, built, built_ctl)
     mapping = {'@BIN@': str(binary), '@LISTEN@': args.listen, '@STATE_DIR@': str(state), '@SERVICE_USER@': user,
                '@LOBBY_ARGS@': lobby_args, '@ADMIN_ARGS@': admin_args,
+               '@CONFIG_ARGS@': config_args,
                '@TRUST_PROXY_ARGS@': trust_proxy_args}
     rendered = {}
     for name in DIRECTOR_TEMPLATES:
@@ -938,6 +949,7 @@ def main(argv=None):
                         help='public lobby as NAME=ID or bare ID (repeatable, max 8; baked into the service files, see docs/hosting.md section 4)')
     parser.add_argument('--lobby-idle', type=int, default=300, help='lobby empty-room reset timeout in seconds (default: 300, range 60..86400)')
     parser.add_argument('--admin-socket', default=None, help='operator Unix socket for tompouce-directorctl (default: <state-dir>/admin.sock; baked into the service files, see docs/hosting.md section 10)')
+    parser.add_argument('--config', type=Path, default=None, help='director key=value settings file baked into the service flags (must already exist; see docs/hosting.md section 4)')
     parser.add_argument('--trust-proxy', action='store_true', help='honor X-ClientIP/X-Forwarded-For from a loopback reverse proxy for per-prefix PoW/creation quotas (requires a loopback --listen; see docs/hosting.md section 9)')
     parser.add_argument('--xxd', type=Path, help='xxd binary for asset embedding (default: first xxd on PATH; only "xxd -i -n SYMBOL" is used, so a minimal shim suffices)')
     parser.add_argument('--lws-prefix', type=Path, help='prefix of a hand-built libwebsockets >= 4.5.8 (adds <prefix>/lib/pkgconfig to PKG_CONFIG_PATH and CMAKE_PREFIX_PATH)')

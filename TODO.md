@@ -1682,9 +1682,11 @@ green, docs updated. Milestones map to brief §19 phases.
 - [x] Config file (`--config`), `store_total_bytes` backstop and unified
       `room_creation = open-pow|closed` (`--room-creation`,
       `--store-total-bytes`).
-- [ ] Remaining config/ops work: `invite-only` creation tokens, the rest of
-      the planned keys, `rc.d` + systemd units, SIGHUP reload, director
-      load-shedding, container build.
+- [x] Invite-only room creation: single-use 64-hex tokens from
+      `creation_tokens_file`, enforced on `POST /v1/rooms`; the client sends
+      `TOMPOUCE_COLLAB_CREATION_TOKEN`.
+- [ ] Remaining config/ops work: the rest of the planned keys, `rc.d` +
+      systemd units, SIGHUP reload, director load-shedding, container build.
 - [ ] Fuzz client (30 min, bounded memory), load test, §13.7 review pass
       (every row: test or written rationale), staging deploy behind relayd
       with TLS/header/quota checks.

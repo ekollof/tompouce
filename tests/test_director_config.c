@@ -45,15 +45,31 @@ int main(void) {
     assert(settings.store_total_bytes==0);
     assert(unlink(path)==0);
 
+    write_config(path,
+        "room_creation = invite-only\n"
+        "creation_tokens_file = /etc/tompouce/jam-tokens\n");
+    assert(director_settings_parse(path,&settings,err,sizeof(err)));
+    assert(settings.room_creation==DIRECTOR_ROOM_CREATION_INVITE);
+    assert(!strcmp(settings.creation_tokens_file,
+        "/etc/tompouce/jam-tokens"));
+    assert(!strcmp(director_room_creation_name(settings.room_creation),
+        "invite-only"));
+    assert(unlink(path)==0);
+
     write_config(path,"# only defaults\n");
     assert(director_settings_parse(path,&settings,err,sizeof(err)));
     assert(settings.room_creation==DIRECTOR_ROOM_CREATION_OPEN);
     assert(settings.store_total_bytes==0);
+    assert(settings.creation_tokens_file[0]==0);
     assert(unlink(path)==0);
 
     expect_bad("unknown_key = 1\n");
     expect_bad("room_creation = closed\nroom_creation = open-pow\n");
-    expect_bad("room_creation = invite-only\n");
+    expect_bad("room_creation = invite-only\n"
+        "creation_tokens_file = relative/tokens\n");
+    expect_bad("room_creation = invite-only\n"
+        "creation_tokens_file = /a\ncreation_tokens_file = /b\n");
+    expect_bad("creation_tokens_file =\n");
     expect_bad("store_total_bytes = -1\n");
     expect_bad("store_total_bytes = nope\n");
     expect_bad("store_total_bytes = 12x\n");

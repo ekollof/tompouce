@@ -399,6 +399,25 @@ class InstallerTest(unittest.TestCase):
                                         capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0, listen)
 
+    def test_director_config_flag(self):
+        room = 'mbrwwopp2isntkwmqcu6hvzhsm'
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            config = root / 'director.conf'
+            config.write_text('room_creation = open-pow\nstore_total_bytes = 0\n')
+            base = ['bash', 'install.sh', '--director', '--dry-run',
+                    '--skip-deps', '--prefix', str(root / 'uncreated'),
+                    '--lobby', f'tokyo={room}']
+            result = subprocess.run(base + ['--config', str(config)],
+                                    capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f'Config: {config}', result.stdout)
+            self.assertFalse((root / 'uncreated').exists())
+            for bad in ('relative.conf', str(root / 'missing.conf'), str(root)):
+                result = subprocess.run(base + ['--config', bad],
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0, bad)
+
     def test_director_binaries_replace_existing(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
@@ -449,6 +468,7 @@ class InstallerTest(unittest.TestCase):
                    '@STATE_DIR@': '/var/lib/tompouce-director', '@SERVICE_USER@': 'tompouce-director',
                    '@LOBBY_ARGS@': ' --lobby tokyo=mbrwwopp2isntkwmqcu6hvzhsm --lobby-idle 120',
                    '@ADMIN_ARGS@': ' --admin-socket /var/lib/tompouce-director/admin.sock',
+                   '@CONFIG_ARGS@': ' --config /etc/tompouce/director.conf',
                    '@TRUST_PROXY_ARGS@': ' --trust-proxy'}
         for name in installer.DIRECTOR_TEMPLATES:
             text = installer.render_template((root / name).read_text(), mapping)
@@ -464,6 +484,7 @@ class InstallerTest(unittest.TestCase):
             text = installer.render_template((root / target).read_text(), mapping)
             self.assertIn('--lobby tokyo=mbrwwopp2isntkwmqcu6hvzhsm --lobby-idle 120', text, name)
             self.assertIn('--admin-socket /var/lib/tompouce-director/admin.sock', text, name)
+            self.assertIn('--config /etc/tompouce/director.conf', text, name)
             self.assertIn('--trust-proxy', text, name)
         with self.assertRaises(ValueError):
             installer.render_template('ExecStart=@BIN@ --x @MISSING@', mapping)

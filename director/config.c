@@ -14,11 +14,16 @@ void director_settings_default(DirectorSettings *settings) {
     if (!settings) return;
     settings->room_creation=DIRECTOR_ROOM_CREATION_OPEN;
     settings->store_total_bytes=0;
+    settings->creation_tokens_file[0]=0;
 }
 int director_room_creation_parse(const char *value, int *out) {
     if (!value || !out) return 0;
     if (!strcmp(value,"open-pow")) {
         *out=DIRECTOR_ROOM_CREATION_OPEN;
+        return 1;
+    }
+    if (!strcmp(value,"invite-only")) {
+        *out=DIRECTOR_ROOM_CREATION_INVITE;
         return 1;
     }
     if (!strcmp(value,"closed")) {
@@ -28,6 +33,7 @@ int director_room_creation_parse(const char *value, int *out) {
     return 0;
 }
 const char *director_room_creation_name(int mode) {
+    if (mode==DIRECTOR_ROOM_CREATION_INVITE) return "invite-only";
     return mode==DIRECTOR_ROOM_CREATION_CLOSED?"closed":"open-pow";
 }
 static char *trim(char *text) {
@@ -63,7 +69,7 @@ int director_settings_parse(const char *path, DirectorSettings *settings,
     int fd=-1;
     size_t got=0, length;
     unsigned lineno=0;
-    int seen_room=0, seen_store=0, ok=0;
+    int seen_room=0, seen_store=0, seen_tokens=0, ok=0;
     if (err && errlen>0) err[0]=0;
     if (!path || !*path || !settings)
         return config_error(err,errlen,path?path:"(config)",0,
@@ -137,8 +143,8 @@ int director_settings_parse(const char *path, DirectorSettings *settings,
                 if (!director_room_creation_parse(value,
                         &settings->room_creation)) {
                     config_error(err,errlen,path,lineno,
-                        "room_creation must be open-pow or closed; "
-                        "invite-only is not implemented");
+                        "room_creation must be open-pow, invite-only or "
+                        "closed");
                     goto done;
                 }
             } else if (!strcmp(key,"store_total_bytes")) {
@@ -152,6 +158,20 @@ int director_settings_parse(const char *path, DirectorSettings *settings,
                         "store_total_bytes must be a decimal byte count");
                     goto done;
                 }
+            } else if (!strcmp(key,"creation_tokens_file")) {
+                if (seen_tokens++) {
+                    config_error(err,errlen,path,lineno,
+                        "duplicate creation_tokens_file");
+                    goto done;
+                }
+                if (value[0]!='/' || strlen(value)>=sizeof(
+                        settings->creation_tokens_file)) {
+                    config_error(err,errlen,path,lineno,
+                        "creation_tokens_file must be an absolute path");
+                    goto done;
+                }
+                snprintf(settings->creation_tokens_file,
+                    sizeof(settings->creation_tokens_file),"%s",value);
             } else {
                 config_error(err,errlen,path,lineno,"unknown key");
                 goto done;

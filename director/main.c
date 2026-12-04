@@ -4,6 +4,7 @@
 #include "admin.h"
 #include "blob_http.h"
 #include "config.h"
+#include "creation_token.h"
 #include "blob_store.h"
 #include "codes.h"
 #include "log.h"
@@ -176,13 +177,17 @@ static void usage(const char *program) {
         "                      to DIR/<room>.json, mode 0600, flushed every\n"
         "                      second and on clean shutdown\n"
         "  --config PATH       strict key=value settings file:\n"
-        "                      room_creation=open-pow|closed,\n"
-        "                      store_total_bytes=BYTES\n"
+        "                      room_creation=open-pow|invite-only|closed,\n"
+        "                      store_total_bytes=BYTES,\n"
+        "                      creation_tokens_file=PATH\n"
         "  --room-creation MODE\n"
         "                      override room_creation (open-pow default;\n"
+        "                      invite-only needs --creation-tokens-file;\n"
         "                      closed refuses /v1/pow and /v1/rooms)\n"
         "  --store-total-bytes BYTES\n"
         "                      total room-file backstop; 0 disables\n"
+        "  --creation-tokens-file PATH\n"
+        "                      one 64-hex single-use token per line\n"
         "  --blob-store        enable the opt-in user-sound ciphertext\n"
         "                      store (2 MiB/file, 16 MiB/room; self-hosted\n"
         "                      only, never on the public instance)\n"
@@ -326,7 +331,9 @@ int main(int argc, char **argv) {
     DirectorSettings settings;
     int room_creation;
     uint64_t store_total_bytes;
+    const char *creation_tokens_file=NULL;
     char settings_error[256]="";
+    char token_error[256]="";
     int i;
     memset(&config,0,sizeof(config));
     config.server_name="tompouce-director";
@@ -351,6 +358,8 @@ int main(int argc, char **argv) {
     }
     room_creation=settings.room_creation;
     store_total_bytes=settings.store_total_bytes;
+    if (settings.creation_tokens_file[0])
+        creation_tokens_file=settings.creation_tokens_file;
     for (i=1;i<argc;i++) {
         if (!strcmp(argv[i],"--help") || !strcmp(argv[i],"-h")) {
             usage(argv[0]);
@@ -458,9 +467,13 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i],"--room-creation") && i+1<argc) {
             if (!director_room_creation_parse(argv[++i],&room_creation)) {
                 fprintf(stderr,"tompouce-director: room_creation must be "
-                    "open-pow or closed\n");
+                    "open-pow, invite-only or closed\n");
                 return 1;
             }
+            continue;
+        }
+        if (!strcmp(argv[i],"--creation-tokens-file") && i+1<argc) {
+            creation_tokens_file=argv[++i];
             continue;
         }
         if (!strcmp(argv[i],"--store-total-bytes") && i+1<argc) {
@@ -530,6 +543,19 @@ int main(int argc, char **argv) {
         fprintf(stderr,"tompouce-director: --trust-proxy requires a "
             "loopback --listen address\n");
         return 1;
+    }
+    if (room_creation==DIRECTOR_ROOM_CREATION_INVITE) {
+        if (!creation_tokens_file) {
+            fprintf(stderr,"tompouce-director: room_creation=invite-only "
+                "needs --creation-tokens-file\n");
+            return 1;
+        }
+        if (!director_creation_tokens_load(creation_tokens_file,
+                token_error,sizeof(token_error))) {
+            fprintf(stderr,"tompouce-director: %s\n",
+                token_error[0]?token_error:"cannot load creation tokens");
+            return 1;
+        }
     }
     director_web_api_set_trust_proxy(trust_proxy);
     director_web_api_set_room_creation(room_creation);

@@ -5,6 +5,7 @@
 #include "client_limit.h"
 #include "collab_proto.h"
 #include "config.h"
+#include "creation_token.h"
 #include "log.h"
 #include "room.h"
 #include <cjson/cJSON.h>
@@ -47,8 +48,8 @@ void director_web_api_set_trust_proxy(int on) {
     director_quota_reset();
 }
 void director_web_api_set_room_creation(int mode) {
-    room_creation_mode=mode==DIRECTOR_ROOM_CREATION_CLOSED?
-        DIRECTOR_ROOM_CREATION_CLOSED:DIRECTOR_ROOM_CREATION_OPEN;
+    room_creation_mode=(mode==DIRECTOR_ROOM_CREATION_CLOSED ||
+        mode==DIRECTOR_ROOM_CREATION_INVITE)?mode:DIRECTOR_ROOM_CREATION_OPEN;
 }
 void director_web_api_reset(void) {
     memset(challenges,0,sizeof(challenges));
@@ -219,6 +220,15 @@ static int refuse_closed(struct lws *wsi) {
     int rc;
     if (!obj) return -1;
     cJSON_AddStringToObject(obj,"error","closed");
+    rc=send_json(wsi,HTTP_STATUS_FORBIDDEN,obj);
+    cJSON_Delete(obj);
+    return rc;
+}
+static int refuse_invite(struct lws *wsi) {
+    cJSON *obj=cJSON_CreateObject();
+    int rc;
+    if (!obj) return -1;
+    cJSON_AddStringToObject(obj,"error","invite_required");
     rc=send_json(wsi,HTTP_STATUS_FORBIDDEN,obj);
     cJSON_Delete(obj);
     return rc;
@@ -517,7 +527,7 @@ static int handle_pow(struct lws *wsi) {
     }
 }
 static int handle_room_create(struct lws *wsi, const cJSON *body) {
-    const cJSON *opk_item, *pow, *salt, *nonce;
+    const cJSON *opk_item, *pow, *salt, *nonce, *token_item;
     uint8_t opk[32], raw[16];
     char id[27];
     size_t outlen=0;
@@ -557,6 +567,12 @@ static int handle_room_create(struct lws *wsi, const cJSON *body) {
                 DIRECTOR_ROOMS_PER_PREFIX_MAX)
             return refuse_quota(wsi);
         enforce_prefix=1;
+    }
+    if (room_creation_mode==DIRECTOR_ROOM_CREATION_INVITE) {
+        token_item=cJSON_GetObjectItemCaseSensitive(body,"token");
+        if (!cJSON_IsString(token_item) ||
+            !director_creation_token_consume(token_item->valuestring))
+            return refuse_invite(wsi);
     }
     proof->used=0;
     for (tries=0;tries<32;tries++) {

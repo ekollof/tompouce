@@ -301,8 +301,8 @@ static int leading_zero_bits(const uint8_t hash[32], unsigned bits) {
     }
     return zero>=bits;
 }
-static int create_room(int port, const char *client_ip, char *out,
-    size_t cap, int *status) {
+static int create_room(int port, const char *client_ip, const char *token,
+    char *out, size_t cap, int *status) {
     char powbuf[4096], body[1024], opk_b64[64];
     uint8_t salt[16], opk[32], sk[64], seed[32], hash[32], msg[56];
     const cJSON *salt_item, *bits_item;
@@ -344,6 +344,7 @@ static int create_room(int port, const char *client_ip, char *out,
     pow=cJSON_CreateObject();
     assert(request && pow);
     assert(cJSON_AddStringToObject(request,"opk",opk_b64));
+    if (token) assert(cJSON_AddStringToObject(request,"token",token));
     assert(cJSON_AddStringToObject(pow,"salt",salt_item->valuestring));
     assert(cJSON_AddNumberToObject(pow,"nonce",(double)nonce));
     assert(cJSON_AddItemToObject(request,"pow",pow));
@@ -428,10 +429,10 @@ static void check_prefix_cap_live(void) {
     port=free_port(17971);
     assert(port>0);
     pid=start_director_state(binary,port,dir);
-    assert(create_room(port,"203.0.113.7",out,sizeof(out),&status));
+    assert(create_room(port,"203.0.113.7",NULL,out,sizeof(out),&status));
     assert(status==429 && strstr(out,"quota"));
     printf("quota prefix reject ok\n");
-    assert(create_room(port,"203.0.114.7",out,sizeof(out),&status));
+    assert(create_room(port,"203.0.114.7",NULL,out,sizeof(out),&status));
     assert(status==200);
     printf("quota prefix allow ok\n");
     kill(pid,SIGTERM);
@@ -481,6 +482,53 @@ static void check_closed_live(void) {
     assert(waitpid(pid,NULL,0)==pid);
     assert(unlink(path)==0);
     printf("quota closed live ok\n");
+}
+static void check_invite_live(void) {
+    const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
+    char token_path[]="/tmp/tompouce-token-XXXXXX";
+    char config_path[]="/tmp/tompouce-invite-XXXXXX";
+    char config_text[1400], out[4096];
+    static const char token[]=
+        "00112233445566778899aabbccddeeff"
+        "00112233445566778899aabbccddeeff";
+    int token_fd, config_fd, port, status=0;
+    pid_t pid;
+    if (!binary || !*binary) binary="./build/tompouce-director";
+    if (access(binary,X_OK)!=0) {
+        printf("quota invite live skipped (no director binary)\n");
+        return;
+    }
+    token_fd=mkstemp(token_path);
+    config_fd=mkstemp(config_path);
+    assert(token_fd>=0 && config_fd>=0);
+    assert(write(token_fd,token,sizeof(token)-1)==
+        (ssize_t)(sizeof(token)-1));
+    assert(write(token_fd,"\n",1)==1);
+    close(token_fd);
+    snprintf(config_text,sizeof(config_text),
+        "room_creation = invite-only\n"
+        "creation_tokens_file = %s\n"
+        "store_total_bytes = 0\n",token_path);
+    assert(write(config_fd,config_text,strlen(config_text))==
+        (ssize_t)strlen(config_text));
+    close(config_fd);
+    port=free_port(17972);
+    assert(port>0);
+    pid=start_director_config(binary,port,config_path);
+    assert(create_room(port,"203.0.113.7",NULL,out,sizeof(out),&status));
+    assert(status==403 && strstr(out,"invite_required"));
+    printf("quota invite missing ok\n");
+    assert(create_room(port,"203.0.113.7",token,out,sizeof(out),&status));
+    assert(status==200 && strstr(out,"room"));
+    printf("quota invite accept ok\n");
+    assert(create_room(port,"203.0.113.7",token,out,sizeof(out),&status));
+    assert(status==403 && strstr(out,"invite_required"));
+    printf("quota invite reuse ok\n");
+    kill(pid,SIGTERM);
+    assert(waitpid(pid,NULL,0)==pid);
+    assert(unlink(token_path)==0);
+    assert(unlink(config_path)==0);
+    printf("quota invite live ok\n");
 }
 static void check_live(void) {
     const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
@@ -542,6 +590,7 @@ int main(void) {
     check_live();
     check_prefix_cap_live();
     check_closed_live();
+    check_invite_live();
     printf("director quota ok\n");
     return 0;
 }

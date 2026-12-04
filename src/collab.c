@@ -7460,6 +7460,7 @@ static int collab_public_room_create(char room[27], uint8_t key[32],
     uint8_t owner_seed[32], uint8_t owner_sk[64], uint8_t owner_pk[32],
     int *fallback, char *err, size_t errlen) {
     char base[640], url[768], *text=NULL, *post=NULL;
+    const char *token=getenv("TOMPOUCE_COLLAB_CREATION_TOKEN");
     size_t textlen=0;
     cJSON *pow=NULL, *body=NULL;
     const cJSON *salt_item, *bits_item, *room_item;
@@ -7470,6 +7471,21 @@ static int collab_public_room_create(char room[27], uint8_t key[32],
     long status=0;
     int ok=0;
     if (fallback) *fallback=0;
+    if (token && *token) {
+        size_t i;
+        if (strnlen(token,65)!=64) {
+            collab_fail(err,errlen,
+                "collab: creation token must be 64 hex characters");
+            return 0;
+        }
+        for (i=0;i<64;i++) {
+            if (!isxdigit((unsigned char)token[i])) {
+                collab_fail(err,errlen,
+                    "collab: creation token must be 64 hex characters");
+                return 0;
+            }
+        }
+    }
     if (!collab_http_origin(base,sizeof(base))) {
         collab_fail(err,errlen,"collab: no HTTP origin for PoW");
         return 0;
@@ -7539,6 +7555,8 @@ static int collab_public_room_create(char room[27], uint8_t key[32],
         cJSON_AddNumberToObject(pobj,"nonce",(double)nonce);
         cJSON_AddStringToObject(body,"opk",opk_b64);
         cJSON_AddItemToObject(body,"pow",pobj);
+        if (token && *token)
+            cJSON_AddStringToObject(body,"token",token);
     }
     post=cJSON_PrintUnformatted(body);
     if (!post) {
@@ -7552,6 +7570,9 @@ static int collab_public_room_create(char room[27], uint8_t key[32],
     if (!collab_http_json(url,post,&text,&textlen,&status)) {
         if (status==429) {
             collab_fail(err,errlen,"collab: room creation quota reached");
+        } else if (status==403) {
+            collab_fail(err,errlen,"collab: room creation refused "
+                "(closed instance or invite token required)");
         } else {
             collab_fail(err,errlen,"collab: room creation refused");
             if (fallback && (status==404 || status==405 ||
@@ -7578,7 +7599,10 @@ static int collab_public_room_create(char room[27], uint8_t key[32],
 done:
     cJSON_Delete(pow);
     cJSON_Delete(body);
-    free(post);
+    if (post) {
+        sodium_memzero(post,strlen(post));
+        free(post);
+    }
     if (text) {
         sodium_memzero(text,textlen);
         free(text);

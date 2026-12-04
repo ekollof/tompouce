@@ -4,11 +4,13 @@
 #include <stdint.h>
 enum {
     DIRECTOR_ROOM_CREATION_OPEN=0,
-    DIRECTOR_ROOM_CREATION_CLOSED=1
+    DIRECTOR_ROOM_CREATION_INVITE=1,
+    DIRECTOR_ROOM_CREATION_CLOSED=2
 };
 typedef struct {
     int room_creation;
     uint64_t store_total_bytes;
+    char creation_tokens_file[1024];
 } DirectorSettings;
 void director_settings_default(DirectorSettings *settings);
 int director_settings_parse(const char *path, DirectorSettings *settings,

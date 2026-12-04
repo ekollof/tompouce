@@ -77,7 +77,7 @@ if(WITH_COLLAB)
         target_include_directories(test_director_codes PRIVATE director)
         target_include_directories(test_director_api PRIVATE director)
         target_sources(test_director_api PRIVATE director/client_limit.c
-            director/log.c)
+            director/config.c director/creation_token.c director/log.c)
         target_link_libraries(test_director_codes PRIVATE
             PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB)
         target_link_libraries(test_director_api PRIVATE
@@ -137,6 +137,8 @@ if(WITH_COLLAB AND TARGET tompouce-director)
     add_dependencies(test_director_quota tompouce-director)
     target_compile_definitions(test_director_quota PRIVATE "TOMPOUCE_DIRECTOR_BIN=\"$<TARGET_FILE:tompouce-director>\"")
     set_tests_properties(director_quota PROPERTIES TIMEOUT 120)
+    tompouce_test(creation_token)
+    target_link_libraries(test_creation_token PRIVATE PkgConfig::LIBSODIUM_COLLAB)
 endif()
 # Lobby nick exchange: two concurrent bare-link clients must see each
 # other's nicks (needs openssl for the throwaway TLS fixture).

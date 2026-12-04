@@ -37,7 +37,7 @@ Status meanings:
 | T21 | Link interception or leakage | `test_collab_link` strict parsing/no-fragment, `test_collab_loopback` expiry/single-use/revocation/rekey. | Covered for protocol; shoulder-surfing/clipboard leakage remains social. |
 | T22 | Forwarded multi-use link | `test_collab_loopback` max-use invite and listener default. | Covered. Social forwarding remains. |
 | T23 | Passphrase brute force | `web-collab/code.mjs` enforces `argon2id13` and the generated-passphrase length; no KDF-parameter regression test. | Partial. A code plus passphrase disclosed together is still the residual. |
-| T24 | Join-code enumeration | `director_codes` bounded store/validation and decoys; `test_director_quota` covers the 5/minute `/v1/codes` bucket; `director/codes.c` applies it under `--trust-proxy`. | Partial. No HTTP-level decoy/rate integration test yet. |
+| T24 | Join-code enumeration | `director_codes` bounded store/validation and decoys; `test_director_quota` live checks five decoy responses, the sixth `429` and an independent bucket for another `/24`; `director/codes.c` applies the bucket under `--trust-proxy`. | Covered. No practical residual beyond code-space guessing. |
 | T25 | Room spam and quota exhaustion | `director_quota` PoW/quota/prefix caps; `director_config` closed/invite modes; store backstop in `director_admin`. | Covered for single-source abuse. A botnet paying PoW remains residual. |
 | T26 | Abuse content on a hosted, E2E system | `director_admin` room delete; `docs/hosting.md` abuse-contact/ToS policy. | Partial. The operator cannot judge ciphertext; takedown is by room id. |
 | T27 | Kicked member keeps reading | `test_collab_flow` kick, rekey, old-epoch grace; `test_collab_loopback` pending rotation. | Covered. Past content and the grace window remain non-forward-secret. |
@@ -57,7 +57,7 @@ Status meanings:
 - Add a director build under ASan/UBSan and run the frame-level harness.
 - Add focused tests for T6 (`collab_origin` autoload warning), T8
   (CD deadline/quarantine), T20/T31 (landing-page CSP/SRI and XSS), T23
-  (Argon2id parameter refusal), T24 (HTTP code decoy/rate limit) and T35
-  (duplicate-nick fingerprint display) as those items land.
+  (Argon2id parameter refusal) and T35 (duplicate-nick fingerprint
+  display) as those items land.
 - T4/T16/T20/T26/T32 remain partially dependent on operator policy,
   long-running tests or inherent metadata exposure.

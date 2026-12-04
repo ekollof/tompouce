@@ -719,6 +719,43 @@ static void check_reload_override_live(void) {
     assert(unlink(log_path)==0);
     printf("quota reload cli ok\n");
 }
+static void check_code_rate_live(void) {
+    const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
+    char config_path[]="/tmp/tompouce-codes-XXXXXX";
+    char out[4096];
+    int fd, port, status=0, i;
+    pid_t pid;
+    if (!binary || !*binary) binary="./build/tompouce-director";
+    if (access(binary,X_OK)!=0) {
+        printf("quota codes live skipped (no director binary)\n");
+        return;
+    }
+    fd=mkstemp(config_path);
+    assert(fd>=0);
+    close(fd);
+    rewrite_text(config_path,
+        "room_creation = open-pow\nstore_total_bytes = 0\n");
+    port=free_port(17978);
+    assert(port>0);
+    pid=start_director_config_flags(binary,port,config_path,NULL,1);
+    for (i=0;i<5;i++) {
+        assert(http_get(port,"/v1/codes/K7QF-92XM-PD4T","X-ClientIP",
+            "203.0.125.7",out,sizeof(out),&status));
+        assert(status==200 && strstr(out,"\"kdf\"") &&
+            strstr(out,"\"room\""));
+    }
+    assert(http_get(port,"/v1/codes/K7QF-92XM-PD4T","X-ClientIP",
+        "203.0.125.7",out,sizeof(out),&status));
+    assert(status==429);
+    /* Another /24 has its own bucket. */
+    assert(http_get(port,"/v1/codes/K7QF-92XM-PD4T","X-ClientIP",
+        "203.0.126.7",out,sizeof(out),&status));
+    assert(status==200);
+    kill(pid,SIGTERM);
+    assert(waitpid(pid,NULL,0)==pid);
+    assert(unlink(config_path)==0);
+    printf("quota codes live ok\n");
+}
 static void check_invite_live(void) {
     const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
     char token_path[]="/tmp/tompouce-token-XXXXXX";
@@ -826,6 +863,7 @@ int main(void) {
     check_live();
     check_prefix_cap_live();
     check_closed_live();
+    check_code_rate_live();
     check_invite_live();
     check_reload_live();
     check_reload_override_live();

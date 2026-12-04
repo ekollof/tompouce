@@ -194,6 +194,20 @@ int main(void) {
         unlink(path);
         rmdir(dir);
     }
+    {
+        DirectorRoom probe;
+        memset(&probe,0,sizeof(probe));
+        probe.key_epoch=2;
+        probe.grace_epoch=1;
+        probe.grace_valid=1;
+        probe.grace_until_us=1000u;
+        assert(director_room_epoch_allowed(&probe,2,999u));
+        assert(director_room_epoch_allowed(&probe,1,999u));
+        assert(!director_room_epoch_allowed(&probe,1,1000u));
+        assert(!director_room_epoch_allowed(&probe,0,999u));
+        probe.grace_valid=0;
+        assert(!director_room_epoch_allowed(&probe,1,999u));
+    }
     printf("lobby ok\n");
     return 0;
 }

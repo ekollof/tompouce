@@ -3,6 +3,7 @@
    offset (±10 s), drift (±200 ppm), jitter, outliers and a step. No sleeps,
    no network; deterministic LCG so failures reproduce. */
 #include "../src/collab_clock.c"
+#include "collab.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -71,7 +72,16 @@ static void check_stream(const char *name, const NetModel *net, double bound) {
         name,err,derr*1e6,cc.epsilon);
     (void)bound;
 }
+static void test_grace_window(void) {
+    assert(collab_old_frame_allowed(1,1,2,100.0,2,99.9));
+    assert(collab_old_frame_allowed(1,1,2,100.0,1,99.9));
+    assert(!collab_old_frame_allowed(1,1,2,100.0,1,100.0));
+    assert(!collab_old_frame_allowed(1,1,2,100.0,0,99.9));
+    assert(!collab_old_frame_allowed(0,1,2,100.0,1,99.9));
+    puts("clock grace window ok");
+}
 int main(void) {
+    test_grace_window();
     /* Symmetric 10 ms legs: delta ~20 ms, bound delta_min/2 + 0.5 ms. */
     {
         NetModel net={10000000.0,0.0,10000.0,10000.0,1000.0,0.0,0.0};

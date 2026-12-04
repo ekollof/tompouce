@@ -465,11 +465,7 @@ static int room_banned(const DirectorRoom *room, const uint8_t pk[32]) {
     return 0;
 }
 static int room_epoch_allowed(const DirectorRoom *room, uint16_t epoch) {
-    if (!room) return 0;
-    if (epoch==(uint16_t)room->key_epoch) return 1;
-    return room->grace_valid && room->grace_epoch+1==
-        (uint16_t)room->key_epoch && epoch==room->grace_epoch &&
-        director_now_us()<room->grace_until_us;
+    return director_room_epoch_allowed(room,epoch,director_now_us());
 }
 static void handle_auth(DirectorSession *s, const CpMsg *msg,
     const DirectorConfig *config) {
@@ -1562,8 +1558,7 @@ static void handle_sealed_relay(DirectorSession *s, const CpMsg *msg,
             return;
         }
         if (!s->room->is_lobby &&
-            !room_epoch_allowed(s->room,
-                (uint16_t)((unsigned)raw[0]*256+raw[1]))) {
+            ((unsigned)raw[0]*256+raw[1])!=(unsigned)s->room->key_epoch) {
             send_error(s,CP_E_EPOCH,"stale slider epoch",msg->has_id,msg->id);
             return;
         }
@@ -2406,6 +2401,7 @@ static void handle_member_kick(DirectorSession *s, const CpMsg *msg,
     char *text, *notice;
     uint16_t epoch_next;
     unsigned i, record=s->room->banned_n;
+    int permanent=0;
     if (s->room->is_lobby || !s->room->has_opk || !s->member->is_owner ||
         sodium_memcmp(s->member->pk,s->room->opk,CCR_PK_BYTES)!=0) {
         send_error(s,CP_E_PERM,"owner only",msg->has_id,msg->id);
@@ -2433,9 +2429,18 @@ static void handle_member_kick(DirectorSession *s, const CpMsg *msg,
         send_error(s,CP_E_AUTH,"bad kick certificate",msg->has_id,msg->id);
         return;
     }
-    for (i=0;i<s->room->banned_n;i++)
-        if (s->room->banned_until[i] &&
-            s->room->banned_until[i]<=s->room->key_epoch) record=i;
+    for (i=0;i<s->room->banned_n;i++) {
+        if (memcmp(s->room->banned_pk[i],target->pk,CCR_PK_BYTES)) continue;
+        record=i;
+        permanent=s->room->banned_until[i]==0;
+        break;
+    }
+    if (record==s->room->banned_n) {
+        for (i=0;i<s->room->banned_n;i++)
+            if (s->room->banned_until[i] &&
+                s->room->banned_until[i]<=s->room->key_epoch)
+                record=i;
+    }
     if (record>=DIRECTOR_MEMBERS_MAX) {
         send_error(s,CP_E_ROOM_FULL,"removal list full",msg->has_id,msg->id);
         return;
@@ -2467,7 +2472,7 @@ static void handle_member_kick(DirectorSession *s, const CpMsg *msg,
     }
     if (!text) { free(notice); return; }
     memcpy(s->room->banned_pk[record],target->pk,CCR_PK_BYTES);
-    s->room->banned_until[record]=ban?0:epoch_next;
+    s->room->banned_until[record]=(ban||permanent)?0:epoch_next;
     if (record==s->room->banned_n) s->room->banned_n++;
     for (i=0;i<DIRECTOR_SESSIONS_MAX;i++) {
         DirectorSession *peer=sessions[i];

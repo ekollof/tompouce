@@ -205,6 +205,14 @@ void director_lobby_set_idle(uint64_t idle_us) {
 uint64_t director_lobby_idle_us(void) {
     return lobby_idle_us;
 }
+int director_room_epoch_allowed(const DirectorRoom *room, uint16_t epoch,
+    uint64_t now_us) {
+    if (!room) return 0;
+    if (epoch==(uint16_t)room->key_epoch) return 1;
+    return room->grace_valid && room->grace_epoch+1==
+        (uint16_t)room->key_epoch && epoch==room->grace_epoch &&
+        now_us<room->grace_until_us;
+}
 int director_room_is_lobby_id(const char *id) {
     unsigned i;
     if (!id) return 0;

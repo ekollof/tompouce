@@ -176,8 +176,9 @@ typedef struct {
     int is_lobby;
     DirectorInvite invites[DIRECTOR_INVITES_MAX];
     DirectorPendingRekey pending_rekey;
-    /* Banned member keys for this room (§14.6). Bounded in memory; a
-       restart clears them until durable policy lands. */
+    /* Banned or kicked member keys for this room (§14.6). Bounded and
+       persisted in the room store; until 0 is a permanent ban, otherwise
+       the kick expires at that key epoch. */
     uint8_t banned_pk[DIRECTOR_MEMBERS_MAX][CCR_PK_BYTES];
     uint16_t banned_until[DIRECTOR_MEMBERS_MAX]; /* 0 is a ban, otherwise rekey */
     unsigned banned_n;
@@ -227,6 +228,8 @@ uint64_t director_lobby_idle_us(void);
 unsigned director_lobby_count(void);
 const char *director_lobby_name(unsigned i);
 const char *director_lobby_room(unsigned i);
+int director_room_epoch_allowed(const DirectorRoom *room, uint16_t epoch,
+    uint64_t now_us);
 int director_room_is_lobby_id(const char *id);
 void director_lobbies_reconcile(uint64_t now_us);
 /* Member slots: 0..members-1, stable while used. */

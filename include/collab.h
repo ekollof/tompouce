@@ -4,6 +4,13 @@
 #include <stdint.h>
 #include "collab_link.h"
 #include "collab_samples.h"
+/* Previous-epoch frame acceptance during the 30 s post-rekey grace.
+   Pure so the timing boundary is unit-testable without sleeping. */
+static inline int collab_old_frame_allowed(int valid, uint16_t old_epoch,
+    uint16_t current_epoch, double until, uint16_t frame_epoch, double now) {
+    if (frame_epoch==current_epoch) return 1;
+    return valid && frame_epoch==old_epoch && now<until;
+}
 /* Collab session (docs/multiplayer.md sections 6, 10, 12, 13, 18).
    Phase 0: lifecycle skeleton, transport handshake (hello/welcome) and the
    local nickname. No scheduler, compile or UI integration yet: with no room

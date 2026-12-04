@@ -1724,7 +1724,6 @@ static uint8_t collab_sub_frame[CCR_KEY_BYTES];
 static uint8_t collab_sub_ctrl[CCR_KEY_BYTES];
 /* Previous epoch kept for the director's 30 s post-rekey grace. */
 static uint8_t collab_old_sub_frame[CCR_KEY_BYTES];
-static uint8_t collab_old_sub_ctrl[CCR_KEY_BYTES];
 static uint16_t collab_old_key_epoch=0;
 static int collab_old_key_valid=0;
 static double collab_old_key_until=0.0;
@@ -2092,7 +2091,6 @@ static void collab_session_reset(void) {
     collab_have_roomkey=0;
     collab_key_epoch_value=0;
     sodium_memzero(collab_old_sub_frame,sizeof(collab_old_sub_frame));
-    sodium_memzero(collab_old_sub_ctrl,sizeof(collab_old_sub_ctrl));
     collab_old_key_epoch=0;
     collab_old_key_valid=0;
     collab_old_key_until=0.0;
@@ -3391,6 +3389,13 @@ static int collab_plain_copy(const uint8_t *payload, size_t payload_len,
     *plainlen=payload_len;
     return 1;
 }
+static void collab_expire_old_key(void) {
+    if (collab_old_key_valid && now_seconds()>=collab_old_key_until) {
+        sodium_memzero(collab_old_sub_frame,sizeof(collab_old_sub_frame));
+        collab_old_key_valid=0;
+        collab_old_key_until=0.0;
+    }
+}
 static int collab_handle_binary(const uint8_t *frame, size_t len) {
     CpBinHeader hdr;
     const uint8_t *payload=NULL;
@@ -3403,14 +3408,13 @@ static int collab_handle_binary(const uint8_t *frame, size_t len) {
     if (!frame || !collab_joined_flag ||
         (!collab_have_roomkey && !collab_lobby_mode) ||
         !collab_have_keys) return 1;
+    collab_expire_old_key();
     if (cp_parse_binary(frame,len,&hdr,&payload,&payload_len)!=CP_E_NONE)
         return 1;
-    if (hdr.epoch!=collab_key_epoch_value) {
-        if (!(collab_old_key_valid &&
-                hdr.epoch==collab_old_key_epoch &&
-                now_seconds()<collab_old_key_until)) return 1;
-        frame_key=collab_old_sub_frame;
-    }
+    if (!collab_old_frame_allowed(collab_old_key_valid,
+            collab_old_key_epoch,collab_key_epoch_value,
+            collab_old_key_until,hdr.epoch,now_seconds())) return 1;
+    if (hdr.epoch!=collab_key_epoch_value) frame_key=collab_old_sub_frame;
     /* Sealed rooms reject plaintext outright. Lobbies accept it: every
        frame is public by design, and the sender is verified as a joined
        member with write rights below. */
@@ -4837,7 +4841,6 @@ static int collab_install_room_key(const uint8_t key[32], uint16_t epoch) {
     if (collab_have_roomkey &&
         epoch==(uint16_t)(collab_key_epoch_value+1)) {
         memcpy(collab_old_sub_frame,collab_sub_frame,CCR_KEY_BYTES);
-        memcpy(collab_old_sub_ctrl,collab_sub_ctrl,CCR_KEY_BYTES);
         collab_old_key_epoch=collab_key_epoch_value;
         collab_old_key_valid=1;
         collab_old_key_until=now_seconds()+30.0;

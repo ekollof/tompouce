@@ -5439,7 +5439,7 @@ static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
     if (!sub) {
-        log_console("usage: /collab status|join <link>|host|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
+        log_console("usage: /collab status|join <link>|host [name]|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
         return;
     }
     if (!strcmp(sub,"status")) {
@@ -5469,15 +5469,32 @@ static void collab_command(char *save) {
         return;
     }
     if (!strcmp(sub,"host")) {
-        if (strtok_r(NULL," \t",&save)) {
-            log_console("usage: /collab host");
-            return;
+        char label[64]="";
+        char *name=strtok_r(NULL," \t",&save);
+        if (name) {
+            if (strtok_r(NULL," \t",&save)) {
+                log_console("usage: /collab host [name]");
+                return;
+            }
+            if (strlen(name)>=sizeof(label) ||
+                !collab_nick_check(name,err,sizeof(err))) {
+                log_console("invalid room label: %s",err[0]?err:"bad name");
+                return;
+            }
+            snprintf(label,sizeof(label),"%s",name);
         }
         if (collab_host_room(err,sizeof(err))) {
-            log_console("hosting %s (share the room id plus the key out of band)",
-                collab_room_id());
-            snprintf(status_msg,sizeof(status_msg),"hosting %s",
-                collab_room_id());
+            if (label[0]) {
+                log_console("hosting %s [%s] (share the room id plus the key out of band)",
+                    label,collab_room_id());
+                snprintf(status_msg,sizeof(status_msg),"hosting %s (%s)",
+                    label,collab_room_id());
+            } else {
+                log_console("hosting %s (share the room id plus the key out of band)",
+                    collab_room_id());
+                snprintf(status_msg,sizeof(status_msg),"hosting %s",
+                    collab_room_id());
+            }
         } else log_console("host failed: %s",err[0]?err:"no reason");
         return;
     }

@@ -683,6 +683,38 @@ static void test_shared_document_editing(void) {
 }
 #endif
 
+#ifdef HAVE_COLLAB
+static void test_collab_host_label(void) {
+    char text[64], *save=NULL;
+    int before, after, usage, failed;
+    snprintf(text,sizeof(text),"collab host testjam");
+    save=NULL;
+    assert(strtok_r(text," \t",&save));
+    before=console_count_get();
+    collab_command(save);
+    after=console_count_get();
+    usage=failed=0;
+    for (int i=before;i<after;i++) {
+        const char *line=console_line(i);
+        if (strstr(line,"usage: /collab host")) usage=1;
+        if (strstr(line,"host failed:")) failed=1;
+    }
+    /* No transport in this fixture: the label must be accepted and the
+       command must reach the host API rather than printing usage. */
+    assert(!usage && failed);
+    snprintf(text,sizeof(text),"collab host a b");
+    save=NULL;
+    assert(strtok_r(text," \t",&save));
+    before=console_count_get();
+    collab_command(save);
+    after=console_count_get();
+    usage=0;
+    for (int i=before;i<after;i++)
+        if (strstr(console_line(i),"usage: /collab host [name]")) usage=1;
+    assert(usage);
+}
+#endif
+
 int main(void) {
     graphics_supported = 1;
     assert(queue_inline_graphic(0,1,2,5,6,40,1,123));
@@ -958,6 +990,7 @@ int main(void) {
     test_smart_indent();
 #ifdef HAVE_COLLAB
     test_shared_document_editing();
+    test_collab_host_label();
 #endif
     puts("editor, vi motions and inline braille layout ok");
     return 0;

@@ -18,13 +18,19 @@
 #define API_BODY_MAX 8192
 #define API_POW_CHALLENGES 64
 #define API_POW_SALT_BYTES 16
-#define API_POW_BITS 16
+#define API_POW_BITS_MIN 16
+#define API_POW_BITS_MAX 20
+#define API_POW_WINDOW_US (60ULL*1000000ULL)
+#define API_POW_CREATIONS 64
 typedef struct {
     int used;
     uint8_t salt[API_POW_SALT_BYTES];
     uint64_t issued;
+    unsigned bits;
 } ApiPow;
 static ApiPow pow_challenges[API_POW_CHALLENGES];
+static uint64_t pow_creations[API_POW_CREATIONS];
+static unsigned pow_creation_at;
 typedef struct {
     int used;
     char room[27];
@@ -40,6 +46,8 @@ void director_web_api_set_trust_proxy(int on) {
 void director_web_api_reset(void) {
     memset(challenges,0,sizeof(challenges));
     memset(pow_challenges,0,sizeof(pow_challenges));
+    memset(pow_creations,0,sizeof(pow_creations));
+    pow_creation_at=0;
     director_quota_reset();
 }
 static ApiChallenge *challenge_find(const char *room) {
@@ -391,6 +399,26 @@ static int handle_challenge(struct lws *wsi) {
     cJSON_Delete(reply);
     return rc;
 }
+static void pow_record_creation_at(uint64_t now_us) {
+    pow_creations[pow_creation_at % API_POW_CREATIONS]=now_us;
+    pow_creation_at++;
+}
+static unsigned pow_recent_creations(uint64_t now_us) {
+    unsigned i, recent=0;
+    for (i=0;i<API_POW_CREATIONS;i++) {
+        uint64_t at=pow_creations[i];
+        if (at && now_us>=at && now_us-at<=API_POW_WINDOW_US) recent++;
+    }
+    return recent;
+}
+/* Idle 16 bits; 18 after four creations in the last minute, 20 after
+   eight. The client caps acceptance at 20, so keep the ceiling there. */
+static unsigned pow_bits_at(uint64_t now_us) {
+    unsigned recent=pow_recent_creations(now_us);
+    if (recent>=8) return API_POW_BITS_MAX;
+    if (recent>=4) return API_POW_BITS_MIN+2;
+    return API_POW_BITS_MIN;
+}
 static int pow_leading_zero(const uint8_t hash[32], unsigned bits) {
     unsigned zero=0, i;
     for (i=0;i<32;i++) {
@@ -425,8 +453,9 @@ static ApiPow *pow_verify(const uint8_t opk[32], const char *salt_b64,
         msg[22]=(uint8_t)(nonce>>8);
         msg[23]=(uint8_t)nonce;
         memcpy(msg+24,opk,32);
+        if (p->bits<API_POW_BITS_MIN || p->bits>API_POW_BITS_MAX) return NULL;
         crypto_hash_sha256(hash,msg,sizeof(msg));
-        return pow_leading_zero(hash,API_POW_BITS)?p:NULL;
+        return pow_leading_zero(hash,p->bits)?p:NULL;
     }
     return NULL;
 }
@@ -448,12 +477,13 @@ static int handle_pow(struct lws *wsi) {
     randombytes_buf(p->salt,sizeof(p->salt));
     p->issued=director_now_us();
     p->used=1;
+    p->bits=pow_bits_at(p->issued);
     if (cp_b64_encode(p->salt,sizeof(p->salt),salt_b64,
             sizeof(salt_b64))==0) return refuse(wsi);
     reply=cJSON_CreateObject();
     if (!reply) return -1;
     cJSON_AddStringToObject(reply,"salt",salt_b64);
-    cJSON_AddNumberToObject(reply,"bits",API_POW_BITS);
+    cJSON_AddNumberToObject(reply,"bits",(double)p->bits);
     cJSON_AddNumberToObject(reply,"expires_s",120);
     {
         int rc=send_json(wsi,HTTP_STATUS_OK,reply);
@@ -503,6 +533,7 @@ static int handle_room_create(struct lws *wsi, const cJSON *body) {
         }
     }
     if (!room) return refuse(wsi);
+    pow_record_creation_at(director_now_us());
     reply=cJSON_CreateObject();
     if (!reply) return -1;
     cJSON_AddStringToObject(reply,"room",id);

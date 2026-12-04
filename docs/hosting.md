@@ -482,8 +482,9 @@ CSP (header plus the `<meta>` sync note there); the proxied paths never do.
   (burst 30); `POST /v1/rooms` allows 5 per day (burst 5). Without the
   flag the headers are ignored and these quotas stay off rather than
   throttling every client under the loopback address. Relayd on castor
-  already sets both headers. The 20-active-rooms-per-prefix cap and
-  adaptive PoW difficulty remain.
+  already sets both headers. PoW difficulty is adaptive: 16 bits idle,
+  18 after four successful creations in a minute, 20 after eight (the
+  current client cap). The 20-active-rooms-per-prefix cap remains.
 - Caddy/nginx/Apache configs above are reference-grade, checked against
   documentation rather than a live `caddy validate` / `nginx -t` /
   `apachectl configtest`; relayd/httpd are validated against castor plus

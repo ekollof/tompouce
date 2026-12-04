@@ -3241,7 +3241,7 @@ overrides of the §18.3 self-hosted defaults above):
 | Control | Public default | Why |
 |---|---|---|
 | Room creation | `room_creation = open-pow` | No accounts. Cost to the creator instead of an identity. |
-| **Proof-of-work** | `GET /v1/pow` gives `{salt, bits, expires_s}`; the creator finds `nonce` with `SHA-256(salt ‖ nonce ‖ opk)` having ≥ `bits` leading zero bits. Adaptive: 18 bits when idle (about a second), rising toward 26 as creation rate or room count grows. | Binds the work to the owner key, so it cannot be pre-computed or reused. |
+| **Proof-of-work** | `GET /v1/pow` gives `{salt, bits, expires_s}`; the creator finds `nonce` with `SHA-256(salt ‖ nonce ‖ opk)` having ≥ `bits` leading zero bits. Adaptive in the current build: 16 bits idle, 18 after four successful creations in a minute, 20 after eight; the client accepts up to 20. A higher 26-bit ceiling remains a design target. | Binds the work to the owner key, so it cannot be pre-computed or reused. |
 | Rooms per source | 5 creations per day and 20 active rooms per /24 (IPv4) or /56 (IPv6) | Stops one source from filling the instance. |
 | Global cap | `max_rooms = 500`; above 90% PoW difficulty maxes out, at 100% creation returns `quota` | Fits a 1 GiB box together with the store cap below. The static rooms table holds 512 (`DIRECTOR_ROOMS_MAX`); raise it before raising this. |
 | Room lifetime | Deleted after `room_idle_days = 14` without a connection, with all invites and codes. The owner reconnecting resets the clock. | Self-cleaning, no accounts needed. |

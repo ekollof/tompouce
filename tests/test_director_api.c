@@ -4,13 +4,31 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 static const char room[]="aaaaaaaaaaaaaaaaaaaaaaaaaa";
+/* The pure web-api fixture does not link director/room.c. */
+uint64_t director_now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC,&ts);
+    return (uint64_t)ts.tv_sec*1000000u+(uint64_t)ts.tv_nsec/1000u;
+}
 static const char id[]="bbbbbbbbbbbbbbbbbbbbbbbbbb";
 int main(void) {
     uint8_t seed[32], pk[32], sk[64], challenge[32], ipk[32], sig[64];
     unsigned i;
     assert(sodium_init()>=0);
     director_web_api_reset();
+    {
+        uint64_t t0=1000000;
+        assert(pow_bits_at(t0)==API_POW_BITS_MIN);
+        for (i=0;i<3;i++) pow_record_creation_at(t0);
+        assert(pow_bits_at(t0)==API_POW_BITS_MIN);
+        pow_record_creation_at(t0);
+        assert(pow_bits_at(t0)==API_POW_BITS_MIN+2);
+        for (i=0;i<4;i++) pow_record_creation_at(t0);
+        assert(pow_bits_at(t0)==API_POW_BITS_MAX);
+        assert(pow_bits_at(t0+API_POW_WINDOW_US+1)==API_POW_BITS_MIN);
+    }
     for (i=0;i<sizeof(seed);i++) seed[i]=(uint8_t)(0x10+i);
     assert(crypto_sign_seed_keypair(pk,sk,seed)==0);
     memset(challenge,0x22,sizeof(challenge));
@@ -75,6 +93,40 @@ int main(void) {
         assert(!director_web_api_verify_lock(pk,challenge,room,0,sig));
         challenge[0]^=1;
         assert(!director_web_api_verify_lock(pk,challenge,room,1,sig));
+    }
+    /* Challenge-specific PoW difficulty: an 18-bit solution must pass on
+       an 18-bit challenge and fail if the same hash only reaches 18/20. */
+    {
+        uint8_t salt[16], opk[32], msg[56], hash[32];
+        char salt_b64[64];
+        uint64_t nonce=0;
+        int found=0;
+        unsigned k;
+        ApiPow *proof;
+        for (k=0;k<sizeof(salt);k++) salt[k]=(uint8_t)(0x40+k);
+        for (k=0;k<sizeof(opk);k++) opk[k]=(uint8_t)(0x80+k);
+        assert(cp_b64_encode(salt,sizeof(salt),salt_b64,sizeof(salt_b64))>0);
+        director_web_api_reset();
+        pow_challenges[0].used=1;
+        memcpy(pow_challenges[0].salt,salt,sizeof(salt));
+        pow_challenges[0].issued=director_now_us();
+        pow_challenges[0].bits=18;
+        for (nonce=0;nonce<10000000;nonce++) {
+            memcpy(msg,salt,sizeof(salt));
+            for (k=0;k<8;k++) msg[16+k]=(uint8_t)(nonce>>(56-8*k));
+            memcpy(msg+24,opk,sizeof(opk));
+            crypto_hash_sha256(hash,msg,sizeof(msg));
+            if (pow_leading_zero(hash,18) &&
+                !pow_leading_zero(hash,20)) {
+                proof=pow_verify(opk,salt_b64,nonce);
+                assert(proof==&pow_challenges[0]);
+                pow_challenges[0].bits=20;
+                assert(pow_verify(opk,salt_b64,nonce)==NULL);
+                found=1;
+                break;
+            }
+        }
+        assert(found);
     }
     director_web_api_reset();
     puts("director web api ok");

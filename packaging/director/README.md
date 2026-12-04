@@ -19,7 +19,8 @@ Configuration today is the flags baked into `ExecStart`/`daemon_flags`/
 `command_args` (`--listen`, `--state-dir`, `--admin-socket`,
 `--trust-proxy`; `--cert`/`--key` for native TLS instead of a proxy) plus
 an optional `--config PATH` key=value file (`room_creation`,
-`store_total_bytes`, `creation_tokens_file`). Pass `--config` to the
+`store_total_bytes`, `max_connections`, `max_queued_bytes`,
+`creation_tokens_file`). Pass `--config` to the
 installer to bake it into the service; the file must already exist and be
 readable by the service account. The OpenBSD rc.d and systemd templates
 send `SIGHUP` on `reload`; a rejected reload keeps the previous settings.

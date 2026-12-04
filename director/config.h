@@ -10,6 +10,8 @@ enum {
 typedef struct {
     int room_creation;
     uint64_t store_total_bytes;
+    uint64_t max_connections;
+    uint64_t max_queued_bytes;
     char creation_tokens_file[1024];
 } DirectorSettings;
 void director_settings_default(DirectorSettings *settings);

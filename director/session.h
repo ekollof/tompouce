@@ -76,6 +76,11 @@ typedef struct {
 void director_sessions_init(void);
 unsigned director_session_count(void);
 unsigned director_session_capacity(void);
+/* Runtime caps, bounded by the compile-time maxima above. Values outside
+   the accepted range leave that limit unchanged. */
+void director_session_set_limits(unsigned max_connections,
+    size_t max_queued_bytes);
+size_t director_session_tx_max(void);
 uint64_t director_uptime_s(void);
 DirectorSession *director_session_create(struct lws *wsi);
 void director_session_free(DirectorSession *session);

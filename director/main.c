@@ -41,6 +41,10 @@ static const char *reload_config_path=NULL;
 static int reload_room_creation_cli=-1;
 static int reload_store_cli_set=0;
 static uint64_t reload_store_cli=0;
+static int reload_max_conn_cli_set=0;
+static uint64_t reload_max_conn_cli=0;
+static int reload_max_queue_cli_set=0;
+static uint64_t reload_max_queue_cli=0;
 static const char *reload_tokens_cli=NULL;
 static volatile sig_atomic_t reload_requested=0;
 static void reload_config(void) {
@@ -48,6 +52,8 @@ static void reload_config(void) {
     char err[256];
     int mode;
     uint64_t limit;
+    uint64_t max_conn;
+    uint64_t max_queue;
     const char *tokens;
     if (!reload_config_path) {
         fprintf(stderr,"tompouce-director: SIGHUP ignored: no --config\n");
@@ -61,6 +67,10 @@ static void reload_config(void) {
     mode=reload_room_creation_cli>=0?reload_room_creation_cli:
         next.room_creation;
     limit=reload_store_cli_set?reload_store_cli:next.store_total_bytes;
+    max_conn=reload_max_conn_cli_set?reload_max_conn_cli:
+        next.max_connections;
+    max_queue=reload_max_queue_cli_set?reload_max_queue_cli:
+        next.max_queued_bytes;
     tokens=reload_tokens_cli;
     if (!tokens && next.creation_tokens_file[0])
         tokens=next.creation_tokens_file;
@@ -78,10 +88,13 @@ static void reload_config(void) {
     }
     director_web_api_set_room_creation(mode);
     director_store_set_total_limit(limit);
+    director_session_set_limits((unsigned)max_conn,(size_t)max_queue);
     fprintf(stderr,"tompouce-director: config reloaded "
-        "room_creation=%s store_total_bytes=%llu tokens=%u\n",
+        "room_creation=%s store_total_bytes=%llu tokens=%u "
+        "max_connections=%llu max_queued_bytes=%llu\n",
         director_room_creation_name(mode),(unsigned long long)limit,
-        director_creation_tokens_remaining());
+        director_creation_tokens_remaining(),(unsigned long long)max_conn,
+        (unsigned long long)max_queue);
 }
 /* Periodic housekeeping (section 18.5 sweeps, hello timeouts, scheduled
    tempo activation, state-dir flush). Runs on the event-loop thread via
@@ -169,6 +182,16 @@ static int read_admission_key(const char *path, uint8_t *key) {
     }
     return 1;
 }
+static int parse_u64_arg(const char *text, uint64_t *out) {
+    char *end=NULL;
+    unsigned long long value;
+    if (!text || !*text || text[0]<'0' || text[0]>'9') return 0;
+    errno=0;
+    value=strtoull(text,&end,10);
+    if (errno || !end || end==text || *end) return 0;
+    *out=(uint64_t)value;
+    return 1;
+}
 static int parse_port(const char *text, int *port) {
     unsigned value=0;
     if (!text || !*text) return 0;
@@ -243,9 +266,15 @@ static void usage(const char *program) {
         "  --config PATH       strict key=value settings file:\n"
         "                      room_creation=open-pow|invite-only|closed,\n"
         "                      store_total_bytes=BYTES,\n"
+        "                      max_connections=1..4096,\n"
+        "                      max_queued_bytes=4096..67108864,\n"
         "                      creation_tokens_file=PATH\n"
         "                      SIGHUP re-reads it; an invalid reload is\n"
         "                      rejected and the current settings stay\n"
+        "  --max-connections N\n"
+        "                      maximum simultaneous transports (1..4096)\n"
+        "  --max-queued-bytes N\n"
+        "                      per-connection TX queue cap (4096..64 MiB)\n"
         "  --room-creation MODE\n"
         "                      override room_creation (open-pow default;\n"
         "                      invite-only needs --creation-tokens-file;\n"
@@ -428,6 +457,8 @@ int main(int argc, char **argv) {
     DirectorSettings settings;
     int room_creation;
     uint64_t store_total_bytes;
+    uint64_t max_connections;
+    uint64_t max_queued_bytes;
     const char *creation_tokens_file=NULL;
     char settings_error[256]="";
     char token_error[256]="";
@@ -456,6 +487,8 @@ int main(int argc, char **argv) {
     reload_config_path=config_path;
     room_creation=settings.room_creation;
     store_total_bytes=settings.store_total_bytes;
+    max_connections=settings.max_connections;
+    max_queued_bytes=settings.max_queued_bytes;
     if (settings.creation_tokens_file[0])
         creation_tokens_file=settings.creation_tokens_file;
     for (i=1;i<argc;i++) {
@@ -597,6 +630,30 @@ int main(int argc, char **argv) {
             reload_store_cli_set=1;
             continue;
         }
+        if (!strcmp(argv[i],"--max-connections") && i+1<argc) {
+            if (!parse_u64_arg(argv[++i],&max_connections) ||
+                max_connections<1 ||
+                max_connections>DIRECTOR_SESSIONS_MAX) {
+                fprintf(stderr,"tompouce-director: --max-connections "
+                    "must be 1..%u\n",DIRECTOR_SESSIONS_MAX);
+                return 1;
+            }
+            reload_max_conn_cli=max_connections;
+            reload_max_conn_cli_set=1;
+            continue;
+        }
+        if (!strcmp(argv[i],"--max-queued-bytes") && i+1<argc) {
+            if (!parse_u64_arg(argv[++i],&max_queued_bytes) ||
+                max_queued_bytes<4096 ||
+                max_queued_bytes>DIRECTOR_SESSION_TX_MAX) {
+                fprintf(stderr,"tompouce-director: --max-queued-bytes "
+                    "must be 4096..%u\n",(unsigned)DIRECTOR_SESSION_TX_MAX);
+                return 1;
+            }
+            reload_max_queue_cli=max_queued_bytes;
+            reload_max_queue_cli_set=1;
+            continue;
+        }
         if (!strcmp(argv[i],"--syslog")) {
             want_syslog=1;
             continue;
@@ -709,6 +766,8 @@ int main(int argc, char **argv) {
 #endif
     protocols_init();
     director_sessions_init();
+    director_session_set_limits((unsigned)max_connections,
+        (size_t)max_queued_bytes);
     lws_set_log_level(LLL_ERR|LLL_WARN,director_transport_log);
     context=lws_create_context(&info);
     if (!context) {

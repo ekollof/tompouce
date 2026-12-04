@@ -1,6 +1,7 @@
 /* Strict operator configuration: a small key=value file with defaults
    and CLI overrides. Unknown or duplicate keys fail closed. */
 #include "config.h"
+#include "session.h"
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -14,6 +15,8 @@ void director_settings_default(DirectorSettings *settings) {
     if (!settings) return;
     settings->room_creation=DIRECTOR_ROOM_CREATION_OPEN;
     settings->store_total_bytes=0;
+    settings->max_connections=DIRECTOR_SESSIONS_MAX;
+    settings->max_queued_bytes=DIRECTOR_SESSION_TX_MAX;
     settings->creation_tokens_file[0]=0;
 }
 int director_room_creation_parse(const char *value, int *out) {
@@ -69,7 +72,8 @@ int director_settings_parse(const char *path, DirectorSettings *settings,
     int fd=-1;
     size_t got=0, length;
     unsigned lineno=0;
-    int seen_room=0, seen_store=0, seen_tokens=0, ok=0;
+    int seen_room=0, seen_store=0, seen_tokens=0, seen_conn=0, seen_queue=0;
+    int ok=0;
     if (err && errlen>0) err[0]=0;
     if (!path || !*path || !settings)
         return config_error(err,errlen,path?path:"(config)",0,
@@ -156,6 +160,32 @@ int director_settings_parse(const char *path, DirectorSettings *settings,
                 if (!parse_u64(value,&settings->store_total_bytes)) {
                     config_error(err,errlen,path,lineno,
                         "store_total_bytes must be a decimal byte count");
+                    goto done;
+                }
+            } else if (!strcmp(key,"max_connections")) {
+                if (seen_conn++) {
+                    config_error(err,errlen,path,lineno,
+                        "duplicate max_connections");
+                    goto done;
+                }
+                if (!parse_u64(value,&settings->max_connections) ||
+                    settings->max_connections<1 ||
+                    settings->max_connections>DIRECTOR_SESSIONS_MAX) {
+                    config_error(err,errlen,path,lineno,
+                        "max_connections must be 1..4096");
+                    goto done;
+                }
+            } else if (!strcmp(key,"max_queued_bytes")) {
+                if (seen_queue++) {
+                    config_error(err,errlen,path,lineno,
+                        "duplicate max_queued_bytes");
+                    goto done;
+                }
+                if (!parse_u64(value,&settings->max_queued_bytes) ||
+                    settings->max_queued_bytes<4096 ||
+                    settings->max_queued_bytes>DIRECTOR_SESSION_TX_MAX) {
+                    config_error(err,errlen,path,lineno,
+                        "max_queued_bytes must be 4096..67108864");
                     goto done;
                 }
             } else if (!strcmp(key,"creation_tokens_file")) {

@@ -49,6 +49,10 @@ static void check_connections(void) {
     unsigned i;
     assert(capacity>=1 && capacity<=65536);
     director_sessions_init();
+    director_session_set_limits(8,DIRECTOR_SESSION_TX_MAX);
+    capacity=director_session_capacity();
+    assert(capacity==8);
+    assert(director_session_tx_max()==DIRECTOR_SESSION_TX_MAX);
     list=calloc(capacity,sizeof(*list));
     assert(list);
     for (i=0;i<capacity;i++) {
@@ -89,10 +93,27 @@ static void check_queue(void) {
     director_session_free(session);
     printf("load queue       ok\n");
 }
+static void check_strike(void) {
+    uint8_t pk[32]={0x5a};
+    DirectorRoom *room=director_room_create("mfrggzdfmztwq2lknnwg23tpoa",
+        NULL,1000000u);
+    DirectorMember *member;
+    assert(room);
+    member=director_member_add(room,pk,0,1000000u);
+    assert(member);
+    assert(director_strike(room,member,1000000u)==1);
+    assert(director_strike(room,member,1000000u+100000u)==2);
+    assert(director_strike(room,member,1000000u+200000u)==3);
+    /* The window is ten seconds; one microsecond past it starts over. */
+    assert(director_strike(room,member,11100001u)==1);
+    director_room_destroy(room);
+    printf("load strike      ok\n");
+}
 int main(void) {
     check_lag();
     check_connections();
     check_queue();
+    check_strike();
     printf("director load ok\n");
     return 0;
 }

@@ -1676,8 +1676,9 @@ green, docs updated. Milestones map to brief §19 phases.
       relayed but not persisted. Permanent bans record the target's
       normalized `/24` or `/56` source prefix; new keys from it are
       refused while the owner key, current members and owner-used
-      prefixes are exempt. Remaining: strike rule, state/save protections,
-      complete consent UX and the rest of the M7 list.)
+      prefixes are exempt. Strike accounting resets after its 10 s window
+      and is unit-tested in `director_load`. Remaining: state/save
+      protections, complete consent UX and the rest of the M7 list.)
 - [x] Public-instance controls: adaptive 16/18/20-bit PoW, `POST /v1/rooms`,
       `--trust-proxy` per-prefix buckets (30 PoW/min, 5 creations/day), the
       20-active-rooms-per-prefix cap, `/about` asset hashes, public `/about`
@@ -1698,14 +1699,19 @@ green, docs updated. Milestones map to brief §19 phases.
       `POST /v1/rooms` gets 503 `busy` while existing rooms continue.
       `/metrics` exposes lag, shedding and refused joins; per-connection
       TX queues stay capped at 64 MiB and the session table at 4096.
+- [x] Runtime transport limits: `max_connections` (1..4096) and
+      `max_queued_bytes` (4096..64 MiB) in the config file, CLI and SIGHUP
+      reload.
 - [ ] Remaining config/ops work: the rest of the planned keys, `rc.d` +
       systemd units, container build.
 - [x] Bounded director fuzz/load harness (`director_fuzz`): 64 sessions
       and 64 KiB per-connection queues under the test compile, 100k mutated
       control/binary frames by default, session/queue/RSS assertions, and
       `TOMPOUCE_FUZZ_SECONDS` for a longer soak.
-- [ ] Run the full 30-minute soak and the §13.7 review pass (every threat
-      row needs a test or written rationale); then staging deploy behind
+- [x] §13.7 review: `docs/security-review.md` maps T1–T35 to tests or
+      written rationale, with the remaining partial/open rows called out.
+- [ ] Run the full 30-minute soak and close the review gaps that need new
+      tests (T6, T8, T20/T31, T23, T24, T35); then staging deploy behind
       relayd with TLS/header/quota checks.
 
 ### M8 — Flok bridge (later, stretch, brief Phase 7)

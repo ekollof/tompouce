@@ -31,10 +31,14 @@ int main(void) {
     DirectorSettings settings;
     write_config(path,
         " # comment\nroom_creation = closed\n"
-        "store_total_bytes = 1048576\n");
+        "store_total_bytes = 1048576\n"
+        "max_connections = 32\n"
+        "max_queued_bytes = 131072\n");
     assert(director_settings_parse(path,&settings,err,sizeof(err)));
     assert(settings.room_creation==DIRECTOR_ROOM_CREATION_CLOSED);
     assert(settings.store_total_bytes==1048576);
+    assert(settings.max_connections==32);
+    assert(settings.max_queued_bytes==131072);
     assert(!strcmp(director_room_creation_name(settings.room_creation),
         "closed"));
     assert(unlink(path)==0);
@@ -60,6 +64,8 @@ int main(void) {
     assert(director_settings_parse(path,&settings,err,sizeof(err)));
     assert(settings.room_creation==DIRECTOR_ROOM_CREATION_OPEN);
     assert(settings.store_total_bytes==0);
+    assert(settings.max_connections==DIRECTOR_SESSIONS_MAX);
+    assert(settings.max_queued_bytes==DIRECTOR_SESSION_TX_MAX);
     assert(settings.creation_tokens_file[0]==0);
     assert(unlink(path)==0);
 
@@ -74,6 +80,13 @@ int main(void) {
     expect_bad("store_total_bytes = nope\n");
     expect_bad("store_total_bytes = 12x\n");
     expect_bad("store_total_bytes = +12\n");
+    expect_bad("max_connections = 0\n");
+    expect_bad("max_connections = 4097\n");
+    expect_bad("max_connections = nope\n");
+    expect_bad("max_queued_bytes = 4095\n");
+    expect_bad("max_queued_bytes = 67108865\n");
+    expect_bad("max_connections = 8\nmax_connections = 9\n");
+    expect_bad("max_queued_bytes = 65536\nmax_queued_bytes = 131072\n");
     expect_bad("room_creation\n");
     expect_bad("room_creation = closed\nroom_creation\n");
 

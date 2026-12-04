@@ -2256,6 +2256,9 @@ thief.
 | T34 | **Weak randomness in the browser or client** | Platform bug | Predictable keys | Keys come only from `randombytes_buf` (libsodium), which uses OS randomness. The page refuses to continue if `crypto.getRandomValues` is missing. | — |
 | T35 | **Nick spoofing** (taking another member's name or a role-like name) | Member | Misattribution, social engineering | Nicks are cosmetic; roles and ownership come from certificates and keys, drawn in a separate column. Duplicate nicks show a short `pk` fingerprint, and renames are signed type-2 records, so the director cannot rename anyone. No auth or ACL decision reads the nick. | A user who trusts a name and ignores the color/fingerprint. |
 
+Implementation evidence and the per-row test mapping are maintained in
+[`security-review.md`](security-review.md).
+
 ## 14. End-to-end encryption, room keys and invitations (default ON, decisions D1, D2, D5)
 
 Every room is end-to-end encrypted. The director relays ciphertext and never
@@ -3151,9 +3154,10 @@ Environment variables (NEW):
 flags override it. Defaults shown are for a **self-hosted** director.
 `director.public.conf.example` (§18.4) holds the public-instance profile.
 
-The current binary implements `room_creation = open-pow|closed` and
-`store_total_bytes = BYTES`; the other keys below remain the design
-target. `invite-only` is rejected until its creation-token flow lands.
+The current binary implements `room_creation = open-pow|invite-only|closed`,
+`store_total_bytes = BYTES`, `max_connections = N` and
+`max_queued_bytes = BYTES`; the other keys below remain the design
+target. `invite-only` uses operator-issued creation tokens.
 
 ```
 # Self-hosted defaults below. The public instance overrides room_creation,
@@ -3167,6 +3171,8 @@ public_url = https://bakery.andrath.nl     # used in links and the web pages
 web = true                               # serve the web front end (§6.4); false = API only
 web_root =                               # empty = embedded assets; a path = serve from disk (dev)
 max_rooms = 256
+max_connections = 4096
+max_queued_bytes = 67108864
 max_members_per_room = 16
 eval_lead_min_ms = 250
 eval_compile_allowance_ms = 350

@@ -572,11 +572,13 @@ static void check_reload_live(void) {
     assert(status==403 && strstr(out,"closed"));
 
     rewrite_text(config_path,
-        "room_creation = open-pow\nstore_total_bytes = 1048576\n");
+        "room_creation = open-pow\nstore_total_bytes = 1048576\n"
+        "max_connections = 64\nmax_queued_bytes = 65536\n");
     kill(pid,SIGHUP);
     wait_text_occurrences(log_path,
         "config reloaded room_creation=open-pow "
-        "store_total_bytes=1048576",1,5000);
+        "store_total_bytes=1048576 tokens=0 "
+        "max_connections=64 max_queued_bytes=65536",1,5000);
     assert(create_room(port,"203.0.114.7",NULL,out,sizeof(out),&status));
     assert(status==200);
 
@@ -662,7 +664,9 @@ static pid_t start_director_config_override(const char *binary, int port,
         execl(binary,binary,"--listen",addr,"--no-admin-socket",
             "--trust-proxy","--config",config_path,
             "--room-creation","open-pow",
-            "--store-total-bytes","777",(char *)NULL);
+            "--store-total-bytes","777",
+            "--max-connections","32",
+            "--max-queued-bytes","32768",(char *)NULL);
         _exit(127);
     }
     wait_tcp(port);
@@ -697,8 +701,8 @@ static void check_reload_override_live(void) {
         "room_creation = closed\nstore_total_bytes = 0\n");
     kill(pid,SIGHUP);
     wait_text_occurrences(log_path,
-        "config reloaded room_creation=open-pow store_total_bytes=777",
-        1,5000);
+        "config reloaded room_creation=open-pow store_total_bytes=777 "
+        "tokens=0 max_connections=32 max_queued_bytes=32768",1,5000);
     assert(http_get(port,"/v1/pow","X-ClientIP","203.0.124.7",out,
         sizeof(out),&status));
     assert(status==200);

@@ -16,6 +16,8 @@
 #define DIRECTOR_NAME_MAX 128
 static DirectorSession *sessions[DIRECTOR_SESSIONS_MAX];
 static unsigned session_count=0;
+static unsigned session_cap=DIRECTOR_SESSIONS_MAX;
+static size_t session_tx_max=DIRECTOR_SESSION_TX_MAX;
 /* Monotonic start time for the uptime gauge, captured at init. */
 static uint64_t start_us=0;
 /* Recent evals for ack relay: eval_seq -> author member id. */
@@ -30,6 +32,8 @@ void director_sessions_init(void) {
     memset(sessions,0,sizeof(sessions));
     memset(recent_evals,0,sizeof(recent_evals));
     session_count=0;
+    session_cap=DIRECTOR_SESSIONS_MAX;
+    session_tx_max=DIRECTOR_SESSION_TX_MAX;
     start_us=director_now_us();
     recent_pos=0;
 }
@@ -44,12 +48,22 @@ unsigned director_session_count(void) {
     return session_count;
 }
 unsigned director_session_capacity(void) {
-    return DIRECTOR_SESSIONS_MAX;
+    return session_cap;
+}
+void director_session_set_limits(unsigned max_connections,
+    size_t max_queued_bytes) {
+    if (max_connections>=1 && max_connections<=DIRECTOR_SESSIONS_MAX)
+        session_cap=max_connections;
+    if (max_queued_bytes>=4096 && max_queued_bytes<=DIRECTOR_SESSION_TX_MAX)
+        session_tx_max=max_queued_bytes;
+}
+size_t director_session_tx_max(void) {
+    return session_tx_max;
 }
 DirectorSession *director_session_create(struct lws *wsi) {
     DirectorSession *session;
     unsigned i;
-    if (session_count>=DIRECTOR_SESSIONS_MAX) return NULL;
+    if (session_count>=session_cap) return NULL;
     for (i=0;i<DIRECTOR_SESSIONS_MAX;i++)
         if (!sessions[i]) break;
     if (i>=DIRECTOR_SESSIONS_MAX) return NULL;
@@ -98,7 +112,7 @@ DirectorSession *director_session_lookup(struct lws *wsi) {
 }
 static int session_enqueue(DirectorSession *session, const uint8_t *data,
     size_t len, int binary) {
-    const size_t limit=DIRECTOR_SESSION_TX_MAX;
+    const size_t limit=session_tx_max;
     CpTx *node;
     if (!session || session->tx_failed || !data || !len) return 0;
     if (len>limit-sizeof(*node)-LWS_PRE ||

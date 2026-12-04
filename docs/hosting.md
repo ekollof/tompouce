@@ -245,6 +245,8 @@ command-line flags override it. The currently implemented keys are:
 ```
 room_creation = open-pow       # open-pow | invite-only | closed
 store_total_bytes = 0          # 0 disables; bytes across all room files
+max_connections = 4096         # 1..4096 simultaneous transports
+max_queued_bytes = 67108864    # per-connection TX cap, 4096..64 MiB
 creation_tokens_file = /etc/tompouce/jam-tokens   # invite-only only
 ```
 
@@ -266,11 +268,16 @@ after that token is used, unset it before creating another room.
 snapshot/log records); a save that would exceed it fails and leaves the
 previous file in place. Existing state still loads if the limit is
 lowered below its current size, but no new room can grow until it fits.
-`--room-creation`, `--store-total-bytes` and `--creation-tokens-file`
-provide one-run overrides.
+`--max-connections` caps new transports; lowering it on reload leaves
+existing sessions connected until they close. `--max-queued-bytes` bounds
+each connection's outstanding TX queue; a peer that exceeds it is failed
+and closed while other rooms continue. `--room-creation`,
+`--store-total-bytes`, `--max-connections`, `--max-queued-bytes` and
+`--creation-tokens-file` provide one-run overrides.
 
 `SIGHUP` re-reads the `--config` file and applies `room_creation`,
-`store_total_bytes` and a rotated `creation_tokens_file`. Reloads are
+`store_total_bytes`, `max_connections`, `max_queued_bytes` and a rotated
+`creation_tokens_file`. Reloads are
 all-or-nothing: a parse error, an unreadable/invalid token file, or
 `invite-only` without a token file is logged and rejected while the
 previous settings and token list stay active. Command-line overrides

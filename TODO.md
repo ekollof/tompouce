@@ -1710,9 +1710,10 @@ green, docs updated. Milestones map to brief §19 phases.
       `TOMPOUCE_FUZZ_SECONDS` for a longer soak.
 - [x] §13.7 review: `docs/security-review.md` maps T1–T35 to tests or
       written rationale, with the remaining partial/open rows called out.
-- [ ] Run the full 30-minute soak and close the review gaps that need new
-      tests (T6, T8, T20/T31, T23, T24, T35); then staging deploy behind
-      relayd with TLS/header/quota checks.
+- [x] 30-minute director soak: 2,250,180,166 frames (1.25M frames/s),
+      RSS high-water delta 4,992 KiB, exit 0.
+- [ ] Close the remaining §13.7 test gaps (T6, T8, T20/T31, T23, T35);
+      then staging deploy behind relayd with TLS/header/quota checks.
 
 ### M8 — Flok bridge (later, stretch, brief Phase 7)
 

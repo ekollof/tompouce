@@ -20,7 +20,7 @@ Status meanings:
 | T4 | CPU or memory exhaustion through code | `director_load` strike window; `test_collab_limits` rate buckets; JS memory/stack/instruction limits in `src/javascript.c`. | Partial. No dedicated QuickJS CPU/memory-exhaustion test; short dropouts before a strike remain. |
 | T5 | Remote code runs in Chromium through `/hydra` | `test_collab_cap`, `test_collab_room` Hydra consent/source rules; `test_companion` opaque iframe/CSP. | Covered. Opt-in browser execution remains sandbox-bounded by design. |
 | T6 | Remote code autoloaded later without the profile | `state.json` is loaded by `tui_load_state`; there is no `collab_origin` marker or autoload warning yet. | Open. This is the remaining T6 design item; no test claims it. |
-| T7 | Malformed frames crash client or director | `test_collab_proto` parser/size/depth rejection; `director_fuzz` mutated control/binary frames, queue and RSS bounds; 10 s soak at 12.5M frames/s with 0 RSS growth. | Partial. The 30-minute soak and a director ASan/UBSan fuzz run are still manual. |
+| T7 | Malformed frames crash client or director | `test_collab_proto` parser/size/depth rejection; `director_fuzz` mutated control/binary frames, queue and RSS bounds; 30-minute soak at 1.25M frames/s (2.25B frames) with a 4,992 KiB RSS high-water delta. | Partial. A director ASan/UBSan fuzz run is still manual. |
 | T8 | Malicious Yjs updates crash or hang the CRDT | `test_collab_doc` QuickJS/C host updates and malformed paths; `cd_*` deadline in `src/collab_doc.c`. | Partial. No timeout/quarantine test; a timed-out slot is still lost until its owner supplies a snapshot. |
 | T9 | Forged edits to another member's slot | `test_collab_crypto` signatures/AD; `test_collab_flow` signed eval/ACL, duplicate-seq and ghost drops. | Covered. Shared slot 0 and operator ACL widening remain accepted residuals. |
 | T10 | Eavesdropping or tampering in transit | `test_collab_transport`, `director_tls` CA/hostname/mTLS and plaintext policy. | Covered. A compromised CA exposes metadata, not sealed content. |
@@ -52,8 +52,6 @@ Status meanings:
 
 ## Remaining review work
 
-- Run `TOMPOUCE_FUZZ_SECONDS=1800 ./build/tests/test_director_fuzz` and
-  record its frame/RSS result.
 - Add a director build under ASan/UBSan and run the frame-level harness.
 - Add focused tests for T6 (`collab_origin` autoload warning), T8
   (CD deadline/quarantine), T20/T31 (landing-page CSP/SRI and XSS), T23

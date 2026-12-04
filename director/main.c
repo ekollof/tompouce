@@ -127,7 +127,7 @@ static void usage(const char *program) {
     fprintf(stderr,
         "usage: %s [--listen [HOST:]PORT] [--admission-key-file PATH]\n"
         "       [--state-dir DIR] [--cert PATH --key PATH]\n"
-        "       [--client-ca PATH] [--insecure-lan] [--allow-plaintext]\n"
+        "       [--client-ca PATH] [--insecure-lan]\n"
         "       [--lobby ROOMID] [--lobby-idle SECONDS] [--version]\n"
         "\n"
         "  --listen            bind address, default 127.0.0.1:7420\n"
@@ -146,7 +146,6 @@ static void usage(const char *program) {
         "                      (optional mTLS; ordinary rooms need no client cert)\n"
         "  --insecure-lan      allow plaintext on a non-loopback bind (warns\n"
         "                      every minute; intended for explicit LAN mode)\n"
-        "  --allow-plaintext   accept binary frames with the plaintext bit\n"
         "  --lobby [NAME=]ROOMID  public lobby room: open auth, plaintext,\n"
         "                      always live, reset when empty and idle\n"
         "                      (repeatable, max 8; NAME defaults to\n"
@@ -224,7 +223,9 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
     case LWS_CALLBACK_SERVER_WRITEABLE:
         session=director_session_lookup(wsi);
         if (!session) return -1;
+        if (session->tx_failed) return -1;
         director_session_flush(session);
+        if (session->tx_failed) return -1;
         /* A staged close (close_with) fires only here, after queued
            frames flush, so the peer sees errors before the close. */
         if (session->close_requested && !session->tx_head) return -1;
@@ -320,7 +321,8 @@ int main(int argc, char **argv) {
             return 0;
         }
         if (!strcmp(argv[i],"--allow-plaintext")) {
-            config.allow_plaintext=1;
+            fprintf(stderr,"tompouce-director: --allow-plaintext is obsolete; "
+                "plaintext frames require a public lobby\n");
             continue;
         }
         if (!strcmp(argv[i],"--lobby") && i+1<argc) {

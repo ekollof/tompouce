@@ -14,6 +14,9 @@ extern char **environ;
 typedef struct { pid_t child; int output_fd, stopping; char pending[1024]; size_t pending_size; } Helper;
 static Helper bridge = {.output_fd = -1}, importer = {.output_fd = -1}, hydra = {.output_fd = -1};
 static Helper qr = {.output_fd = -1};
+static char qr_view[65536];
+static size_t qr_size;
+static int qr_collect;
 static int helper_script(const char *name, char *script, size_t size);
 static int helper_spawn(Helper *helper, char *const *argv, const char *secret);
 
@@ -23,6 +26,14 @@ static int helper_poll(Helper *helper, const char *label) {
         ssize_t count = -1;
         int bursts = 0;
         while (bursts++ < 8 && (count = read(helper->output_fd,bytes,sizeof(bytes))) > 0) {
+            if (helper==&qr) {
+                if (qr_collect && (size_t)count<sizeof(qr_view)-qr_size) {
+                    memcpy(qr_view+qr_size,bytes,(size_t)count);
+                    qr_size+=(size_t)count;
+                    qr_view[qr_size]=0;
+                }
+                continue;
+            }
             for (ssize_t i = 0; i < count; i++) {
                 unsigned char c = (unsigned char)bytes[i];
                 if (c == '\n') {
@@ -38,7 +49,7 @@ static int helper_poll(Helper *helper, const char *label) {
             close(helper->output_fd); helper->output_fd = -1;
         }
     }
-    if (helper->child > 0) {
+    if (helper->child > 0 && (helper!=&qr || helper->output_fd<0)) {
         int status = 0;
         pid_t result = waitpid(helper->child,&status,WNOHANG);
         if (result == helper->child || (result < 0 && errno == ECHILD)) {
@@ -46,7 +57,9 @@ static int helper_poll(Helper *helper, const char *label) {
             helper->child = 0; helper->stopping = 0;
             if (helper->output_fd >= 0) { close(helper->output_fd); helper->output_fd = -1; }
             helper->pending_size = 0;
-            return result > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 0 ? 1 : -1;
+            int ok=result>0 && WIFEXITED(status) && WEXITSTATUS(status)==0;
+            if (helper==&qr && !ok) companion_qr_clear();
+            return ok?1:-1;
         }
     }
     return 0;
@@ -149,8 +162,18 @@ int companion_qr_render(const char *link) {
     if (!helper_script("qr-render.mjs",script,sizeof(script))) return 0;
     char *argv[]={"node",script,NULL};
     if (!helper_spawn_as(&qr,"node",argv,link)) return 0;
+    qr_collect=1;
     log_console("rendering invite QR locally...");
     return 1;
+}
+const char *companion_qr_view(void) {
+    return qr_view;
+}
+void companion_qr_clear(void) {
+    qr_collect=0;
+    explicit_bzero(qr_view,sizeof(qr_view));
+    qr_size=0;
+    helper_stop(&qr);
 }
 
 int companion_start(int mcp_port) {

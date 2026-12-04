@@ -32,6 +32,8 @@
 #define CCR_CTRL_MANIFEST 5
 #define CCR_CTRL_SLIDER 6
 int ccr_init(void);
+/* Open the user's collab config directory, optionally its rooms child. */
+int ccr_config_open(int rooms);
 /* Room id shape: 26 chars [a-z2-7]. */
 int ccr_room_ok(const char *room_id);
 /* Master seed (section 14.1): load or create

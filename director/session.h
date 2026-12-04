@@ -40,6 +40,8 @@ typedef struct {
     int close_requested;
     CpTx *tx_head;
     CpTx *tx_tail;
+    size_t tx_bytes;
+    int tx_failed;
     int close_code;
     const char *close_msg;
 } DirectorSession;
@@ -48,7 +50,6 @@ typedef struct {
     int listen_port;
     uint8_t admission_key[32];
     int has_admission_key;
-    int allow_plaintext;
     const char *server_name;
     const char *server_version;
     const char *server_source;

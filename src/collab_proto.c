@@ -84,12 +84,37 @@ static size_t type_cap(CpType type) {
     }
     return CP_CONTROL_MAX;
 }
+void *cp_parse_object(const char *text, size_t len) {
+    const char *end=NULL;
+    const cJSON *item, *previous;
+    cJSON *root;
+    size_t fields=0;
+    if (!text || !len || len>CP_JOINED_MAX || memchr(text,0,len)) return NULL;
+    for (size_t i=0;i+1<len;i++) {
+        if (text[i]!='\\') continue;
+        if (len-i>=6 && !memcmp(text+i,"\\u0000",6)) return NULL;
+        i++;
+    }
+    root=cJSON_ParseWithLengthOpts(text,len,&end,0);
+    if (!root) return NULL;
+    while (end<text+len && strchr(" \t\r\n",*end)) end++;
+    if (end!=text+len || !cJSON_IsObject(root) || !depth_ok(root,1))
+        goto bad;
+    cJSON_ArrayForEach(item,root) {
+        if (++fields>128) goto bad;
+        for (previous=root->child;previous!=item;previous=previous->next)
+            if (!strcmp(previous->string,item->string)) goto bad;
+    }
+    return root;
+bad:
+    cJSON_Delete(root);
+    return NULL;
+}
 CpError cp_parse_control(const char *text, size_t len, CpMsg *out) {
     const cJSON *type_item, *id_item;
-    const char *end=NULL;
     cJSON *root;
     if (!text || !out || len==0 || len>CP_JOINED_MAX) return CP_E_SIZE;
-    root=cJSON_ParseWithLengthOpts(text,len,&end,0);
+    root=cp_parse_object(text,len);
     if (!root) return CP_E_SCHEMA;
     if (!cJSON_IsObject(root) || !depth_ok(root,1)) {
         cJSON_Delete(root);
@@ -112,10 +137,6 @@ CpError cp_parse_control(const char *text, size_t len, CpMsg *out) {
     if (out->type==CP_T_SLIDER) {
         const cJSON *item;
         unsigned fields=0;
-        while (end<text+len && *end && strchr(" \t\r\n",*end)) end++;
-        if (end!=text+len) goto bad_slider;
-        for (size_t i=0;i+6<=len;i++)
-            if (!memcmp(text+i,"\\u0000",6)) goto bad_slider;
         cJSON_ArrayForEach(item,root) {
             unsigned field;
             if (!strcmp(item->string,"t")) field=1;

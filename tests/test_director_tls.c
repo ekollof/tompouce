@@ -415,6 +415,14 @@ int main(void) {
         CHECK(cl_parse_link(link_text,&parsed,err,sizeof(err)),
             "parse owner link");
         start_director(port,0,admission_path);
+        snprintf(owner_file,sizeof(owner_file),
+            "%s/tompouce/collab/rooms/%s.json",fixture_dir,OWNER_ROOM);
+        parsed.epoch=1;
+        CHECK(!collab_join_link_tls(&parsed,NULL,ca_cert,NULL,NULL,err,
+            sizeof(err)) && strstr(err,"epoch"),"reject stale owner link");
+        CHECK(!collab_joined() && access(owner_file,F_OK)!=0,
+            "stale link neither joins nor stores a key");
+        parsed.epoch=0;
         CHECK(collab_join_link_tls(&parsed,NULL,ca_cert,NULL,NULL,err,
             sizeof(err)),err);
         CHECK(collab_joined() && collab_synced(),"owner link joined");
@@ -424,8 +432,6 @@ int main(void) {
             fprintf(stderr,"owner invite failed: %s\n",err);
             CHECK(0,"restored owner can invite");
         }
-        snprintf(owner_file,sizeof(owner_file),
-            "%s/tompouce/collab/rooms/%s.json",fixture_dir,OWNER_ROOM);
         CHECK(stat(owner_file,&st)==0 && S_ISREG(st.st_mode) &&
             (st.st_mode&0777)==0600,"owner key file mode");
         CHECK(collab_owner_keypair(OWNER_ROOM,stored_sk,stored_pk,err,
@@ -436,6 +442,9 @@ int main(void) {
         CHECK(collab_join_link_tls(&parsed,NULL,ca_cert,NULL,NULL,err,
             sizeof(err)),err);
         CHECK(collab_joined() && collab_synced(),"owner link restores again");
+        collab_disconnect();
+        CHECK(collab_reconnect(err,sizeof(err)) &&
+            collab_member_verified(collab_self_id()),"owner seed resumes");
         stop_director();
         start_director(port,0,admission_path);
         CHECK(collab_reconnect(err,sizeof(err)),err);

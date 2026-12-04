@@ -351,6 +351,28 @@ int main(void) {
         CollabLink owner_link;
         CHECK(collab_owner_keypair(owner_room,saved_sk,saved_pk,err,
             sizeof(err)),"create saved owner key");
+        {
+            char path[2048], alias[2048];
+            uint8_t rejected_sk[64], rejected_pk[32];
+            struct stat st;
+            const char *alias_room="bbbbbbbbbbbbbbbbbbbbbbbbb4";
+            snprintf(path,sizeof(path),"%s/tompouce/collab/rooms/%s.json",
+                dir,owner_room);
+            snprintf(alias,sizeof(alias),"%s/tompouce/collab/rooms/%s.json",
+                dir,alias_room);
+            CHECK(symlink(path,alias)==0,"owner alias fixture");
+            CHECK(!collab_owner_keypair(alias_room,rejected_sk,rejected_pk,err,
+                sizeof(err)),"owner symlink refused");
+            CHECK(lstat(alias,&st)==0 && S_ISLNK(st.st_mode),
+                "owner symlink preserved");
+            CHECK(unlink(alias)==0,"remove owner alias fixture");
+            CHECK(chmod(path,0644)==0,"owner permissions fixture");
+            CHECK(!collab_owner_keypair(owner_room,rejected_sk,rejected_pk,err,
+                sizeof(err)),"exposed owner key refused");
+            CHECK(stat(path,&st)==0 && (st.st_mode&0777)==0644,
+                "exposed owner key preserved");
+            CHECK(chmod(path,0600)==0,"restore fixture permissions");
+        }
         fixture_link(&owner_link);
         owner_link.kind=COLLAB_LINK_OWNER;
         snprintf(owner_link.room,sizeof(owner_link.room),"%s",owner_room);

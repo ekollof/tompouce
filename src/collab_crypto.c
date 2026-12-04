@@ -2,12 +2,15 @@
 #include "collab_proto.h"
 #include <cjson/cJSON.h>
 #include <sodium.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -40,104 +43,84 @@ int ccr_init(void) {
     return sodium_init()>=0;
 }
 /* --- master seed (section 14.1) --- */
-static int ccr_config_dir(char *buf, size_t cap) {
+int ccr_config_open(int rooms) {
+    char config[1024], prefix[1024];
     const char *base=getenv("XDG_CONFIG_HOME");
-    if (base && base[0]=='/') {
-        if (snprintf(buf,cap,"%s/tompouce/collab",base)>=(int)cap) return 0;
-        return 1;
+    const char *parts[]={"tompouce","collab","rooms"};
+    int fd;
+    if (!base || base[0]!='/') {
+        base=getenv("HOME");
+        if (!base || base[0]!='/') return -1;
+        int n=snprintf(config,sizeof(config),"%s/.config",base);
+        if (n<0 || (size_t)n>=sizeof(config)) return -1;
+        base=config;
     }
-    base=getenv("HOME");
-    if (!base || !*base) return 0;
-    if (snprintf(buf,cap,"%s/.config/tompouce/collab",base)>=(int)cap)
-        return 0;
-    return 1;
+    size_t length=strnlen(base,sizeof(prefix));
+    if (!length || length>=sizeof(prefix)) return -1;
+    for (size_t i=1;i<=length;i++) {
+        struct stat st;
+        if (base[i]!='/' && base[i]!=0) continue;
+        memcpy(prefix,base,i);
+        prefix[i]=0;
+        if (mkdir(prefix,0700)!=0 &&
+            (stat(prefix,&st)!=0 || !S_ISDIR(st.st_mode))) return -1;
+    }
+    fd=open(base,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    for (size_t i=0;fd>=0 && i<(rooms?3u:2u);i++) {
+        int next=-1;
+        struct stat st;
+        if (mkdirat(fd,parts[i],0700)==0 || errno==EEXIST)
+            next=openat(fd,parts[i],O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+        close(fd);
+        fd=next;
+        if (fd>=0 && (fstat(fd,&st)!=0 || st.st_uid!=geteuid() ||
+                (st.st_mode&0022))) {
+            close(fd);
+            return -1;
+        }
+    }
+    return fd;
 }
 int ccr_identity_load_or_create(uint8_t seed[CCR_SEED_BYTES], char *err,
     size_t errlen) {
-    char dir[1024], path[1100], tmp[1120];
-    FILE *file=NULL;
-    size_t got;
-    int fd;
+    uint8_t bytes[CCR_SEED_BYTES+1];
+    char tmp[40];
+    int dir, fd, ok=0;
+    ssize_t got;
+    struct stat st;
     if (!seed) return 0;
-    if (!ccr_config_dir(dir,sizeof(dir))) {
-        if (err && errlen>0) snprintf(err,errlen,"no config directory");
-        return 0;
-    }
-    if (snprintf(path,sizeof(path),"%s/identity.key",dir)>=(int)sizeof(path)) {
-        if (err && errlen>0) snprintf(err,errlen,"path too long");
-        return 0;
-    }
-    file=fopen(path,"rb");
-    if (file) {
-        /* The file must hold exactly one seed: a short or trailing-garbage
-           file is never mistaken for a key. */
-        long size;
-        got=fread(seed,1,CCR_SEED_BYTES,file);
-        if (got==CCR_SEED_BYTES && fseek(file,0,SEEK_END)==0 &&
-            (size=ftell(file))==CCR_SEED_BYTES) {
-            fclose(file);
-            return 1;
-        }
-        fclose(file);
-        if (err && errlen>0)
-            snprintf(err,errlen,"identity.key unreadable, recreating");
-    }
-    /* Create parents as needed: plain mkdir -p over the absolute path,
-       one level at a time, without following symlinks. */
-    {
-        size_t i, length=strlen(dir);
-        char prefix[1024];
-        if (length==0 || length>=sizeof(prefix)) {
-            if (err && errlen>0) snprintf(err,errlen,"bad config path");
-            return 0;
-        }
-        for (i=1;i<=length;i++) {
-            struct stat st;
-            if (dir[i]!='/' && dir[i]!=0) continue;
-            if (i>=sizeof(prefix)) {
-                if (err && errlen>0) snprintf(err,errlen,"path too long");
-                return 0;
-            }
-            memcpy(prefix,dir,i);
-            prefix[i]=0;
-            if (mkdir(prefix,0700)!=0) {
-                if (stat(prefix,&st)!=0 || !S_ISDIR(st.st_mode)) {
-                    if (err && errlen>0)
-                        snprintf(err,errlen,"cannot create %s",prefix);
-                    return 0;
-                }
-            }
-        }
-    }
-    randombytes_buf(seed,CCR_SEED_BYTES);
-    if (snprintf(tmp,sizeof(tmp),"%s/.identity.XXXXXX",dir)>=(int)sizeof(tmp))
-        return 0;
-    fd=mkstemp(tmp);
-    if (fd<0) {
-        if (err && errlen>0) snprintf(err,errlen,"cannot write identity.key");
-        return 0;
-    }
-    if (fchmod(fd,0600)!=0) {
+    dir=ccr_config_open(0);
+    if (dir<0 || flock(dir,LOCK_EX|LOCK_NB)!=0) goto done;
+    fd=openat(dir,"identity.key",O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if (fd>=0) {
+        got=(fstat(fd,&st)==0 && S_ISREG(st.st_mode) &&
+            st.st_uid==geteuid() && (st.st_mode&0777)==0600)?
+            read(fd,bytes,sizeof(bytes)):-1;
         close(fd);
-        unlink(tmp);
-        return 0;
-    }
-    file=fdopen(fd,"wb");
-    if (!file) {
-        close(fd);
-        unlink(tmp);
-        return 0;
-    }
-    if (fwrite(seed,1,CCR_SEED_BYTES,file)!=CCR_SEED_BYTES ||
-        fclose(file)!=0) {
-        unlink(tmp);
-        return 0;
-    }
-    if (rename(tmp,path)!=0) {
-        unlink(tmp);
-        return 0;
-    }
-    return 1;
+        if (got<0) goto done;
+        if (got==CCR_SEED_BYTES && st.st_size==CCR_SEED_BYTES) {
+            ok=1;
+            goto done;
+        }
+        if (st.st_size==CCR_SEED_BYTES) goto done;
+    } else if (errno!=ENOENT) goto done;
+    randombytes_buf(bytes,CCR_SEED_BYTES);
+    snprintf(tmp,sizeof(tmp),".identity-%08x%08x",randombytes_random(),
+        randombytes_random());
+    fd=openat(dir,tmp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
+    if (fd<0) goto done;
+    got=fchmod(fd,0600)==0?write(fd,bytes,CCR_SEED_BYTES):-1;
+    if (close(fd)==0 && got==CCR_SEED_BYTES &&
+        renameat(dir,tmp,dir,"identity.key")==0)
+        ok=1;
+    else unlinkat(dir,tmp,0);
+done:
+    if (dir>=0) close(dir);
+    if (ok) memcpy(seed,bytes,CCR_SEED_BYTES);
+    else if (err && errlen>0)
+        snprintf(err,errlen,"cannot safely load or create identity.key");
+    sodium_memzero(bytes,sizeof(bytes));
+    return ok;
 }
 /* --- key derivation (sections 13.5, 14.1) --- */
 int ccr_room_keypair(const uint8_t master[CCR_SEED_BYTES],
@@ -548,7 +531,7 @@ int ccr_eval_parse(const char *text, size_t len, int *slot, uint64_t *seq,
     double slot_value, seq_value;
     int ok=0;
     if (!text || !len || len>CP_EVAL_BODY_MAX+1024) return 0;
-    root=cJSON_ParseWithLength(text,len);
+    root=cp_parse_object(text,len);
     if (!root) return 0;
     version=cJSON_GetObjectItemCaseSensitive(root,"v");
     slot_item=cJSON_GetObjectItemCaseSensitive(root,"slot");
@@ -566,12 +549,13 @@ int ccr_eval_parse(const char *text, size_t len, int *slot, uint64_t *seq,
         seq_value!=(double)(uint64_t)seq_value) goto done;
     if (!cJSON_IsString(body_item) || !body_item->valuestring) goto done;
     if (strlen(body_item->valuestring)>CP_EVAL_BODY_MAX) goto done;
+    if (body) {
+        char *copy=strdup(body_item->valuestring);
+        if (!copy) goto done;
+        *body=copy;
+    }
     if (slot) *slot=(int)slot_value;
     if (seq) *seq=(uint64_t)seq_value;
-    if (body) {
-        *body=strdup(body_item->valuestring);
-        if (!*body) goto done;
-    }
     ok=1;
 done:
     cJSON_Delete(root);
@@ -602,7 +586,7 @@ int ccr_profile_parse(const char *text, size_t len, char *nick,
     size_t nick_length;
     int ok=0;
     if (!text || !len || len>2048 || !nick || !nickcap) return 0;
-    root=cJSON_ParseWithLength(text,len);
+    root=cp_parse_object(text,len);
     if (!root) return 0;
     version=cJSON_GetObjectItemCaseSensitive(root,"v");
     nick_item=cJSON_GetObjectItemCaseSensitive(root,"nick");

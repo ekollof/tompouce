@@ -6,10 +6,12 @@
 #include "room.h"
 #include <cjson/cJSON.h>
 #include <libwebsockets.h>
+#include <math.h>
 #include <sodium.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #define API_CHALLENGES 16
 #define API_CHALLENGE_TTL_US (120u*1000000u)
 #define API_BODY_MAX 8192
@@ -36,7 +38,8 @@ static ApiChallenge *challenge_new(const char *room) {
     unsigned i;
     if (!c) {
         for (i=0;i<API_CHALLENGES;i++)
-            if (!challenges[i].used) {
+            if (!challenges[i].used ||
+                director_now_us()-challenges[i].issued>API_CHALLENGE_TTL_US) {
                 c=&challenges[i];
                 break;
             }
@@ -221,15 +224,18 @@ static int handle_invite_create(struct lws *wsi, const cJSON *body) {
         !(epoch_item=cJSON_GetObjectItemCaseSensitive(body,"epoch")) ||
         !cJSON_IsNumber(epoch_item))
         return refuse(wsi);
-    role=(unsigned)role_item->valuedouble;
-    ttl=(uint64_t)ttl_item->valuedouble;
-    uses=(unsigned)uses_item->valuedouble;
-    epoch=(unsigned)epoch_item->valuedouble;
-    if (role<1 || role>2 || ttl==0 || ttl>7u*24u*3600u || uses==0 ||
-        uses>1000000 || epoch>65535 ||
+    double r=role_item->valuedouble, t=ttl_item->valuedouble;
+    double u=uses_item->valuedouble, e=epoch_item->valuedouble;
+    if ((r!=1 && r!=2) || !(t>=1 && t<=7u*24u*3600u) ||
+        floor(t)!=t || !(u>=1 && u<=65535) || floor(u)!=u ||
+        !(e>=0 && e<=65535) || e!=room->key_epoch || floor(e)!=e ||
         !cp_b32_decode(id_item->valuestring,idraw,sizeof(idraw),&outlen) ||
         outlen!=sizeof(idraw) || strlen(id_item->valuestring)!=26)
         return refuse(wsi);
+    role=(unsigned)r;
+    ttl=(uint64_t)t;
+    uses=(unsigned)u;
+    epoch=(unsigned)e;
     if (!director_web_api_verify_invite(room->opk,challenge,
             room->id,id_item->valuestring,ipk,(int)role,ttl,uses,
             (uint16_t)epoch,sig))
@@ -252,10 +258,11 @@ static int handle_invite_create(struct lws *wsi, const cJSON *body) {
         memcpy(inv->ipk,ipk,32);
         inv->role=(int)role;
         inv->epoch=(uint16_t)epoch;
-        inv->expires=director_now_us()+ttl*1000000u;
+        inv->expires=(uint64_t)time(NULL)+ttl;
         inv->max_uses=uses;
         memcpy(inv->osig,sig,64);
     }
+    challenge_find(room->id)->used=0;
     room->dirty=1;
     reply=cJSON_CreateObject();
     if (!reply) return -1;
@@ -277,6 +284,7 @@ static int handle_invite_revoke(struct lws *wsi, const cJSON *body,
         strlen(id)!=26 ||
         !director_web_api_verify_revoke(room->opk,challenge,room->id,id,sig))
         return refuse(wsi);
+    challenge_find(room->id)->used=0;
     for (i=0;i<DIRECTOR_INVITES_MAX;i++)
         if (room->invites[i].used && !strcmp(room->invites[i].id,id)) {
             room->invites[i].revoked=1;
@@ -306,6 +314,7 @@ static int handle_lock(struct lws *wsi, const cJSON *body) {
     if (!director_web_api_verify_lock(room->opk,challenge,room->id,
             locked,sig))
         return refuse(wsi);
+    challenge_find(room->id)->used=0;
     room->locked=locked;
     room->dirty=1;
     reply=cJSON_CreateObject();
@@ -324,6 +333,8 @@ static int handle_challenge(struct lws *wsi) {
     if (lws_get_urlarg_by_name_safe(wsi,"room",room,sizeof(room))<=0 ||
         strlen(room)!=26)
         return refuse(wsi);
+    DirectorRoom *state=director_room_find(room);
+    if (!state || state->is_lobby || !state->has_opk) return refuse(wsi);
     c=challenge_new(room);
     if (!c) return refuse(wsi);
     if (!cp_b64_encode(c->challenge,sizeof(c->challenge),b64,sizeof(b64)))
@@ -384,7 +395,7 @@ int director_web_api(struct lws *wsi, enum lws_callback_reasons reason,
         int rc;
         if (pending.wsi!=wsi) return 0;
         pending.data[pending.len]=0;
-        body=cJSON_ParseWithLength((const char *)pending.data,pending.len);
+        body=cp_parse_object((const char *)pending.data,pending.len);
         if (!body) {
             memset(&pending,0,sizeof(pending));
             return refuse(wsi);

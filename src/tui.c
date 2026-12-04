@@ -4465,6 +4465,7 @@ static void draw_state_at(int r0, int c0, int h, int w) {
 static int collab_focus_slot=0;
 static CollabLink collab_join_pending;
 static int collab_join_prompt_active=0;
+static char collab_invite_display[sizeof("Invite ") + 26 + 1 + 87];
 static char collab_join_detail[512];
 static char *collab_shadow=NULL;
 static struct undo_snap *collab_saved_undo, *collab_saved_redo;
@@ -4968,6 +4969,32 @@ static void draw_input(void) {
     used=draw_text(rows-1,0,buf,cols,0);
     if (used<cols) blank_inner(rows-1,used,cols-used);
 }
+#ifdef HAVE_COLLAB
+static void draw_invite(void) {
+    const char *text=collab_invite_display;
+    int row=0;
+    inline_graphics_clear();
+    terminal_clear();
+    for (;*text && row<rows-1;row++) {
+        int width=draw_text(row,0,text,cols,0);
+        if (width<=0) break;
+        text+=width;
+    }
+    text=companion_qr_view();
+    while (*text && row<rows-1) {
+        const char *end=strchr(text,'\n');
+        char line[1024];
+        if (!end || (size_t)(end-text)>=sizeof(line)) break;
+        size_t length=(size_t)(end-text);
+        memcpy(line,text,length);
+        line[length]=0;
+        draw_text(row++,0,line,cols,0);
+        sodium_memzero(line,sizeof(line));
+        text=end+1;
+    }
+    draw_text(rows-1,0,"Private invite. Press any key to dismiss.",cols,0);
+}
+#endif
 
 static int do_evaluate(void) {
     char *buf = editor_flatten();
@@ -5725,8 +5752,8 @@ static void collab_command(char *save) {
         }
         if (collab_invite_create(role,(unsigned)max_uses,(unsigned long)ttl,
                 invite_id,invite_isk,err,sizeof(err))) {
-            log_console("invite %s secret %s (send both out of band; secret never goes to the server)",
-                invite_id,invite_isk);
+            snprintf(collab_invite_display,sizeof(collab_invite_display),
+                "Invite %s %s",invite_id,invite_isk);
             if (qr) {
                 if (collab_invite_link(invite_id,invite_isk,invite_url,
                         sizeof(invite_url))) {
@@ -5740,6 +5767,7 @@ static void collab_command(char *save) {
             snprintf(status_msg,sizeof(status_msg),"invite %s created",
                 invite_id);
         } else log_console("invite failed: %s",err[0]?err:"no reason");
+        sodium_memzero(invite_isk,sizeof(invite_isk));
         return;
     }
     if (!strcmp(sub,"join-invite")) {
@@ -6295,6 +6323,14 @@ void tui_frame(void) {
         return;
     }
     fullscreen_clear();
+#ifdef HAVE_COLLAB
+    if (collab_invite_display[0]) {
+        draw_invite();
+        terminal_present();
+        fflush(terminal_output);
+        return;
+    }
+#endif
     draw_status();
     draw_code();
     draw_console();
@@ -6867,6 +6903,11 @@ void tui_run(void) {
             continue;
         }
 #ifdef HAVE_COLLAB
+        if (collab_invite_display[0]) {
+            sodium_memzero(collab_invite_display,sizeof(collab_invite_display));
+            companion_qr_clear();
+            continue;
+        }
         if (collab_join_prompt_active) {
             if (ch=='y' || ch=='Y' || ch==(int)NCKEY_ENTER ||
                 ch=='\n' || ch=='\r')

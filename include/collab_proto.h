@@ -51,6 +51,9 @@ typedef enum {
 const char *cp_error_string(CpError error);
 CpType cp_type_from_string(const char *name);
 const char *cp_type_string(CpType type);
+/* Parse a complete object, rejecting NULs in JSON strings and duplicate
+   top-level keys. Caller owns the resulting cJSON object. */
+void *cp_parse_object(const char *text, size_t len);
 /* Parsed control frame. `text` is copied; the caller releases `owned`
    with cJSON_Delete. Returns a CpError (CP_E_NONE on success). */
 typedef struct {

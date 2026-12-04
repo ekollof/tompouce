@@ -17,6 +17,7 @@
 #include <curl/curl.h>
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
 #include <sodium.h>
@@ -1729,6 +1730,7 @@ static int collab_have_opk=0;
    given, else trust-on-first-use from the first joined frame (logged for
    out-of-band comparison). strength 1=TOFU, 2=explicit. */
 static uint8_t collab_pinned_opk[CCR_PK_BYTES];
+static char collab_pin_room[CCR_ROOM_ID_LEN+1];
 static int collab_pin_strength=0;
 /* Pending invite auth (M3): set by collab_join_invite, consumed by the
    auth step. mode 0 = preshared bootstrap (owner:true or proof),
@@ -1758,6 +1760,7 @@ static struct {
     uint8_t resume[32];
     int have_resume;
     int via_lobby;
+    uint16_t key_epoch;
 } collab_last;
 static void collab_last_clear(void) {
     sodium_memzero(&collab_last,sizeof(collab_last));
@@ -1773,10 +1776,23 @@ static uint8_t collab_resume[32];
 static int collab_have_resume=0;
 static uint64_t collab_author_seq[CP_SLOTS_MAX];
 static struct {
-    uint32_t author;
-    uint64_t seq;
-    int seen;
-} collab_last_seen[CP_SLOTS_MAX];
+    uint8_t pk[CCR_PK_BYTES];
+    uint64_t seq[CP_SLOTS_MAX];
+} collab_seen_authors[64];
+static size_t collab_seen_count;
+static uint64_t *collab_eval_watermark(const uint8_t pk[CCR_PK_BYTES],
+    int slot, int create) {
+    size_t i;
+    for (i=0;i<collab_seen_count;i++)
+        if (!memcmp(collab_seen_authors[i].pk,pk,CCR_PK_BYTES))
+            return &collab_seen_authors[i].seq[slot];
+    if (!create || i==sizeof(collab_seen_authors)/sizeof(*collab_seen_authors))
+        return NULL;
+    memcpy(collab_seen_authors[i].pk,pk,CCR_PK_BYTES);
+    memset(collab_seen_authors[i].seq,0,sizeof(collab_seen_authors[i].seq));
+    collab_seen_count++;
+    return &collab_seen_authors[i].seq[slot];
+}
 static uint64_t collab_last_eval_applied=0;
 /* Room at_cycle of the last applied eval (0 when none). Stored alongside
    the seq above so tests can check activation agreement across clients. */
@@ -2089,57 +2105,47 @@ static void collab_session_reset(void) {
 }
 /* --- owner keys (section 14.1) --- */
 static char *collab_b64enc(const uint8_t *in, size_t len);
-/* mkdir -p for config paths (no symlinks followed, group/other denied). */
-static int collab_mkdir_p(const char *dir) {
-    size_t i, length;
-    char prefix[1024];
-    struct stat st;
-    if (!dir || (length=strlen(dir))==0 || length>=sizeof(prefix)) return 0;
-    for (i=1;i<=length;i++) {
-        if (dir[i]!='/' && dir[i]!=0) continue;
-        if (i>=sizeof(prefix)) return 0;
-        memcpy(prefix,dir,i);
-        prefix[i]=0;
-        if (mkdir(prefix,0700)!=0 &&
-            (stat(prefix,&st)!=0 || !S_ISDIR(st.st_mode))) {
-            return 0;
-        }
-    }
-    return 1;
-}
 /* Per-room owner keypair, rooms/<room>.json (0600, b64 opk+osk). The osk
    never leaves the machine; only opk is registered and pinned. */
-static int collab_owner_path(const char *room_id, char *buf, size_t cap) {
-    char dir[1024];
-    const char *base=getenv("XDG_CONFIG_HOME");
-    if (base && base[0]=='/') {
-        if (snprintf(dir,sizeof(dir),"%s/tompouce/collab/rooms",base)>=
-            (int)sizeof(dir)) return 0;
-    } else {
-        base=getenv("HOME");
-        if (!base || !*base) return 0;
-        if (snprintf(dir,sizeof(dir),"%s/.config/tompouce/collab/rooms",
-                base)>=(int)sizeof(dir)) return 0;
-    }
-    if (!collab_mkdir_p(dir)) return 0;
-    /* One more level is created implicitly: rooms/<room>.json sits in
-       the rooms dir itself, which mkdir created above. */
-    if (snprintf(buf,cap,"%s/%s.json",dir,room_id)>=(int)cap) return 0;
-    return 1;
+static int collab_owner_exists(const char *room_id) {
+    char name[CCR_ROOM_ID_LEN+6];
+    struct stat st;
+    int dir=ccr_config_open(1), result=-1;
+    if (dir<0) return -1;
+    snprintf(name,sizeof(name),"%s.json",room_id);
+    if (fstatat(dir,name,&st,AT_SYMLINK_NOFOLLOW)==0) result=1;
+    else if (errno==ENOENT) result=0;
+    close(dir);
+    return result;
 }
 static int collab_owner_read(const char *room_id, uint8_t osk[64],
     uint8_t opk[32]) {
-    char path[1100], *text=NULL;
+    char name[CCR_ROOM_ID_LEN+6], text[512];
+    struct stat st;
     cJSON *root=NULL, *osk_item, *opk_item;
     size_t b64len=0, outlen=0;
     uint8_t derived_pk[CCR_PK_BYTES];
-    int ok=0;
+    int ok=0, dir, fd;
+    ssize_t length;
     if (!ccr_room_ok(room_id)) return 0;
-    if (!collab_owner_path(room_id,path,sizeof(path))) return 0;
-    text=collab_read_file(path,NULL);
-    if (!text) return 0;
-    root=cJSON_Parse(text);
-    free(text);
+    dir=ccr_config_open(1);
+    if (dir<0) return 0;
+    snprintf(name,sizeof(name),"%s.json",room_id);
+    fd=openat(dir,name,O_RDONLY|O_NONBLOCK|O_NOFOLLOW|O_CLOEXEC);
+    close(dir);
+    if (fd<0) return 0;
+    length=(fstat(fd,&st)==0 && S_ISREG(st.st_mode) &&
+        st.st_uid==geteuid() && (st.st_mode&0777)==0600 &&
+        st.st_size>0 && st.st_size<(off_t)sizeof(text))?
+        read(fd,text,sizeof(text)-1):-1;
+    close(fd);
+    if (length<0 || length!=st.st_size || memchr(text,0,(size_t)length)) {
+        sodium_memzero(text,sizeof(text));
+        return 0;
+    }
+    text[length]=0;
+    root=cJSON_ParseWithOpts(text,NULL,1);
+    sodium_memzero(text,sizeof(text));
     if (!root) return 0;
     osk_item=cJSON_GetObjectItemCaseSensitive(root,"osk");
     opk_item=cJSON_GetObjectItemCaseSensitive(root,"opk");
@@ -2157,6 +2163,8 @@ static int collab_owner_read(const char *room_id, uint8_t osk[64],
             }
         }
     }
+    if (cJSON_IsString(osk_item))
+        sodium_memzero(osk_item->valuestring,strlen(osk_item->valuestring));
     cJSON_Delete(root);
     sodium_memzero(derived_pk,sizeof(derived_pk));
     if (!ok) {
@@ -2170,9 +2178,9 @@ static int collab_owner_store(const char *room_id, const uint8_t osk[64],
     uint8_t derived_pk[CCR_PK_BYTES];
     cJSON *root=NULL;
     char *osk_b64=NULL, *opk_b64=NULL, *text=NULL;
-    char path[1100], tmp[1120];
+    char name[CCR_ROOM_ID_LEN+6], tmp[32];
     size_t text_len=0;
-    int fd, ok=0;
+    int dir=-1, fd, ok=0;
     FILE *file=NULL;
     if (!room_id || !osk || !opk || !ccr_room_ok(room_id)) {
         collab_fail(err,errlen,"collab: bad owner key");
@@ -2202,31 +2210,19 @@ static int collab_owner_store(const char *room_id, const uint8_t osk[64],
         goto done;
     }
     text_len=strlen(text);
-    if (!collab_owner_path(room_id,path,sizeof(path))) {
+    dir=ccr_config_open(1);
+    if (dir<0) {
         collab_fail(err,errlen,"collab: no config directory");
         goto done;
     }
-    {
-        char dir[1024];
-        size_t n=strlen(path);
-        while (n>0 && path[n-1]!='/') n--;
-        if (n==0 || n>=sizeof(dir)) {
-            collab_fail(err,errlen,"collab: bad owner path");
-            goto done;
-        }
-        memcpy(dir,path,n);
-        dir[n]=0;
-        if (snprintf(tmp,sizeof(tmp),"%s/.owner-XXXXXX",dir)>=
-            (int)sizeof(tmp)) {
-            collab_fail(err,errlen,"collab: path too long");
-            goto done;
-        }
-    }
-    fd=mkstemp(tmp);
+    snprintf(name,sizeof(name),"%s.json",room_id);
+    snprintf(tmp,sizeof(tmp),".owner-%08x%08x",randombytes_random(),
+        randombytes_random());
+    fd=openat(dir,tmp,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0600);
     if (fd<0 || fchmod(fd,0600)!=0) {
         if (fd>=0) {
             close(fd);
-            unlink(tmp);
+            unlinkat(dir,tmp,0);
         }
         collab_fail(err,errlen,"collab: cannot write owner key");
         goto done;
@@ -2234,31 +2230,33 @@ static int collab_owner_store(const char *room_id, const uint8_t osk[64],
     file=fdopen(fd,"w");
     if (!file) {
         close(fd);
-        unlink(tmp);
+        unlinkat(dir,tmp,0);
         collab_fail(err,errlen,"collab: cannot write owner key");
         goto done;
     }
     if (fwrite(text,1,text_len,file)!=text_len || fputc('\n',file)==EOF) {
         fclose(file);
         file=NULL;
-        unlink(tmp);
+        unlinkat(dir,tmp,0);
         collab_fail(err,errlen,"collab: cannot write owner key");
         goto done;
     }
     if (fclose(file)!=0) {
         file=NULL;
-        unlink(tmp);
+        unlinkat(dir,tmp,0);
         collab_fail(err,errlen,"collab: cannot write owner key");
         goto done;
     }
     file=NULL;
-    if (rename(tmp,path)!=0) {
-        unlink(tmp);
+    if (linkat(dir,tmp,dir,name,0)!=0) {
+        unlinkat(dir,tmp,0);
         collab_fail(err,errlen,"collab: cannot write owner key");
         goto done;
     }
+    unlinkat(dir,tmp,0);
     ok=1;
 done:
+    if (dir>=0) close(dir);
     if (file) fclose(file);
     if (text) {
         sodium_memzero(text,text_len);
@@ -2269,6 +2267,9 @@ done:
         free(osk_b64);
     }
     free(opk_b64);
+    cJSON *secret=cJSON_GetObjectItemCaseSensitive(root,"osk");
+    if (cJSON_IsString(secret))
+        sodium_memzero(secret->valuestring,strlen(secret->valuestring));
     cJSON_Delete(root);
     sodium_memzero(derived_pk,sizeof(derived_pk));
     return ok;
@@ -2283,6 +2284,10 @@ int collab_owner_keypair(const char *room_id, uint8_t osk[64],
         return 0;
     }
     if (collab_owner_read(room_id,osk,opk)) return 1;
+    if (collab_owner_exists(room_id)!=0) {
+        collab_fail(err,errlen,"collab: existing owner key is unreadable");
+        return 0;
+    }
     if (!ccr_owner_generate(fresh_sk,fresh_pk)) {
         collab_fail(err,errlen,"collab: no randomness for owner key");
         return 0;
@@ -2444,7 +2449,6 @@ static void collab_member_add(uint32_t id, const uint8_t *pk,
     member->is_owner=0;
     member->has_cert=0;
     if (profile_b64) collab_member_profile(at,profile_b64);
-    collab_verify_member(at);
 }
 /* Trust decision per member (§14.2, §14.7, §14.11): the owner (pk matches
    the room opk) and holders of a certificate chain that verifies against
@@ -2523,6 +2527,13 @@ static int collab_member_set_cert(int at, const cJSON *cert) {
         !cJSON_IsString(msig_item)) {
         return 0;
     }
+    double role=role_item->valuedouble, epoch=epoch_item->valuedouble;
+    double expires=exp_item->valuedouble, uses=uses_item->valuedouble;
+    if ((role!=CCR_ROLE_EDITOR && role!=CCR_ROLE_LISTENER) ||
+        !(epoch>=0 && epoch<=65535) || floor(epoch)!=epoch ||
+        !(expires>0 && expires<9007199254740992.0) ||
+        floor(expires)!=expires || !(uses>=1 && uses<=65535) ||
+        floor(uses)!=uses) return 0;
     {
         uint8_t iid[16];
         if (!cp_b32_decode(id_item->valuestring,iid,sizeof(iid),
@@ -2546,10 +2557,10 @@ static int collab_member_set_cert(int at, const cJSON *cert) {
         outlen!=sizeof(m->cert_msig)) {
         return 0;
     }
-    m->cert_role=(int)role_item->valuedouble;
-    m->cert_epoch=(uint16_t)epoch_item->valuedouble;
-    m->cert_expires=(uint64_t)exp_item->valuedouble;
-    m->cert_max_uses=(uint32_t)uses_item->valuedouble;
+    m->cert_role=(int)role;
+    m->cert_epoch=(uint16_t)epoch;
+    m->cert_expires=(uint64_t)expires;
+    m->cert_max_uses=(uint32_t)uses;
     m->has_cert=m->cert_role==CCR_ROLE_EDITOR ||
         m->cert_role==CCR_ROLE_LISTENER;
     collab_verify_member(at);
@@ -4394,14 +4405,16 @@ static int collab_handle_sealed_msg(const cJSON *obj) {
     const cJSON *v, *banks;
     uint8_t digest[32];
     size_t k;
-    if (!cJSON_IsNumber(from) || from->valuedouble<1 ||
+    if (!collab_joined_flag || collab_lobby_mode || !collab_have_roomkey ||
+        !cJSON_IsNumber(from) || from->valuedouble<1 ||
         from->valuedouble>4294967295.0 ||
         floor(from->valuedouble)!=from->valuedouble ||
         !cJSON_IsString(enc) || !enc->valuestring)
         return 1;
     author=(uint32_t)from->valuedouble;
     at=collab_member_find(author);
-    if (at<0 || !collab_members[at].verified) return 1;
+    if (at<0 || !collab_members[at].verified || collab_members[at].left)
+        return 1;
     author_pk=collab_members[at].pk;
     b64len=strlen(enc->valuestring);
     if (!b64len || b64len>2*CP_BIN_PAYLOAD_MAX) return 1;
@@ -4419,7 +4432,7 @@ static int collab_handle_sealed_msg(const cJSON *obj) {
         return 1;
     }
     free(raw);
-    inner=cJSON_ParseWithLength((const char *)plain,plainlen);
+    inner=cp_parse_object((const char *)plain,plainlen);
     if (!inner) {
         sodium_memzero(plain,plainlen);
         free(plain);
@@ -4533,6 +4546,8 @@ static int collab_handle_eval(cJSON *obj) {
     int body_slot=-1;
     uint64_t body_seq=0;
     int applied=0;
+    if (!collab_joined_flag || !collab_synced_flag ||
+        (!collab_lobby_mode && !collab_have_roomkey)) return 1;
     if (!cp_get_u32(vo,"slot",&slot32) || slot32>=CP_SLOTS_MAX) return 1;
     if (!cp_get_u32(vo,"author",&author32)) return 1;
     {
@@ -4602,17 +4617,13 @@ static int collab_handle_eval(cJSON *obj) {
     sodium_memzero(plain,plainlen);
     free(plain);
     {
-        int seen=collab_last_seen[slot].seen;
-        uint32_t last_author=collab_last_seen[slot].author;
-        uint64_t last_seq=collab_last_seen[slot].seq;
-        if (seen && last_author==author32 && body_seq<=last_seq) {
-            /* Duplicate or stale per-slot author seq: already applied. */
+        int at=collab_member_find(author32);
+        uint64_t *seen=collab_eval_watermark(collab_members[at].pk,slot,1);
+        if (!seen || body_seq<=*seen) {
             free(body);
             return 1;
         }
-        collab_last_seen[slot].author=author32;
-        collab_last_seen[slot].seq=body_seq;
-        collab_last_seen[slot].seen=1;
+        *seen=body_seq;
     }
     applied=collab_apply_eval_text(author32,slot,seq,at_cycle,body);
     free(body);
@@ -4791,6 +4802,7 @@ static int collab_install_room_key(const uint8_t key[32], uint16_t epoch) {
     if (collab_have_resume) {
         memcpy(collab_last.room_key,key,CCR_KEY_BYTES);
         collab_last.have_resume=1;
+        collab_last.key_epoch=epoch;
     }
     collab_rotation_pending=0;
     return 1;
@@ -4899,17 +4911,17 @@ static int collab_handle_rekey(cJSON *obj) {
     {
         const cJSON *entry;
         cJSON_ArrayForEach(entry,entries_item) {
-            const cJSON *mid=cJSON_GetObjectItemCaseSensitive(entry,
-                "member");
+            uint32_t member;
             const cJSON *se=cJSON_GetObjectItemCaseSensitive(entry,
                 "sealed");
-            if (n>=COLLAB_MAX_MEMBERS || !cJSON_IsNumber(mid) ||
+            if (n>=COLLAB_MAX_MEMBERS || !cp_get_u32(entry,"member",&member) ||
+                !member ||
                 !cJSON_IsString(se) ||
                 !cp_b64_decode(se->valuestring,sealed,sizeof(sealed),
                     &outlen) || outlen!=sizeof(sealed))
                 goto done;
             memset(&entries[n],0,sizeof(entries[n]));
-            entries[n].member=(uint32_t)mid->valuedouble;
+            entries[n].member=member;
             entries[n].len=sizeof(sealed);
             memcpy(entries[n].sealed,sealed,sizeof(sealed));
             n++;
@@ -4973,7 +4985,7 @@ static int collab_handle_text(cJSON *obj) {
             const cJSON *cert=cJSON_IsObject(member)?
                 cJSON_GetObjectItemCaseSensitive(member,"cert"):NULL;
             int at=collab_member_find(id);
-            if (at>=0 && cJSON_IsObject(cert))
+            if (at>=0 && cert)
                 collab_member_set_cert(at,cert);
             else if (at>=0)
                 collab_verify_member(at);
@@ -5472,6 +5484,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
     int as_owner, int use_invite, const uint8_t *invite_id,
     const uint8_t *isk, const uint8_t *pinned_opk, int use_resume,
     const uint8_t *resume_token, const uint8_t *owner_seed, int use_lobby,
+    int expected_epoch,
     char *err, size_t errlen) {
     uint8_t master[CCR_SEED_BYTES];
     uint8_t pk[CCR_PK_BYTES], sk[CCR_SK_BYTES];
@@ -5501,18 +5514,13 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
     {
         int same_room=collab_last.valid && collab_last.room_id[0] &&
             !strcmp(collab_last.room_id,room_id);
-        int i;
         collab_session_reset();
         collab_room_reset();
         if (!same_room) {
             track_clear_pending();
             collab_doc_session_reset();
-            for (i=0;i<CP_SLOTS_MAX;i++) {
-                collab_author_seq[i]=0;
-                collab_last_seen[i].author=0;
-                collab_last_seen[i].seq=0;
-                collab_last_seen[i].seen=0;
-            }
+            memset(collab_author_seq,0,sizeof(collab_author_seq));
+            collab_seen_count=0;
             collab_last_eval_applied=0;
             collab_last_eval_room_cycle=0.0;
         }
@@ -5539,12 +5547,23 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         memcpy(collab_invite_msk,isk,CCR_SK_BYTES);
         collab_have_invite=1;
     }
+    if (strcmp(collab_pin_room,room_id)) {
+        collab_pin_strength=0;
+        memcpy(collab_pin_room,room_id,sizeof(collab_pin_room));
+    }
     if (pinned_opk) {
+        if (collab_pin_strength==2 &&
+            sodium_memcmp(collab_pinned_opk,pinned_opk,CCR_PK_BYTES)!=0) {
+            collab_fail(err,errlen,"collab: owner key conflicts with room pin");
+            collab_session_reset();
+            return 0;
+        }
         memcpy(collab_pinned_opk,pinned_opk,CCR_PK_BYTES);
         collab_pin_strength=2;
     }
     if (owner_seed) {
-        if (!as_owner || crypto_sign_seed_keypair(pk,sk,owner_seed)!=0) {
+        if ((!as_owner && !use_resume) ||
+            crypto_sign_seed_keypair(pk,sk,owner_seed)!=0) {
             collab_fail(err,errlen,"collab: bad owner seed");
             return 0;
         }
@@ -5571,7 +5590,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         ccr_subkey(room_key,2,collab_sub_ctrl);
         ccr_subkey(room_key,1,collab_sub_frame);
     }
-    collab_key_epoch_value=0;
+    collab_key_epoch_value=expected_epoch>=0?(uint16_t)expected_epoch:0;
     snprintf(collab_roomid,sizeof(collab_roomid),"%s",room_id);
     if (!collab_auth(room_id,as_owner,err,errlen)) {
         collab_session_reset();
@@ -5650,13 +5669,35 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         const cJSON *opk=cJSON_GetObjectItemCaseSensitive(room,"opk");
         size_t outlen=0;
         collab_apply_room_object(room);
-        if (cJSON_IsNumber(epoch) && epoch->valuedouble>=0 &&
-            epoch->valuedouble<65536)
+        if ((!collab_lobby_mode &&
+                (!cJSON_IsNumber(epoch) || !(epoch->valuedouble>=0) ||
+                 epoch->valuedouble>=65536 ||
+                 floor(epoch->valuedouble)!=epoch->valuedouble ||
+                 !cJSON_IsString(opk) ||
+                 !cp_b64_decode(opk->valuestring,collab_opk,
+                    sizeof(collab_opk),&outlen) || outlen!=sizeof(collab_opk))) ||
+            (collab_lobby_mode && (opk ||
+                (epoch && (!cJSON_IsNumber(epoch) || epoch->valuedouble!=0))))) {
+            cJSON_Delete(joined);
+            collab_fail(err,errlen,"collab: invalid room key metadata");
+            collab_session_reset();
+            return 0;
+        }
+        if (!collab_lobby_mode) {
             collab_key_epoch_value=(uint16_t)epoch->valuedouble;
-        if (!collab_lobby_mode && cJSON_IsString(opk) && opk->valuestring &&
-            cp_b64_decode(opk->valuestring,collab_opk,sizeof(collab_opk),
-                &outlen) &&
-            outlen==sizeof(collab_opk)) {
+            if (expected_epoch>=0 && collab_key_epoch_value!=expected_epoch) {
+                cJSON_Delete(joined);
+                collab_fail(err,errlen,"collab: link key epoch is stale");
+                collab_session_reset();
+                return 0;
+            }
+            if (as_owner && sodium_memcmp(collab_self_pk,collab_opk,
+                    sizeof(collab_opk))!=0) {
+                cJSON_Delete(joined);
+                collab_fail(err,errlen,"collab: room owner key mismatch");
+                collab_session_reset();
+                return 0;
+            }
             collab_have_opk=1;
             if (collab_pin_strength==0) {
                 memcpy(collab_pinned_opk,collab_opk,
@@ -5678,8 +5719,6 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         }
     }
     {
-        const cJSON *role=cJSON_IsObject(you)?
-            cJSON_GetObjectItemCaseSensitive(you,"role"):NULL;
         if (!collab_get_member_id(you,&collab_self_member)) {
             cJSON_Delete(joined);
             collab_fail(err,errlen,"collab: no member id");
@@ -5687,8 +5726,8 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
             return 0;
         }
         collab_have_self=1;
-        collab_am_owner=!collab_lobby_mode && cJSON_IsString(role) &&
-            !strcmp(role->valuestring,"owner");
+        collab_am_owner=collab_have_opk &&
+            sodium_memcmp(collab_self_pk,collab_opk,CCR_PK_BYTES)==0;
     }
     members=cJSON_GetObjectItemCaseSensitive(joined,"members");
     if (cJSON_IsArray(members)) {
@@ -5715,7 +5754,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
                 int at=collab_member_find(id);
                 const cJSON *cert=cJSON_GetObjectItemCaseSensitive(entry,
                     "cert");
-                if (at>=0 && cJSON_IsObject(cert))
+                if (at>=0 && cert)
                     collab_member_set_cert(at,cert);
                 else if (at>=0)
                     collab_verify_member(at);
@@ -5793,11 +5832,10 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
     if (cJSON_IsArray(slots)) {
         const cJSON *entry=NULL;
         cJSON_ArrayForEach(entry,slots) {
-            const cJSON *slot_item=cJSON_GetObjectItemCaseSensitive(entry,
-                "slot");
             const cJSON *last=cJSON_GetObjectItemCaseSensitive(entry,
                 "last_eval");
-            const cJSON *enc_item, *author, *seq_item, *cycle;
+            const cJSON *enc_item, *seq_item;
+            uint32_t slot_id, author;
             uint8_t *raw=NULL, *plain=NULL;
             size_t rawlen=0, plainlen=0, b64len;
             uint64_t seq=0, num=0;
@@ -5809,21 +5847,22 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
             /* Roster data first: owner, mute, verified name. Slots
                without a last eval stay bodiless until one arrives. */
             collab_apply_slot_object(entry);
-            if (!cJSON_IsObject(last) || !cJSON_IsNumber(slot_item))
+            if (!cJSON_IsObject(last) || !cp_get_u32(entry,"slot",&slot_id) ||
+                slot_id>=CP_SLOTS_MAX || !cp_get_u32(last,"author",&author))
                 continue;
-            slot=(int)slot_item->valuedouble;
-            if (slot<0 || slot>=CP_SLOTS_MAX) continue;
+            slot=(int)slot_id;
             enc_item=cJSON_GetObjectItemCaseSensitive(last,"enc");
-            author=cJSON_GetObjectItemCaseSensitive(last,"author");
             seq_item=cJSON_GetObjectItemCaseSensitive(last,"seq");
-            cycle=cJSON_GetObjectItemCaseSensitive(last,"at_cycle");
             if (!cJSON_IsString(enc_item) || !enc_item->valuestring ||
-                !cJSON_IsNumber(author) || !cJSON_IsNumber(seq_item) ||
-                !cycle) {
+                !cJSON_IsNumber(seq_item) || !(seq_item->valuedouble>=0) ||
+                seq_item->valuedouble>=9007199254740992.0 ||
+                floor(seq_item->valuedouble)!=seq_item->valuedouble ||
+                !cp_get_cycle(last,"at_cycle",&num,&den) ||
+                !collab_author_may_write(author,slot)) {
                 continue;
             }
             {
-                int at=collab_member_find((uint32_t)author->valuedouble);
+                int at=collab_member_find(author);
                 uint8_t *apk;
                 int rc;
                 if (at<0) continue;
@@ -5837,7 +5876,12 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
                     free(raw);
                     continue;
                 }
-                rc=ccr_open_ctrl_typed(collab_sub_ctrl,collab_roomid,
+                if (collab_lobby_mode) {
+                    plain=raw;
+                    plainlen=rawlen;
+                    raw=NULL;
+                    rc=1;
+                } else rc=ccr_open_ctrl_typed(collab_sub_ctrl,collab_roomid,
                     collab_key_epoch_value,CCR_CTRL_EVAL,(uint16_t)slot,apk,raw,
                     rawlen,&plain,&plainlen,NULL,NULL,NULL);
                 free(raw);
@@ -5857,20 +5901,21 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
             sodium_memzero(plain,plainlen);
             free(plain);
             seq=(uint64_t)seq_item->valuedouble;
-            if (!cp_get_cycle(last,"at_cycle",&num,&den)) {
+            int member=collab_member_find(author);
+            uint64_t *seen=collab_eval_watermark(collab_members[member].pk,
+                slot,1);
+            if (!seen || !body_seq || body_seq<*seen) {
                 free(body);
                 continue;
             }
             if (!collab_room_set_slot(slot,body,strlen(body),
-                    (uint32_t)author->valuedouble!=collab_self_member)) {
+                    author!=collab_self_member)) {
                 free(body);
                 continue;
             }
             free(body);
-            collab_room_note_author(slot,(uint32_t)author->valuedouble);
-            collab_last_seen[slot].author=(uint32_t)author->valuedouble;
-            collab_last_seen[slot].seq=body_seq;
-            collab_last_seen[slot].seen=1;
+            collab_room_note_author(slot,author);
+            *seen=body_seq;
             {
                 double at=(double)num/(double)den;
                 if (at>max_cycle) {
@@ -5882,15 +5927,6 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         }
     }
     cJSON_Delete(joined);
-    if (have_apply && isfinite(max_cycle) && max_cycle>=0) {
-        char fail[256]="";
-        uint64_t capped=max_seq>0xffffffffu?0xffffffffu:max_seq;
-        if (!collab_room_apply(collab_pending_for(max_cycle),
-                (unsigned)capped,fail,sizeof(fail))) {
-            log_console("Jam: replay did not stage: %s",
-                fail[0]?fail:"no reason");
-        }
-    }
     collab_joined_flag=1;
     /* Drain the stored replay; live frames dispatch normally. */
     {
@@ -5913,9 +5949,24 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
             }
         }
     }
+    if (!collab_synced_flag) {
+        collab_fail(err,errlen,"collab: replay ended before sync");
+        collab_disconnect();
+        return 0;
+    }
+    if (have_apply && isfinite(max_cycle) && max_cycle>=0) {
+        char fail[256]="";
+        uint64_t capped=max_seq>0xffffffffu?0xffffffffu:max_seq;
+        if (!collab_room_apply(collab_pending_for(max_cycle),
+                (unsigned)capped,fail,sizeof(fail))) {
+            log_console("Jam: replay did not stage: %s",
+                fail[0]?fail:"no reason");
+        }
+    }
     /* Joined and replayed: remember the session so a transport drop can
        resume it (§10.4). Cleared only by explicit leave. */
     collab_last.valid=1;
+    collab_last.key_epoch=collab_key_epoch_value;
     snprintf(collab_last.url,sizeof(collab_last.url),"%s",collab_url);
     snprintf(collab_last.room_id,sizeof(collab_last.room_id),"%s",room_id);
     if (use_lobby) {
@@ -5959,7 +6010,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
 int collab_join_room(const char *room_id, const uint8_t room_key[32],
     int as_owner, char *err, size_t errlen) {
     return collab_join_inner(room_id,room_key,as_owner,0,NULL,NULL,NULL,0,
-        NULL,NULL,0,err,errlen);
+        NULL,NULL,0,-1,err,errlen);
 }
 int collab_join_invite(const char *room_id, const uint8_t room_key[32],
     const char *invite_id, const uint8_t isk[64],
@@ -5976,13 +6027,13 @@ int collab_join_invite(const char *room_id, const uint8_t room_key[32],
         return 0;
     }
     return collab_join_inner(room_id,room_key,0,1,decoded,isk,pinned_opk,0,
-        NULL,NULL,0,err,errlen);
+        NULL,NULL,0,-1,err,errlen);
 }
 int collab_join_link_tls(const CollabLink *link, const char *nick_override,
     const char *ca_file, const char *client_cert, const char *client_key,
     char *err, size_t errlen) {
     CollabConfig cfg;
-    char url[512], owner_path[1100];
+    char url[512];
     uint8_t owner_sk[CCR_SK_BYTES], owner_pk[CCR_PK_BYTES];
     uint8_t existing_sk[CCR_SK_BYTES], existing_pk[CCR_PK_BYTES];
     int owner, lobby, owner_file_present=0, joined=0;
@@ -6021,12 +6072,8 @@ int collab_join_link_tls(const CollabLink *link, const char *nick_override,
             collab_fail(err,errlen,"collab: owner seed does not match link");
             goto fail;
         }
-        if (!collab_owner_path(link->room,owner_path,sizeof(owner_path))) {
-            collab_fail(err,errlen,"collab: no owner-key directory");
-            goto fail;
-        }
-        owner_file_present=access(owner_path,F_OK)==0;
-        if (!owner_file_present && errno!=ENOENT) {
+        owner_file_present=collab_owner_exists(link->room);
+        if (owner_file_present<0) {
             collab_fail(err,errlen,"collab: cannot inspect saved owner key");
             goto fail;
         }
@@ -6060,20 +6107,16 @@ int collab_join_link_tls(const CollabLink *link, const char *nick_override,
            member signature alone, and the joined frame carries
            e2e:false. collab_key_epoch stays 0, matching the lobby. */
         joined=collab_join_inner(link->room,NULL,0,0,NULL,NULL,NULL,0,
-            NULL,NULL,1,err,errlen);
+            NULL,NULL,1,-1,err,errlen);
     } else if (owner) {
         joined=collab_join_inner(link->room,link->room_key,1,0,NULL,NULL,
-            link->opk,0,NULL,link->owner_seed,0,err,errlen);
+            link->opk,0,NULL,link->owner_seed,0,link->epoch,err,errlen);
     } else {
         joined=collab_join_inner(link->room,link->room_key,0,1,
-            link->invite_id,link->isk,link->opk,0,NULL,NULL,0,err,errlen);
+            link->invite_id,link->isk,link->opk,0,NULL,NULL,0,link->epoch,
+            err,errlen);
     }
     if (!joined) goto disconnect;
-    if (!lobby && collab_key_epoch()!=link->epoch) {
-        collab_fail(err,errlen,"collab: link key epoch is stale");
-        collab_leave_room();
-        goto fail;
-    }
     if (owner && !owner_file_present &&
         !collab_owner_store(link->room,owner_sk,link->opk,err,errlen)) {
         collab_leave_room();
@@ -6110,6 +6153,7 @@ int collab_reconnect(char *err, size_t errlen) {
     uint8_t invite_id[16], isk[CCR_SK_BYTES];
     uint8_t owner_seed[CCR_SEED_BYTES];
     int as_owner, via_invite, via_lobby, have_resume, have_owner_seed;
+    int epoch;
     CollabConfig cfg;
     if (!collab_last.valid) {
         collab_fail(err,errlen,"collab: no session to resume (join first)");
@@ -6121,6 +6165,7 @@ int collab_reconnect(char *err, size_t errlen) {
     as_owner=collab_last.as_owner;
     via_invite=collab_last.via_invite;
     via_lobby=collab_last.via_lobby;
+    epoch=collab_last.key_epoch;
     have_resume=collab_last.have_resume;
     memcpy(resume,collab_last.resume,sizeof(resume));
     memcpy(invite_id,collab_last.invite_id,sizeof(invite_id));
@@ -6139,7 +6184,7 @@ int collab_reconnect(char *err, size_t errlen) {
     snprintf(cfg.client_key,sizeof(cfg.client_key),"%s",collab_tls_client_key);
     if (!collab_connect(&cfg,err,errlen)) goto fail;
     if (have_resume && collab_join_inner(room_id,room_key,0,0,NULL,NULL,
-            NULL,1,resume,NULL,0,err,errlen)) {
+            NULL,1,resume,have_owner_seed?owner_seed:NULL,0,epoch,err,errlen)) {
         sodium_memzero(room_key,sizeof(room_key));
         sodium_memzero(resume,sizeof(resume));
         sodium_memzero(isk,sizeof(isk));
@@ -6154,7 +6199,7 @@ int collab_reconnect(char *err, size_t errlen) {
     if (!collab_connect(&cfg,err,errlen)) goto fail;
     if (via_lobby) {
         int ok=collab_join_inner(room_id,NULL,0,0,NULL,NULL,NULL,0,
-            NULL,NULL,1,err,errlen);
+            NULL,NULL,1,-1,err,errlen);
         sodium_memzero(room_key,sizeof(room_key));
         sodium_memzero(resume,sizeof(resume));
         sodium_memzero(isk,sizeof(isk));
@@ -6163,7 +6208,7 @@ int collab_reconnect(char *err, size_t errlen) {
     }
     if (via_invite) {
         int ok=collab_join_inner(room_id,room_key,0,1,invite_id,isk,NULL,
-            0,NULL,NULL,0,err,errlen);
+            0,NULL,NULL,0,epoch,err,errlen);
         sodium_memzero(room_key,sizeof(room_key));
         sodium_memzero(resume,sizeof(resume));
         sodium_memzero(isk,sizeof(isk));
@@ -6172,7 +6217,7 @@ int collab_reconnect(char *err, size_t errlen) {
     }
     {
         int ok=collab_join_inner(room_id,room_key,as_owner,0,NULL,NULL,
-            NULL,0,NULL,have_owner_seed?owner_seed:NULL,0,err,errlen);
+            NULL,0,NULL,have_owner_seed?owner_seed:NULL,0,epoch,err,errlen);
         sodium_memzero(room_key,sizeof(room_key));
         sodium_memzero(resume,sizeof(resume));
         sodium_memzero(isk,sizeof(isk));
@@ -6222,10 +6267,8 @@ int collab_eval_send(int slot, const char *body, char *err, size_t errlen) {
        already applied, or our own (and every peer's) duplicate gate
        drops the fresh eval. Monotonic per-slot send seqs can never look
        like replays. */
-    if (collab_last_seen[slot].seen &&
-        collab_last_seen[slot].author==collab_self_member &&
-        seq<=collab_last_seen[slot].seq)
-        seq=collab_last_seen[slot].seq+1;
+    const uint64_t *seen=collab_eval_watermark(collab_self_pk,slot,0);
+    if (seen && seq<=*seen) seq=*seen+1;
     if (!seq) seq=1;
     collab_author_seq[slot]=seq;
     json=ccr_eval_json(slot,seq,body);
@@ -7092,6 +7135,11 @@ int collab_host_room(char *err, size_t errlen) {
         return 0;
     }
     ok=collab_join_room(room_id,key,1,err,errlen);
+    if (ok && !collab_owner_store(room_id,collab_self_sk,collab_self_pk,
+            err,errlen)) {
+        collab_leave_room();
+        ok=0;
+    }
     sodium_memzero(key,sizeof(key));
     return ok;
 }

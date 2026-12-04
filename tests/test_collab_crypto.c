@@ -41,7 +41,7 @@ static void to_hex(const uint8_t *in, size_t len, char *out) {
 static void test_identity(void) {
     char template[]="/tmp/tompouce-crypto-id-XXXXXX";
     char *tmpdir=mkdtemp(template);
-    char path[1024], err[128]="";
+    char path[1024], saved[1024], err[128]="";
     struct stat st;
     uint8_t first[32], second[32];
     FILE *file;
@@ -52,6 +52,12 @@ static void test_identity(void) {
     assert(stat(path,&st)==0 && (st.st_mode&0777)==0600);
     assert(ccr_identity_load_or_create(second,err,sizeof(err)));
     assert(!memcmp(first,second,sizeof(first)));
+    snprintf(saved,sizeof(saved),"%s/tompouce/collab/identity.saved",tmpdir);
+    assert(rename(path,saved)==0 && symlink(saved,path)==0);
+    assert(!ccr_identity_load_or_create(second,err,sizeof(err)));
+    assert(!memcmp(first,second,sizeof(first)));
+    assert(lstat(path,&st)==0 && S_ISLNK(st.st_mode));
+    assert(unlink(path)==0 && rename(saved,path)==0);
     file=fopen(path,"wb");
     assert(file);
     assert(fwrite("short",1,5,file)==5);
@@ -353,6 +359,27 @@ static void test_records(void) {
         assert(!ccr_eval_json(0,9007199254740993ULL,"x"));
     }
     assert(!ccr_eval_parse("not json",8,&slot,&seq,&body));
+    {
+        const char *invalid[]={
+            "{\"v\":1,\"slot\":0,\"seq\":1,\"body\":\"x\\u0000y\"}",
+            "{\"v\":1,\"slot\":0,\"seq\":1,\"body\":\"x\",\"body\":\"y\"}",
+            "{\"v\":1,\"slot\":0,\"seq\":1,\"body\":\"x\"}{}",
+        };
+        int checked_slot=-1;
+        uint64_t checked_seq=0;
+        char *checked_body=NULL;
+        for (size_t i=0;i<sizeof(invalid)/sizeof(*invalid);i++) {
+            assert(!ccr_eval_parse(invalid[i],strlen(invalid[i]),&checked_slot,
+                &checked_seq,&checked_body));
+            assert(checked_slot==-1 && !checked_seq && !checked_body);
+        }
+        json=ccr_eval_json(0,1,"note('\\u0000')");
+        assert(json && ccr_eval_parse(json,strlen(json),&checked_slot,
+            &checked_seq,&checked_body));
+        assert(!strcmp(checked_body,"note('\\u0000')"));
+        free(checked_body);
+        free(json);
+    }
     json=ccr_profile_json("andrath",NULL);
     assert(json);
     assert(ccr_profile_parse(json,strlen(json),nick,sizeof(nick),color,

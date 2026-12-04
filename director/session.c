@@ -94,14 +94,17 @@ DirectorSession *director_session_lookup(struct lws *wsi) {
 }
 static int session_enqueue(DirectorSession *session, const uint8_t *data,
     size_t len, int binary) {
+    const size_t limit=64u*1024u*1024u;
     CpTx *node;
-    if (!session || !data || !len) return 0;
+    if (!session || session->tx_failed || !data || !len) return 0;
+    if (len>limit-sizeof(*node)-LWS_PRE ||
+        session->tx_bytes>limit-len-sizeof(*node)-LWS_PRE) goto fail;
     node=malloc(sizeof(*node));
-    if (!node) return 0;
+    if (!node) goto fail;
     node->data=malloc((size_t)LWS_PRE+len);
     if (!node->data) {
         free(node);
-        return 0;
+        goto fail;
     }
     memcpy(node->data+LWS_PRE,data,len);
     node->len=len;
@@ -111,8 +114,13 @@ static int session_enqueue(DirectorSession *session, const uint8_t *data,
     if (session->tx_tail) session->tx_tail->next=node;
     else session->tx_head=node;
     session->tx_tail=node;
+    session->tx_bytes+=len+sizeof(*node)+LWS_PRE;
     lws_callback_on_writable(session->wsi);
     return 1;
+fail:
+    session->tx_failed=1;
+    lws_callback_on_writable(session->wsi);
+    return 0;
 }
 int director_session_send(DirectorSession *session, const char *text,
     size_t len) {
@@ -133,7 +141,10 @@ int director_session_flush(DirectorSession *session) {
     protocol=node->binary?LWS_WRITE_BINARY:LWS_WRITE_TEXT;
     written=lws_write(session->wsi,node->data+LWS_PRE+node->sent,
         node->len-node->sent,(enum lws_write_protocol)protocol);
-    if (written<0) return 0;
+    if (written<0) {
+        session->tx_failed=1;
+        return 0;
+    }
     if (written>(int)(node->len-node->sent))
         written=(int)(node->len-node->sent);
     node->sent+=(size_t)written;
@@ -142,6 +153,7 @@ int director_session_flush(DirectorSession *session) {
         return 1;
     }
     session->tx_head=node->next;
+    session->tx_bytes-=node->len+sizeof(*node)+LWS_PRE;
     if (!session->tx_head) session->tx_tail=NULL;
     free(node->data);
     free(node);
@@ -477,6 +489,13 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
             (const cJSON *)obj,"owner");
         DirectorMember *member;
         unsigned count=0, i;
+        if (owner_node || cJSON_GetObjectItemCaseSensitive(obj,"invite") ||
+            cJSON_GetObjectItemCaseSensitive(obj,"resume") ||
+            cJSON_GetObjectItemCaseSensitive(obj,"proof")) {
+            send_error(s,CP_E_AUTH,"invalid lobby admission",msg->has_id,
+                msg->id);
+            return;
+        }
         if (!room) {
             room=director_room_create(room_id,NULL,director_now_us());
             if (!room) {
@@ -485,11 +504,6 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
                 return;
             }
             room->is_lobby=1;
-        }
-        if (owner_node && cJSON_IsTrue(owner_node)) {
-            send_error(s,CP_E_AUTH,"lobbies have no owner",
-                msg->has_id,msg->id);
-            return;
         }
         member=director_member_by_pk(room,pk);
         if (!member) {
@@ -508,6 +522,11 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
             }
         }
         auth_success(s,room,member,msg);
+        return;
+    }
+    if (room && room->locked &&
+        (!room->has_opk || sodium_memcmp(room->opk,pk,sizeof(pk))!=0)) {
+        send_error(s,CP_E_LOCKED,"room is locked",msg->has_id,msg->id);
         return;
     }
     {
@@ -558,7 +577,7 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
         const cJSON *node=cJSON_GetObjectItemCaseSensitive(
             (const cJSON *)obj,"resume");
         if (node) {
-            unsigned r;
+            DirectorMember *member=room?director_member_by_pk(room,pk):NULL;
             if (!cJSON_IsString(node) || !node->valuestring ||
                 !cp_b64_decode(node->valuestring,token,sizeof(token),
                 &outlen) || outlen!=sizeof(token)) {
@@ -566,25 +585,14 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
                     msg->has_id,msg->id);
                 return;
             }
-            for (r=0;r<DIRECTOR_ROOMS_MAX;r++) {
-                /* Scan is over all rooms; resume binds member to session. */
-            }
-            {
-                unsigned k;
-                for (k=0;k<DIRECTOR_ROOMS_MAX;k++) {
-                    DirectorRoom *cand=director_room_at(k);
-                    DirectorMember *m;
-                    if (!cand || !cand->used) continue;
-                    m=director_member_by_pk(cand,pk);
-                    if (m && m->resume.present &&
-                        sodium_memcmp(m->resume.key,token,32)==0 &&
-                        director_now_us()-m->resume.issued_us<=
-                        (uint64_t)DIRECTOR_RESUME_SECS*1000000u) {
-                        m->resume.present=0;
-                        auth_success(s,cand,m,msg);
-                        return;
-                    }
-                }
+            int matches=member && member->resume.present &&
+                sodium_memcmp(member->resume.key,token,sizeof(token))==0 &&
+                director_now_us()-member->resume.issued_us<=
+                (uint64_t)DIRECTOR_RESUME_SECS*1000000u;
+            sodium_memzero(token,sizeof(token));
+            if (matches) {
+                auth_success(s,room,member,msg);
+                return;
             }
             send_error(s,CP_E_AUTH,"bad resume",msg->has_id,msg->id);
             return;
@@ -1995,18 +2003,20 @@ static void handle_invite_create(DirectorSession *s, const CpMsg *msg) {
         return;
     }
     {
-        int role=(int)role_item->valuedouble;
+        double role_value=role_item->valuedouble;
         double epoch=epoch_item->valuedouble, max_uses=uses_item->valuedouble;
         double expires_value=exp_item->valuedouble;
-        if ((role!=1 && role!=2) || epoch<0 || epoch>65535 ||
+        if ((role_value!=1 && role_value!=2) ||
+            !(epoch>=0) || epoch!=s->room->key_epoch ||
             epoch!=(double)(int)epoch || max_uses<1 ||
-            max_uses>65535 || max_uses!=(double)(int)max_uses ||
+            !(max_uses<=65535) || max_uses!=(double)(int)max_uses ||
             !(expires_value>0) || expires_value>=9007199254740992.0 ||
             expires_value!=(double)(uint64_t)expires_value) {
             send_error(s,CP_E_SCHEMA,"bad invite fields",msg->has_id,
                 msg->id);
             return;
         }
+        int role=(int)role_value;
         if (!invite_room_bytes(s->room->id,room_bytes)) {
             send_error(s,CP_E_INTERNAL,"bad room id",msg->has_id,msg->id);
             return;
@@ -2037,8 +2047,9 @@ static void handle_invite_create(DirectorSession *s, const CpMsg *msg) {
         for (i=0;i<DIRECTOR_INVITES_MAX;i++) {
             if (s->room->invites[i].used &&
                 !strcmp(s->room->invites[i].id,id_item->valuestring)) {
-                slot=i;
-                break;
+                send_error(s,CP_E_INVITE_INVALID,"invite id already used",
+                    msg->has_id,msg->id);
+                return;
             }
             if (slot>=DIRECTOR_INVITES_MAX && !s->room->invites[i].used)
                 slot=i;
@@ -2356,12 +2367,23 @@ static void dispatch_control(DirectorSession *s, const CpMsg *msg,
             msg->has_id,msg->id);
         return;
     }
+    if ((msg->type==CP_T_HELLO && s->phase!=0) ||
+        (msg->type==CP_T_AUTH && s->phase!=1)) {
+        send_error(s,CP_E_PERM,"invalid handshake phase",msg->has_id,msg->id);
+        return;
+    }
     if (msg->type!=CP_T_HELLO && s->phase==0) {
         send_error(s,CP_E_PERM,"hello first",msg->has_id,msg->id);
         return;
     }
     if (msg->type!=CP_T_HELLO && msg->type!=CP_T_AUTH && s->phase<2) {
         send_error(s,CP_E_PERM,"auth required",msg->has_id,msg->id);
+        return;
+    }
+    if (s->phase>=2 && (!s->member || !s->room ||
+        (!s->joined && msg->type!=CP_T_JOIN && msg->type!=CP_T_PING &&
+            msg->type!=CP_T_PONG_REQ && msg->type!=CP_T_LEAVE))) {
+        send_error(s,CP_E_PERM,"join required",msg->has_id,msg->id);
         return;
     }
     /* Per-kind rate limits (§13.6, authed members only): rejects drop the
@@ -2631,7 +2653,7 @@ static void snapshot_maybe_request(DirectorRoom *room, unsigned slot,
     send_snapshot_request(target,slot);
 }
 static void handle_binary(DirectorSession *s, const uint8_t *frame,
-    size_t len, const DirectorConfig *config) {
+    size_t len) {
     CpBinHeader hdr;
     const uint8_t *payload=NULL;
     size_t payload_len=0;
@@ -2674,9 +2696,7 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
         return;
     }
     if (hdr.flags&CP_BIN_FLAG_PLAINTEXT) {
-        /* Public lobbies are plaintext by design (§18.4); everywhere
-           else plaintext frames need the global --allow-plaintext. */
-        if (!config->allow_plaintext && !s->room->is_lobby) {
+        if (!s->room->is_lobby) {
             if (director_strike(s->room,s->member,director_now_us())>=3)
                 close_with(s,1008,"plaintext not allowed");
             else
@@ -2830,7 +2850,7 @@ void director_session_receive(DirectorSession *s, const uint8_t *data,
         }
     }
     if (s->rx_binary) {
-        handle_binary(s,s->rx,s->rx_len,config);
+        handle_binary(s,s->rx,s->rx_len);
     } else {
         CpMsg msg={0};
         CpError error=cp_parse_control((const char *)s->rx,s->rx_len,&msg);

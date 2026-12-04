@@ -234,7 +234,9 @@ curl -s http://127.0.0.1:7420/healthz
 # Phase 6.)
 curl -s http://127.0.0.1:7420/about
 # Version and SHA-256 of every embedded Jam asset. `/j/about` serves the
-# same page through the existing `/j/*` proxy rule.
+# same page through the existing `/j/*` proxy rule. The public `/about`
+# path needs its own proxy match; when one proxy fronts several vhosts,
+# match the director's `Host` so other sites keep their own `/about`.
 ```
 
 The director accepts a strict key=value file with `--config PATH`;

@@ -58,6 +58,18 @@ if(WITH_COLLAB)
     tompouce_test(collab_crypto)
     tompouce_test(collab_samples)
     tompouce_test(collab_flow)
+    tompouce_test(collab_lan)
+    set_tests_properties(collab_lan PROPERTIES RUN_SERIAL TRUE TIMEOUT 30)
+    if(TARGET tompouce-director)
+        tompouce_test(collab_lan_join)
+        target_link_libraries(test_collab_lan_join PRIVATE
+            PkgConfig::LIBSODIUM_COLLAB)
+        add_dependencies(test_collab_lan_join tompouce-director)
+        target_compile_definitions(test_collab_lan_join PRIVATE
+            "TOMPOUCE_DIRECTOR_BIN=\"$<TARGET_FILE:tompouce-director>\"")
+        set_tests_properties(collab_lan_join PROPERTIES
+            RUN_SERIAL TRUE TIMEOUT 60)
+    endif()
     # Network smoke test against a running director; skips unless
     # TOMPOUCE_LIVE_URL or --url is set. See docs/hosting.md §8.1.
     tompouce_test(collab_live)
@@ -623,11 +635,11 @@ target_link_options(test_websamp_security_sanitize PRIVATE -Wl,--export-dynamic)
 set(collab_security_command "")
 set(collab_security_depends "")
 if(WITH_COLLAB)
-    set(collab_security_command COMMAND $<TARGET_FILE:test_collab_transport> COMMAND $<TARGET_FILE:test_collab_cap> COMMAND $<TARGET_FILE:test_collab_link>)
+    set(collab_security_command COMMAND $<TARGET_FILE:test_collab_transport> COMMAND $<TARGET_FILE:test_collab_cap> COMMAND $<TARGET_FILE:test_collab_link> COMMAND $<TARGET_FILE:test_collab_lan>)
     list(APPEND collab_security_command COMMAND "${CMAKE_COMMAND}" -E env
         "TOMPOUCE_TEST_BINARY=$<TARGET_FILE:tompouce>"
         "${Python3_EXECUTABLE}" tests/test_collab_link_tui.py)
-    set(collab_security_depends test_collab_transport test_collab_cap test_collab_link)
+    set(collab_security_depends test_collab_transport test_collab_cap test_collab_link test_collab_lan)
     if(TARGET test_director_tls)
         list(APPEND collab_security_command COMMAND $<TARGET_FILE:test_director_tls>)
         list(APPEND collab_security_depends test_director_tls)

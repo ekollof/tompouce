@@ -3128,6 +3128,7 @@ int collab_remote_cursors(CollabRemoteCursor *out, int cap) {
     for (i=0;i<collab_nmembers && n<cap;i++) {
         char key[16];
         const cJSON *state, *slot, *cursor, *anchor;
+        double cursor_value=0, anchor_value=0;
         CollabMember *member=&collab_members[i];
         if (member->left || member->id==collab_self_member ||
             !member->has_awareness) continue;
@@ -3137,21 +3138,29 @@ int collab_remote_cursors(CollabRemoteCursor *out, int cap) {
         slot=cJSON_GetObjectItemCaseSensitive(state,"slot");
         cursor=cJSON_GetObjectItemCaseSensitive(state,"cursor");
         anchor=cJSON_GetObjectItemCaseSensitive(state,"anchor");
-        if (!cJSON_IsNumber(slot) || !cJSON_IsNumber(cursor) ||
-            !cJSON_IsNumber(anchor)) continue;
+        if (!cJSON_IsNumber(slot)) continue;
+        if (cJSON_IsArray(cursor) && cJSON_GetArraySize(cursor)==2) {
+            const cJSON *start=cJSON_GetArrayItem(cursor,0);
+            const cJSON *end=cJSON_GetArrayItem(cursor,1);
+            if (!cJSON_IsNumber(start) || !cJSON_IsNumber(end)) continue;
+            anchor_value=start->valuedouble;
+            cursor_value=end->valuedouble;
+        } else if (cJSON_IsNumber(cursor)) {
+            cursor_value=cursor->valuedouble;
+            anchor_value=cJSON_IsNumber(anchor)?anchor->valuedouble:
+                cursor_value;
+        } else continue;
         if (slot->valuedouble<0 || slot->valuedouble>=CP_SLOTS_MAX ||
-            cursor->valuedouble<0 ||
-            cursor->valuedouble>(double)CP_COMPOSITE_MAX ||
-            anchor->valuedouble<0 ||
-            anchor->valuedouble>(double)CP_COMPOSITE_MAX ||
+            cursor_value<0 || cursor_value>(double)CP_COMPOSITE_MAX ||
+            anchor_value<0 || anchor_value>(double)CP_COMPOSITE_MAX ||
             floor(slot->valuedouble)!=slot->valuedouble ||
-            floor(cursor->valuedouble)!=cursor->valuedouble ||
-            floor(anchor->valuedouble)!=anchor->valuedouble) continue;
+            floor(cursor_value)!=cursor_value ||
+            floor(anchor_value)!=anchor_value) continue;
         out[n].member=member->id;
         out[n].slot=(int)slot->valuedouble;
         out[n].color_idx=member->has_color?(int)member->color_idx:-1;
-        out[n].cursor=(uint32_t)cursor->valuedouble;
-        out[n].anchor=(uint32_t)anchor->valuedouble;
+        out[n].cursor=(uint32_t)cursor_value;
+        out[n].anchor=(uint32_t)anchor_value;
         n++;
     }
     cJSON_Delete(root);
@@ -6589,6 +6598,38 @@ int collab_join_link(const CollabLink *link, const char *nick_override,
     char *err, size_t errlen) {
     return collab_join_link_tls(link,nick_override,NULL,NULL,NULL,err,errlen);
 }
+int collab_join_lan_lobby(const char *host, unsigned port, const char *room,
+    char *err, size_t errlen) {
+    CollabConfig cfg;
+    char url[512];
+    if (!host || !*host || strlen(host)>255 || !port || port>65535 ||
+        !ccr_room_ok(room)) {
+        collab_fail(err,errlen,"collab: bad LAN lobby target");
+        return 0;
+    }
+    if (strchr(host,':')) {
+        if (snprintf(url,sizeof(url),"ws://[%s]:%u/v1",host,port)>=
+                (int)sizeof(url)) {
+            collab_fail(err,errlen,"collab: LAN address too long");
+            return 0;
+        }
+    } else {
+        if (snprintf(url,sizeof(url),"ws://%s:%u/v1",host,port)>=
+                (int)sizeof(url)) {
+            collab_fail(err,errlen,"collab: LAN address too long");
+            return 0;
+        }
+    }
+    memset(&cfg,0,sizeof(cfg));
+    snprintf(cfg.url,sizeof(cfg.url),"%s",url);
+    if (!collab_connect(&cfg,err,errlen)) return 0;
+    if (!collab_join_inner(room,NULL,0,0,NULL,NULL,NULL,0,NULL,NULL,1,-1,
+            err,errlen)) {
+        collab_disconnect();
+        return 0;
+    }
+    return 1;
+}
 /* Reconnect after a transport drop (§10.4): resume the remembered session
    with the rotated token, falling back to the original admission when the
    token is dead (expired, consumed, or the director restarted). Replays
@@ -7636,8 +7677,9 @@ static size_t collab_http_write(void *contents, size_t size, size_t nmemb,
     void *userp) {
     return collab_blob_write(contents,size,nmemb,userp);
 }
-static int collab_http_json(const char *url, const char *post, char **out,
-    size_t *outlen, long *status_out) {
+static int collab_http_json_timeout(const char *url, const char *post,
+    char **out, size_t *outlen, long *status_out, long timeout_s,
+    long connect_s) {
     CURL *h=NULL;
     struct curl_slist *hdrs=NULL;
     CollabBlobBody body={0};
@@ -7656,8 +7698,8 @@ static int collab_http_json(const char *url, const char *post, char **out,
     }
     curl_easy_setopt(h,CURLOPT_URL,url);
     if (hdrs) curl_easy_setopt(h,CURLOPT_HTTPHEADER,hdrs);
-    curl_easy_setopt(h,CURLOPT_TIMEOUT,30L);
-    curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,8L);
+    curl_easy_setopt(h,CURLOPT_TIMEOUT,timeout_s);
+    curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,connect_s);
     curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L);
     curl_easy_setopt(h,CURLOPT_FOLLOWLOCATION,0L);
     curl_easy_setopt(h,CURLOPT_PROXY,"");
@@ -7698,6 +7740,107 @@ done:
     if (h) curl_easy_cleanup(h);
     return ok;
 }
+static int collab_http_json(const char *url, const char *post, char **out,
+    size_t *outlen, long *status_out) {
+    return collab_http_json_timeout(url,post,out,outlen,status_out,30L,8L);
+}
+static void collab_lan_label(char *out, size_t cap, const char *in) {
+    size_t i=0;
+    if (!out || !cap) return;
+    while (in && *in && i+1<cap) {
+        unsigned char c=(unsigned char)*in++;
+        out[i++]=(c>=0x20 && c!=0x7f)?(char)c:'?';
+    }
+    out[i]=0;
+    if (!out[0]) snprintf(out,cap,"room");
+}
+
+static unsigned collab_lan_count(const cJSON *item) {
+    if (!cJSON_IsNumber(item) || !isfinite(item->valuedouble) ||
+        item->valuedouble<0 || item->valuedouble>65535 ||
+        floor(item->valuedouble)!=item->valuedouble) return 0;
+    return (unsigned)item->valuedouble;
+}
+
+int collab_lan_rooms(const CollabLanNode *node, CollabLanRoom *out, int cap,
+    char *err, size_t errlen) {
+    char url[640], *text=NULL;
+    size_t len=0;
+    long status=0;
+    cJSON *root=NULL, *rooms, *entry;
+    const cJSON *fp_item;
+    int n=0;
+    if (!node || !node->host[0] || !node->port || node->port>65535 ||
+        !out || cap<=0) {
+        collab_fail(err,errlen,"collab: bad LAN room target");
+        return 0;
+    }
+    if (strchr(node->host,':')) {
+        if (snprintf(url,sizeof(url),"http://[%s]:%u/v1/rooms",node->host,
+                node->port)>=(int)sizeof(url)) {
+            collab_fail(err,errlen,"collab: LAN address too long");
+            return 0;
+        }
+    } else {
+        if (snprintf(url,sizeof(url),"http://%s:%u/v1/rooms",node->host,
+                node->port)>=(int)sizeof(url)) {
+            collab_fail(err,errlen,"collab: LAN address too long");
+            return 0;
+        }
+    }
+    if (!collab_http_json_timeout(url,NULL,&text,&len,&status,5L,3L)) {
+        collab_fail(err,errlen,status?
+            "collab: LAN room list refused":"collab: LAN node unreachable");
+        return 0;
+    }
+    root=cJSON_ParseWithLength(text,len);
+    free(text);
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        collab_fail(err,errlen,"collab: bad LAN room list");
+        return 0;
+    }
+    fp_item=cJSON_GetObjectItemCaseSensitive(root,"fp");
+    if (cJSON_IsString(fp_item) &&
+        strcmp(fp_item->valuestring,node->fp)) {
+        cJSON_Delete(root);
+        collab_fail(err,errlen,"collab: LAN node fingerprint changed");
+        return 0;
+    }
+    rooms=cJSON_GetObjectItemCaseSensitive(root,"rooms");
+    if (!cJSON_IsArray(rooms)) {
+        cJSON_Delete(root);
+        collab_fail(err,errlen,"collab: bad LAN room list");
+        return 0;
+    }
+    cJSON_ArrayForEach(entry,rooms) {
+        const cJSON *label, *pub, *room, *invite, *members, *max;
+        if (!cJSON_IsObject(entry) || n>=cap) continue;
+        label=cJSON_GetObjectItemCaseSensitive(entry,"label");
+        pub=cJSON_GetObjectItemCaseSensitive(entry,"public");
+        room=cJSON_GetObjectItemCaseSensitive(entry,"room");
+        invite=cJSON_GetObjectItemCaseSensitive(entry,"invite");
+        members=cJSON_GetObjectItemCaseSensitive(entry,"members");
+        max=cJSON_GetObjectItemCaseSensitive(entry,"max");
+        memset(&out[n],0,sizeof(out[n]));
+        collab_lan_label(out[n].label,sizeof(out[n].label),
+            cJSON_IsString(label)?label->valuestring:"room");
+        out[n].public_room=cJSON_IsTrue(pub);
+        if (out[n].public_room) {
+            if (!cJSON_IsString(room) || !ccr_room_ok(room->valuestring))
+                continue;
+            snprintf(out[n].room,sizeof(out[n].room),"%s",
+                room->valuestring);
+        }
+        out[n].invite=cJSON_IsTrue(invite);
+        out[n].members=collab_lan_count(members);
+        out[n].max_members=collab_lan_count(max);
+        n++;
+    }
+    cJSON_Delete(root);
+    return n;
+}
+
 static int collab_pow_ok(const uint8_t hash[32], unsigned bits) {
     unsigned zero=0, i;
     for (i=0;i<32;i++) {

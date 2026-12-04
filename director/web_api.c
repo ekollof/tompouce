@@ -8,6 +8,7 @@
 #include "creation_token.h"
 #include "load.h"
 #include "log.h"
+#include "node.h"
 #include "room.h"
 #include <cjson/cJSON.h>
 #include <libwebsockets.h>
@@ -536,6 +537,61 @@ static int handle_pow(struct lws *wsi) {
         return rc<0?-1:1;
     }
 }
+static unsigned room_list_members(const DirectorRoom *room) {
+    unsigned i, n=0;
+    for (i=0;i<DIRECTOR_MEMBERS_MAX;i++)
+        n+=(unsigned)(room->members[i].used?1:0);
+    return n;
+}
+
+static const char *room_list_label(const DirectorRoom *room) {
+    unsigned i, n=director_lobby_count();
+    if (!room || !room->is_lobby) return "private room";
+    for (i=0;i<n;i++)
+        if (!strcmp(director_lobby_room(i),room->id))
+            return director_lobby_name(i);
+    return "lobby";
+}
+
+/* Public LAN room list (§6.6). Lobbies are joinable by id; private rooms
+   are label + invite flag only, so scanning does not leak their ids. */
+static int handle_room_list(struct lws *wsi) {
+    cJSON *reply=cJSON_CreateObject(), *rooms=cJSON_CreateArray();
+    unsigned i, count=0;
+    int rc;
+    if (!reply || !rooms) goto fail;
+    cJSON_AddNumberToObject(reply,"v",1);
+    cJSON_AddStringToObject(reply,"node",director_node_name());
+    cJSON_AddStringToObject(reply,"fp",director_node_fp());
+    for (i=0;i<DIRECTOR_ROOMS_MAX;i++) {
+        DirectorRoom *room=director_room_at(i);
+        cJSON *entry;
+        if (!room || !room->used) continue;
+        entry=cJSON_CreateObject();
+        if (!entry) goto fail;
+        cJSON_AddStringToObject(entry,"label",room_list_label(room));
+        cJSON_AddBoolToObject(entry,"public",room->is_lobby);
+        if (room->is_lobby)
+            cJSON_AddStringToObject(entry,"room",room->id);
+        else
+            cJSON_AddBoolToObject(entry,"invite",1);
+        cJSON_AddNumberToObject(entry,"members",
+            (double)room_list_members(room));
+        cJSON_AddNumberToObject(entry,"max",(double)room->max_members);
+        cJSON_AddItemToArray(rooms,entry);
+        count++;
+    }
+    cJSON_AddNumberToObject(reply,"count",(double)count);
+    cJSON_AddItemToObject(reply,"rooms",rooms);
+    rc=send_json(wsi,HTTP_STATUS_OK,reply);
+    cJSON_Delete(reply);
+    return rc;
+fail:
+    cJSON_Delete(reply);
+    cJSON_Delete(rooms);
+    return -1;
+}
+
 static int handle_room_create(struct lws *wsi, const cJSON *body) {
     const cJSON *opk_item, *pow, *salt, *nonce, *token_item;
     uint8_t opk[32], raw[16];
@@ -633,6 +689,8 @@ int director_web_api(struct lws *wsi, enum lws_callback_reasons reason,
                 return refuse_closed(wsi);
             return method==LWSHUMETH_GET?handle_pow(wsi):refuse(wsi);
         }
+        if (!strcmp(path,"/v1/rooms") && method==LWSHUMETH_GET)
+            return handle_room_list(wsi);
         if (!strcmp(path,"/v1/rooms")) {
             if (method!=LWSHUMETH_POST) return refuse(wsi);
             if (room_creation_mode==DIRECTOR_ROOM_CREATION_CLOSED)

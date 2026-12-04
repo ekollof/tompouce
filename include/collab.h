@@ -2,6 +2,7 @@
 #define COLLAB_H
 #include <stddef.h>
 #include <stdint.h>
+#include "collab_lan.h"
 #include "collab_link.h"
 #include "collab_samples.h"
 /* Previous-epoch frame acceptance during the 30 s post-rekey grace.
@@ -434,6 +435,24 @@ int collab_allow_list(CollabCap cap, const char *room, char *out,
    `/collab host`. Joins as owner. */
 int collab_generate_room(char *room_id_out, uint8_t key_out[32]);
 int collab_host_room(char *err, size_t errlen);
+/* LAN scan room metadata. `room` is empty for a private room; joining one
+   needs the invite material, never a bare room id from the scan. */
+typedef struct {
+    char label[64];
+    char room[27];
+    int public_room;
+    int invite;
+    unsigned members;
+    unsigned max_members;
+} CollabLanRoom;
+/* Fetch /v1/rooms from a discovered LAN node over plaintext HTTP. Returns
+   the room count, or 0 with err set when the node is unreachable or its
+   fingerprint does not match the discovery record. */
+int collab_lan_rooms(const CollabLanNode *node, CollabLanRoom *out, int cap,
+    char *err, size_t errlen);
+/* Join a discovered public lobby over ws://host:port/v1. */
+int collab_join_lan_lobby(const char *host, unsigned port, const char *room,
+    char *err, size_t errlen);
 #else
 static inline int collab_capability_allowed(uint16_t slot, CollabCap cap,
     const char *target) {
@@ -757,6 +776,14 @@ static inline int collab_generate_room(char *room_id_out,
 }
 static inline int collab_host_room(char *err, size_t errlen) {
     (void)err; (void)errlen; return 0;
+}
+static inline int collab_lan_rooms(const CollabLanNode *node,
+    CollabLanRoom *out, int cap, char *err, size_t errlen) {
+    (void)node; (void)out; (void)cap; (void)err; (void)errlen; return 0;
+}
+static inline int collab_join_lan_lobby(const char *host, unsigned port,
+    const char *room, char *err, size_t errlen) {
+    (void)host; (void)port; (void)room; (void)err; (void)errlen; return 0;
 }
 #endif
 #endif

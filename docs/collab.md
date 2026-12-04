@@ -47,6 +47,14 @@ one-cell blocks in each member's director-assigned color; remote
 selections are tinted and the cursor line carries a short nick tag at its
 right edge.
 
+**Scan the LAN.** On a network with a Tompouce director, `/collab scan`
+lists nearby nodes with their name and fingerprint. `/collab scan <n>`
+selects a node and fetches its public room list. Public lobbies show their
+room id and can be joined with `/collab join <room-number>`; private rooms
+show `invite required` and are joined with the invite link or secret shared
+out of band. Discovery uses mDNS first and a UDP fallback; it never carries
+room keys or invite secrets. Public lobbies are plaintext.
+
 **Resync.** If a slot's shared document exceeds its 50 ms CRDT budget,
 the client quarantines that slot, shows `⚠resync` in the status line and
 F9 roster, and asks the director for a fresh snapshot from another

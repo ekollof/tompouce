@@ -581,6 +581,37 @@ For an invite-only instance, export
 daily creation quota still applies; use a staging director or a creation
 token for high-frequency runs.
 
+### 8.2 LAN discovery and room list
+
+A LAN director advertises itself over mDNS (`_tompouce-collab._tcp.local`)
+and answers a bounded UDP broadcast fallback on port 5354. No public server,
+DNS or Avahi dependency is needed.
+
+```sh
+tompouce-director --listen 0.0.0.0:7420 --insecure-lan \
+    --node-name living-room \
+    --lobby living-room=<26-char-base32-room-id>
+```
+
+The client scans and joins a public lobby from the discovered room list:
+
+```text
+/collab scan
+/collab scan 1
+/collab join 1
+```
+
+Use `/node-name` on the director (the TUI `/node servername` is still
+planned). Open UDP 5353 for the mDNS group, UDP 5354 for the fallback and
+TCP to the director port on the LAN interface. Multicast is IPv4 for now.
+
+`GET /v1/rooms` is unauthenticated LAN metadata: node name/fingerprint,
+public lobby ids, and private-room labels/counts with `invite:true`. It
+never contains room keys or invite secrets. A public lobby is plaintext;
+private rooms are E2E and are joined with the existing invite link/secret
+out of band. Discovery leaks node presence, names, fingerprints and lobby
+ids; treat that as inherent to LAN mode.
+
 ## 9. Known gaps
 
 - `--trust-proxy` consumes `X-ClientIP` (preferred) or the last

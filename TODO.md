@@ -1731,6 +1731,13 @@ green, docs updated. Milestones map to brief §19 phases.
       disposable room, syncs a >64 KiB document, forces a deadline and
       verifies kind 5 recovery plus owner room deletion. It skips without
       `TOMPOUCE_LIVE_URL`; documented in `docs/hosting.md` §8.1.
+- [x] LAN discovery first slice: director node name/fingerprint + mDNS
+      announcement, UDP 5354 fallback, `GET /v1/rooms`, `/collab scan
+      [node]`, public-lobby join and private-room labels without ids.
+      `test_collab_lan` and `test_collab_lan_join` cover the round-trip.
+- [ ] Finish LAN hosting: managed local director child, `/node servername`,
+      `ws://` private invite links, short join-code handshake, IPv6 mDNS
+      and terminal rendering for the scan picker.
 - [ ] Extend the §13.7 checks with dynamic-input XSS coverage (T31) and
       terminal rendering of duplicate-nick fingerprints (T35). Staging
       behind relayd still needs TLS/header/quota checks.

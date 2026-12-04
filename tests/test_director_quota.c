@@ -816,8 +816,8 @@ static void check_live(void) {
     port=free_port(17951);
     assert(port>0);
     pid=start_director(binary,port,1);
-    assert(http_get(port,"/v1/rooms","X-ClientIP","203.0.113.7",out,
-        sizeof(out),&status));
+    assert(http_get(port,"/v1/owner-challenge","X-ClientIP","203.0.113.7",
+        out,sizeof(out),&status));
     assert(status==403);
     for (i=0;i<30;i++) {
         assert(http_pow(port,"X-ClientIP","203.0.113.7",out,sizeof(out),

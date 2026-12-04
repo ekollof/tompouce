@@ -214,6 +214,11 @@ static int editor_read_only=0, editor_bypass_readonly=0;
 #ifdef HAVE_COLLAB
 static int collab_editor_active=0;
 static int collab_ui_slot=-1;
+static CollabLanNode collab_lan_nodes[COLLAB_LAN_NODES_MAX];
+static CollabLanRoom collab_lan_room_list[32];
+static int collab_lan_node_count=0;
+static int collab_lan_selected=-1;
+static int collab_lan_room_count=0;
 static int collab_editor_undo(void);
 static int collab_editor_redo(void);
 static void collab_editor_apply_deltas(void);
@@ -4883,9 +4888,12 @@ static void collab_editor_publish_cursor(void) {
     if (cursor<0) return;
     anchor=sel_active?editor_offset(sel_line,sel_col):cursor;
     if (anchor<0) anchor=cursor;
+    /* y-protocols awareness carries cursor as a two-element position pair;
+       use [anchor, head] so the selection and caret both survive the
+       schema check. */
     snprintf(state,sizeof(state),
-        "{\"slot\":%d,\"cursor\":%d,\"anchor\":%d}",
-        collab_ui_slot,cursor,anchor);
+        "{\"slot\":%d,\"cursor\":[%d,%d]}",
+        collab_ui_slot,anchor,cursor);
     now=now_seconds();
     if (collab_pub_valid && !strcmp(state,collab_pub_state)) return;
     if (now-collab_pub_at<0.1) return;
@@ -5717,7 +5725,7 @@ static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
     if (!sub) {
-        log_console("usage: /collab status|join <link>|host [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate|save <path>");
+        log_console("usage: /collab status|scan [node]|join <link>|host [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate|save <path>");
         return;
     }
     if (!strcmp(sub,"save")) {
@@ -5749,7 +5757,87 @@ static void collab_command(char *save) {
         collab_status_console();
         return;
     }
+    if (!strcmp(sub,"scan")) {
+        char *arg=strtok_r(NULL," \t",&save);
+        char scan_err[256]="";
+        int n, i, idx;
+        if (arg) {
+            char *end=NULL;
+            idx=(int)strtol(arg,&end,10);
+            if (!*arg || *end || idx<1 || idx>collab_lan_node_count ||
+                strtok_r(NULL," \t",&save)) {
+                log_console("usage: /collab scan [<node>]");
+                return;
+            }
+            collab_lan_selected=idx-1;
+            n=collab_lan_rooms(&collab_lan_nodes[idx-1],
+                collab_lan_room_list,32,scan_err,sizeof(scan_err));
+            collab_lan_room_count=n;
+            log_console("lan node %d: %s (%s:%u) fp=%s",idx,
+                collab_lan_nodes[idx-1].name,collab_lan_nodes[idx-1].host,
+                collab_lan_nodes[idx-1].port,collab_lan_nodes[idx-1].fp);
+            if (n==0) {
+                log_console("no rooms%s%s",scan_err[0]?": ":"",scan_err);
+                return;
+            }
+            for (i=0;i<n;i++)
+                log_console("  room %d: %s (%s, %u/%u)%s",i+1,
+                    collab_lan_room_list[i].label,
+                    collab_lan_room_list[i].public_room?"public":"private",
+                    collab_lan_room_list[i].members,
+                    collab_lan_room_list[i].max_members,
+                    collab_lan_room_list[i].public_room?"":
+                    " invite required");
+            return;
+        }
+        n=collab_lan_scan(collab_lan_nodes,COLLAB_LAN_NODES_MAX,1200,
+            scan_err,sizeof(scan_err));
+        collab_lan_selected=-1;
+        collab_lan_room_count=0;
+        collab_lan_node_count=n>0?n:0;
+        if (n<=0) {
+            log_console("no LAN nodes found%s%s",scan_err[0]?": ":"",
+                scan_err);
+            return;
+        }
+        for (i=0;i<n;i++)
+            log_console("lan %d: %s (%s:%u) fp=%s [%s]",i+1,
+                collab_lan_nodes[i].name,collab_lan_nodes[i].host,
+                collab_lan_nodes[i].port,collab_lan_nodes[i].fp,
+                collab_lan_nodes[i].source==COLLAB_LAN_SOURCE_MDNS?
+                "mdns":"udp");
+        return;
+    }
     if (!strcmp(sub,"join")) {
+        {
+            char *probe=save, *end=NULL;
+            while (*probe==' ' || *probe=='\t') probe++;
+            if (collab_lan_selected>=0 && *probe) {
+                long idx=strtol(probe,&end,10);
+                while (end && (*end==' ' || *end=='\t')) end++;
+                if (end!=probe && end && !*end) {
+                    if (idx<1 || idx>collab_lan_room_count) {
+                        log_console("room index out of range (scan a node first)");
+                        return;
+                    }
+                    if (!collab_lan_room_list[idx-1].public_room ||
+                        !collab_lan_room_list[idx-1].room[0]) {
+                        log_console("private room: use /collab join <invite link> "
+                            "or /collab join-invite ...");
+                        return;
+                    }
+                    if (collab_join_lan_lobby(
+                            collab_lan_nodes[collab_lan_selected].host,
+                            collab_lan_nodes[collab_lan_selected].port,
+                            collab_lan_room_list[idx-1].room,err,sizeof(err)))
+                        snprintf(status_msg,sizeof(status_msg),"joined %s",
+                            collab_lan_room_list[idx-1].room);
+                    else log_console("join failed: %s",
+                        err[0]?err:"no reason");
+                    return;
+                }
+            }
+        }
         char *room=strtok_r(NULL," \t",&save);
         char *keyhex=strtok_r(NULL," \t",&save);
         uint8_t key[32];
@@ -6287,7 +6375,7 @@ static void collab_command(char *save) {
         else log_console("lock failed: %s",err[0]?err:"no reason");
         return;
     }
-    log_console("usage: /collab status|join <link>|host [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
+    log_console("usage: /collab status|scan [node]|join <link>|host [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
 }
 #endif
 

@@ -43,6 +43,12 @@ default, local-equivalent `live` eval, recent-software floors).
 > Phase 1.5: first-come-first-serve LAN director over built-in mDNS,
 > join-code handshake, same E2E as the internet path.
 >
+> **Revision note, 2026-12-05.** LAN discovery is mDNS-first with a bounded
+> UDP broadcast fallback on port 5354. The first slice ships director node
+> names/fingerprints, `GET /v1/rooms`, `/collab scan [node]` and public
+> lobby joins; managed hosting, `/node servername` and the short join-code
+> handshake remain.
+>
 > **Revision note, 2026-11-27 (ekollof), room roster (D12).** §12.5: F7
 > shows members with color, role, focused slot and activity state; F9
 > stays the slot list, F4 the internals pane.
@@ -792,62 +798,59 @@ No public server, no DNS, no manual addresses: two tompouces on the same
 network find each other, and whoever starts hosting first becomes the
 director for the room.
 
-- **Hosting.** `/collab host` (or `tompouce --collab-host`) starts the
-  installed `tompouce-director` as a managed child process bound to the LAN
-  interface (loopback stays up too), then advertises it. If the binary is
-  not installed, the command fails with the install pointer instead of a
-  socket error. Quitting Jam mode stops the child. There is deliberately
-  no election protocol: the first binder wins, and a second host just shows
-  up as a second advertisement for the joiner to pick between.
-- **Discovery.** A minimal built-in mDNS announcer and browser over UDP
-  5353 (multicast `224.0.0.251`, plus IPv6 link-local), written in portable
-  POSIX C in the client — no Avahi/Bonjour dependency, which would be a new
-  toolchain-weight dependency with poor OpenBSD story, against the grain of
-  §6.1. Service type `_tompouce-collab._tcp.local`. TXT records carry only
-  `v` (protocol version), `fp` (the host's ephemeral per-session public-key
-  fingerprint, shown on the host screen for trust-on-first-use comparison;
-  there is no director identity key in Phase 1.5) and `join=code`. They never
-  carry room names, member lists, sample manifests or anything else:
-  multicast is plaintext, and the E2E posture (D2) extends to the LAN.
-- **Joining.** `/collab join` lists discovered directors with their
-  fingerprints. The host's screen shows the 12-character join code
-  (`XXXX-XXXX-XXXX`); the 16-character passphrase travels a second channel
-  (read aloud across the room, or shown separately) — the two-channel split
-  of §14.4, with no URL fragments on a LAN. The joiner types both parts in
-  and proceeds with the standard E2E handshake. In Phase 1.5 the code wraps
-  the room key itself (same wrapping, passphrase-derived kw); there is no
-  `/v1/codes` lookup on the LAN director — that endpoint arrives with the
-  Phase 5 web front end. Cert-wrapped invites arrive with Phase 2 rooms and
-  identities. Trust is TOFU: both screens show the host-key fingerprint
-  for out-of-band comparison.
-- **Transport on LAN.** Plain `ws://` is acceptable here: everything sensitive
-  is already sealed end to end, and skipping TLS/proxy setup is the point of
-  LAN mode. The client allows it to loopback and LAN addresses (RFC 1918
-  private ranges and link-local, v4 and v6) with no flag; anything else
-  needs `wss://` or the explicit `TOMPOUCE_COLLAB_INSECURE=1` opt-in
-  (§18.3, warns on every connect). D2's `--allow-plaintext` debug switch
-  is **not** auto-enabled on LAN; debug plaintext stays an explicit flag.
-- **Clock.** The §8 filter runs unchanged and is at its best on a LAN
-  (sub-ms typical); nothing LAN-specific is needed.
-- **Firewall.** The host must allow inbound UDP 5353 to the mDNS multicast
-  group and inbound TCP to the director port on the LAN interface only
-  (e.g. `pf`, `firewalld` `--add-port`, `ufw allow in on <lan-if>` — exact
-  rules depend on the installer's firewall, so document the two openings,
-  not copy-paste rules).
-- **Security notes.** Discovery leaks presence (someone on this LAN is
-  hosting) plus a fingerprint; that is inherent and documented in the UI.
-  Join codes are single-use, short-lived and rate-limited by the director's
-  existing buckets (§13.6). A VPN looks like a LAN to this machinery,
-  which is fine. LAN is not trusted: the remote profile (§13.2) applies
-  exactly as on the internet.
+**Implemented slice (2026-12-05).** The director advertises itself; clients
+scan, list rooms and join a public lobby without a public server. The
+managed child and the join-code handshake below are the remaining host/join
+polish.
 
-NEW modules: `src/collab_mdns.c` + `include/collab_mdns.h` (announce,
-browse, TXT encode/decode; pure socket code, no I/O beyond its own
-sockets, unit-testable against loopback multicast), wired into `collab.c`
-lifecycle. `/collab host` gains the LAN bind-and-advertise behavior;
-`/collab join` with no argument lists discovered LAN directors instead of
-taking a link. NEW test: `tests/test_collab_mdns.py` loopback
-announce/browse round-trip (part of the §17.2 integration family).
+- **Hosting.** The director takes `--node-name NAME` and, when bound to a
+  non-loopback address, announces itself with an ephemeral session
+  fingerprint. A managed `/collab host --lan` child is still to be added;
+  until then the host starts `tompouce-director --listen 0.0.0.0:7420
+  --insecure-lan --node-name NAME` (optionally with `--lobby NAME=ROOMID`
+  for a public lobby). There is deliberately no election protocol: the
+  first binder wins, and a second host appears as a second advertisement.
+- **Discovery.** Built-in mDNS announcer and browser over UDP 5353
+  (multicast `224.0.0.251`, IPv4 for now), with a bounded UDP broadcast
+  fallback on port 5354 when multicast is blocked or silent. No
+  Avahi/Bonjour dependency (`src/collab_lan.c`). Service type
+  `_tompouce-collab._tcp.local`. TXT records carry only `v`, `name` and
+  `fp` (the director's ephemeral session fingerprint, shown for TOFU).
+  They never carry room ids, keys, invite secrets, member lists, nicks or
+  code: multicast is plaintext, and the E2E posture (D2) extends to LAN.
+- **Joining.** `/collab scan` lists discovered nodes with name, endpoint
+  and fingerprint. `/collab scan <n>` selects a node and fetches its public
+  room list from `GET /v1/rooms`. A public lobby includes its room id and
+  can be joined with `/collab join <room-index>`. A private room is listed
+  as `private, invite required` with no room id; its invite key/link
+  travels out of band and is joined through the existing invite path.
+  The short join-code and passphrase handshake is still planned; the
+  current invite link/secret path remains the private admission method.
+- **Room list.** `GET /v1/rooms` returns `{v,node,fp,rooms:[…]}` with
+  `label`, `public`, `members`, `max`, a `room` id only for public lobbies,
+  and `invite:true` for private rooms. It is unauthenticated LAN metadata;
+  do not rely on it for secrecy.
+- **Transport on LAN.** Plain `ws://` is acceptable: everything sensitive
+  is already sealed. The client allows it to loopback and private/link-local
+  addresses; anything else needs `wss://` or `TOMPOUCE_COLLAB_INSECURE=1`
+  (§18.3). D2's plaintext debug switch is not auto-enabled on LAN.
+- **Clock.** The §8 filter runs unchanged and is at its best on a LAN.
+- **Firewall.** Allow inbound UDP 5353 (mDNS group) and UDP 5354 (fallback
+  queries) plus TCP to the director port on the LAN interface only. Exact
+  rules depend on the installer's firewall.
+- **Security notes.** Discovery leaks presence plus a node name and
+  fingerprint; that is inherent and documented in the UI. The room-list
+  endpoint leaks lobby ids and private-room counts/labels. Private room
+  keys and invite secrets never appear there. A VPN looks like a LAN to
+  this machinery; LAN is not trusted and the remote profile (§13.2)
+  applies exactly as on the internet.
+- **Remaining LAN work.** Managed local director child, `/node servername`,
+  `ws://` private invite links, short join-code handshake, IPv6 mDNS and
+  terminal rendering for the scan picker.
+
+Tests: `tests/test_collab_lan.c` (name validation, malformed packets,
+mDNS/UDP announce/browse) and `tests/test_collab_lan_join.c` (real director,
+discovery, `/v1/rooms`, public-lobby join).
 
 ## 7. Wire protocol (`tompouce.collab.v1`)
 
@@ -2776,6 +2779,7 @@ Follow the existing harness conventions:
 | `tests/test_collab_link.c` | Link and code parsing: fragment charset and length caps, `tompouce://` and `https://` forms, owner links, unknown versions, duplicate or missing parameters, `host` allowlist, garbage and NUL bytes. Round-trip build/parse, owner-key conflict/mismatch preflight and CLI consent. Added to `test-security`. |
 | `tests/test_collab_clock.c` | Synthetic ping streams with a known offset (±10 s), drift (±200 ppm), symmetric and asymmetric jitter, outliers and a step. Asserts estimate error ≤ `δ_min/2 + 0.5 ms` after 30 s, drift error ≤ 5 ppm, the correct slew and re-anchor decisions, and exact rational quantization. |
 | `tests/test_collab_doc.c` | Three replicas, 10k random edits including multi-byte UTF-8, delivered in random order with duplicates. They converge to identical text. Byte↔UTF-16 conversion. Undo affects only local-origin edits. A malicious update (random bytes, huge length fields) causes an exception or quarantine, never a crash, and stays within memory and deadline. |
+| `tests/test_collab_lan.c` | Node-name validation, mDNS PTR/SRV/TXT/A announcement and browsing, UDP fallback query/response, and bounded handling of malformed multicast/broadcast packets. |
 | `tests/test_javascript.c` (extend) | `__compileSlots`: scope isolation (`const x` in two slots), per-slot exceptions and last-good substitution, namespaced branch ids, `locationsBase` mapping, `setcpm` reporting without applying. The remote profile denies `local:`, prebakes, manifests, MIDI-in and Csound with catchable errors, with no side effects (no file opened; check with a fixture directory and `inotify` or mtime), and forces QuickJS. Seeded `Math.random` is reproducible. |
 | `tests/test_scheduler_collab.c` | Staged activation splits windows exactly at `pending_cycle`. Run the generator offline as `tests/render_audio.c` does, and compare event onsets against the expected `a_sch(c)` within 1 sample. A tempo epoch change at a boundary. Accepted notes survive activation (`event_queue_new_program(HUGE_VAL)`). **Local-equivalence parity:** a staged activation at the current cycle matches `track_load_from_code` replacing a playing program, event for event (§4.5). A late activation never rewinds the cursor, with no doubled notes. |
 | `tests/test_editor.c` (extend) | `editor_apply_remote` keeps the cursor and selection, skips snapshot undo, and remaps auto-pairs. Delta validation rejects malformed edits without partial mutation. Diff capture produces a minimal UTF-8-safe replace; read-only slots reject every mutation path. |
@@ -2833,6 +2837,11 @@ disposable room through the public PoW endpoint, joins an isolated editor,
 synchronizes a document larger than the live update cap, forces a shared-doc
 deadline, verifies kind 5 recovery and deletes the room. It is skipped unless
 `TOMPOUCE_LIVE_URL` is set; see `docs/hosting.md` §8.1.
+
+`tests/test_collab_lan_join.c` starts a real director on a non-loopback
+bind, discovers it over mDNS/UDP, fetches `GET /v1/rooms` and joins the
+advertised public lobby. It skips when no director binary or LAN address is
+available.
 
 ### 17.2a Director TLS (`tests/test_director_tls.c`)
 

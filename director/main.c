@@ -1,5 +1,6 @@
 /* Standalone collab director: single binary, no engine linkage.
    Speaks tompouce.collab.v1 over WebSocket; see docs/multiplayer.md. */
+#include "collab_lan.h"
 #include "collab_proto.h"
 #include "admin.h"
 #include "blob_http.h"
@@ -10,6 +11,7 @@
 #include "codes.h"
 #include "load.h"
 #include "log.h"
+#include "node.h"
 #include "web_api.h"
 #include "web_http.h"
 #include "session.h"
@@ -30,6 +32,8 @@ static volatile int stop_service=0;
 static DirectorConfig config;
 static struct lws_context *service_context=NULL;
 static lws_sorted_usec_list_t sweep_sul;
+static lws_sorted_usec_list_t lan_sul;
+static const char *node_name_arg=NULL;
 static const char *tls_cert_file=NULL;
 static const char *tls_key_file=NULL;
 static const char *tls_client_ca_file=NULL;
@@ -127,6 +131,12 @@ static void sweep_cb(lws_sorted_usec_list_t *sul) {
     /* Re-arm with a relative delay (this lws treats the sul time as
        relative to now). */
     lws_sul_schedule(service_context,0,&sweep_sul,sweep_cb,1000000u);
+}
+static void lan_cb(lws_sorted_usec_list_t *sul) {
+    (void)sul;
+    if (stop_service || !service_context) return;
+    director_lan_poll();
+    lws_sul_schedule(service_context,0,&lan_sul,lan_cb,200000u);
 }
 static void on_signal(int signum) {
     if (signum==SIGHUP) {
@@ -253,7 +263,7 @@ static void usage(const char *program) {
     fprintf(stderr,
         "usage: %s [--listen [HOST:]PORT] [--admission-key-file PATH]\n"
         "       [--state-dir DIR] [--cert PATH --key PATH]\n"
-        "       [--client-ca PATH] [--insecure-lan]\n"
+        "       [--client-ca PATH] [--insecure-lan] [--node-name NAME]\n"
         "       [--lobby ROOMID] [--lobby-idle SECONDS] [--version]\n"
         "\n"
         "  --listen            bind address, default 127.0.0.1:7420\n"
@@ -292,6 +302,8 @@ static void usage(const char *program) {
         "                      (optional mTLS; ordinary rooms need no client cert)\n"
         "  --insecure-lan      allow plaintext on a non-loopback bind (warns\n"
         "                      every minute; intended for explicit LAN mode)\n"
+        "  --node-name NAME    public LAN discovery label (1-48 printable\n"
+        "                      bytes, no dot/backslash; default hostname)\n"
         "  --lobby [NAME=]ROOMID  public lobby room: open auth, plaintext,\n"
         "                      always live, reset when empty and idle\n"
         "                      (repeatable, max 8; NAME defaults to\n"
@@ -566,6 +578,15 @@ int main(int argc, char **argv) {
             insecure_lan=1;
             continue;
         }
+        if (!strcmp(argv[i],"--node-name") && i+1<argc) {
+            node_name_arg=argv[++i];
+            if (!collab_lan_name_ok(node_name_arg)) {
+                fprintf(stderr,"tompouce-director: bad --node-name "
+                    "(1-48 printable bytes, no dot or backslash)\n");
+                return 1;
+            }
+            continue;
+        }
         if (!strcmp(argv[i],"--state-dir") && i+1<argc) {
             state_dir_arg=argv[++i];
             if (!director_store_set_dir(state_dir_arg)) return 1;
@@ -782,6 +803,8 @@ int main(int argc, char **argv) {
     if (insecure_lan)
         fprintf(stderr,"tompouce-director: warning: plaintext non-loopback "
             "listener enabled by --insecure-lan\n");
+    director_node_init(node_name_arg);
+    director_lan_start(listen_host,(unsigned)listen_port);
     if (admin_path && !director_admin_open(admin_path)) {
         lws_context_destroy(context);
         return 1;
@@ -791,11 +814,13 @@ int main(int argc, char **argv) {
     service_context=context;
     director_load_reset(director_now_us());
     lws_sul_schedule(context,0,&sweep_sul,sweep_cb,1000000u);
+    lws_sul_schedule(context,0,&lan_sul,lan_cb,200000u);
     while (!stop_service) {
         lws_service(context,50);
         director_admin_poll();
     }
     director_admin_close();
+    director_lan_stop();
     director_store_flush_all();
     service_context=NULL;
     lws_context_destroy(context);

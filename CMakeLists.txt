@@ -92,7 +92,8 @@ if(WITH_DIRECTOR)
         director/codes.c director/web_api.c director/web_http.c director/census.c
         director/admin.c director/client_limit.c director/config.c
         director/creation_token.c director/log.c director/rate_limits.c
-        director/load.c src/collab_proto.c src/collab_crypto.c)
+        director/load.c director/node.c src/collab_proto.c src/collab_crypto.c
+        src/collab_lan.c)
     target_include_directories(tompouce-director PRIVATE include director
         "${CMAKE_CURRENT_BINARY_DIR}/generated")
     add_dependencies(tompouce-director embedded_web_assets)
@@ -335,7 +336,7 @@ endif()
 target_link_libraries(tompouce_core PUBLIC tompouce_options quickjs tree_sitter_javascript)
 if(WITH_COLLAB)
     pkg_check_modules(LIBSODIUM_COLLAB REQUIRED IMPORTED_TARGET libsodium>=1.0.20)
-    target_sources(tompouce_core PRIVATE src/collab_transport.c src/collab.c src/collab_crypto.c src/collab_proto.c src/collab_doc.c src/collab_link.c src/collab_clock.c src/collab_samples.c)
+    target_sources(tompouce_core PRIVATE src/collab_transport.c src/collab.c src/collab_crypto.c src/collab_proto.c src/collab_doc.c src/collab_link.c src/collab_clock.c src/collab_samples.c src/collab_lan.c)
     target_link_libraries(tompouce_core PRIVATE PkgConfig::LIBSODIUM_COLLAB)
     target_compile_definitions(tompouce_core PUBLIC HAVE_COLLAB)
     message(STATUS "collab client: on (libcurl WebSocket transport)")

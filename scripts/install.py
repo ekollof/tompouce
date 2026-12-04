@@ -4,7 +4,6 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import fcntl
 import hashlib
 import io
-import ipaddress
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -41,9 +40,9 @@ DIRECTOR_PACKAGES = {
 }
 # Service templates rendered by --director. Placeholders are @BIN@ (installed
 # binary), @LISTEN@, @STATE_DIR@, @SERVICE_USER@, @LOBBY_ARGS@ (empty or
-# ' --lobby name=id ... --lobby-idle SECONDS') and @DEBUG_ARGS@ (empty or
-# ' --debug-listen HOST:PORT'); render_template refuses
-# to write while any @NAME@ placeholder remains.
+# ' --lobby name=id ... --lobby-idle SECONDS') and @ADMIN_ARGS@
+# (' --admin-socket PATH'); render_template refuses to write while any
+# @NAME@ placeholder remains.
 DIRECTOR_TEMPLATES = ('tompouce-director.service.in', 'tompouce-director.user.service.in',
                       'tompouce_director.openbsd', 'tompouce_director.freebsd', 'tompouce-director.sysv')
 # Top-level files CMake reads while configuring the temporary build tree.
@@ -92,35 +91,18 @@ def lobby_room_ok(value):
     return out == 16 and have == 2 and (window & 3) == 0
 
 
-def parse_debug_listen(value):
-    """Split --debug-listen [HOST:]PORT, enforcing the loopback-only rule
-    the director itself applies (docs/hosting.md section 10): a bare port
-    binds 127.0.0.1, an explicit host must be numeric loopback or
-    localhost, and anything else fails closed here instead of at boot."""
-    if not isinstance(value, str) or not value or not re.fullmatch(
-            r'[A-Za-z0-9_.\-:\[\]]+', value):
-        raise ValueError(f'invalid debug listen address: {value!r}')
-    if value.count(':') > 1 and not (value.startswith('[') and ']:' in value):
-        raise ValueError(f'invalid debug listen address: {value!r}')
-    host, sep, port = value.rpartition(':') if ':' in value else ('', '', value)
-    if host.startswith('[') and host.endswith(']'):
-        host = host[1:-1]
-    if sep and not host:
-        raise ValueError(f'debug listen must not be a wildcard: {value!r}')
-    if not host:
-        host = '127.0.0.1'
-    try:
-        numeric = ipaddress.ip_address(host)
-    except ValueError:
-        numeric = None
-    if host != 'localhost' and (numeric is None or not numeric.is_loopback):
-        raise ValueError(f'debug listen must be loopback: {value!r}')
-    if not port.isdecimal() or len(port) > 5:
-        raise ValueError(f'invalid debug listen port: {value!r}')
-    port_nr = int(port)
-    if not 1 <= port_nr <= 65535:
-        raise ValueError(f'invalid debug listen port: {value!r}')
-    return f'[{host}]:{port_nr}' if ':' in host else f'{host}:{port_nr}'
+def parse_admin_socket(value, state):
+    """Validate the operator Unix socket path. The default lives inside
+    the 0700 state directory; an override must be absolute and short
+    enough for sockaddr_un on every supported platform."""
+    if value and not Path(value).expanduser().is_absolute():
+        raise ValueError(f'admin socket path must be absolute: {value!r}')
+    path = Path(value).expanduser().absolute() if value else state / 'admin.sock'
+    if not re.fullmatch(r'/[A-Za-z0-9_./-]+', str(path)) or '..' in path.parts:
+        raise ValueError(f'invalid admin socket path: {value!r}')
+    if len(str(path)) >= 100:
+        raise ValueError(f'admin socket path is too long: {path}')
+    return path
 
 
 def parse_lobbies(flags):
@@ -682,14 +664,6 @@ def run_director(args, parser, prefix):
     lobby_args = ''.join(f' --lobby {name}={room}' for name, room in lobbies)
     if lobbies:
         lobby_args += f' --lobby-idle {args.lobby_idle}'
-    debug_args = ''
-    debug_listen_addr = ''
-    if args.debug_listen is not None:
-        try:
-            debug_listen_addr = parse_debug_listen(args.debug_listen)
-        except ValueError as error:
-            parser.error(str(error))
-        debug_args = f' --debug-listen {debug_listen_addr}'
     system = platform.system()
     kind = director_service_kind(args.service, system)
     if system == 'Linux' and kind == 'systemd' and os.geteuid() != 0:
@@ -700,6 +674,11 @@ def run_director(args, parser, prefix):
     state = (args.state_dir.expanduser() if args.state_dir else prefix / 'var' / 'tompouce-director').absolute()
     if not re.fullmatch(r'/[A-Za-z0-9_./-]+', str(state)) or '..' in state.parts:
         parser.error('use an absolute --state-dir without spaces, shell metacharacters or ..')
+    try:
+        admin_socket = parse_admin_socket(args.admin_socket, state)
+    except ValueError as error:
+        parser.error(str(error))
+    admin_args = f' --admin-socket {admin_socket}'
     xxd = None
     if args.xxd:
         xxd = args.xxd.expanduser().absolute()
@@ -713,8 +692,10 @@ def run_director(args, parser, prefix):
         if not (lws_prefix / 'lib' / 'pkgconfig').is_dir() and not (lws_prefix / 'lib64' / 'pkgconfig').is_dir():
             parser.error('--lws-prefix has no lib/pkgconfig (or lib64/pkgconfig) underneath it')
     binary = prefix / 'bin' / 'tompouce-director'
+    ctl_binary = prefix / 'bin' / 'tompouce-directorctl'
     support = prefix / 'share' / 'tompouce-director'
     for relative in ('CMakeLists.txt', 'cmake/Embed.cmake', 'director/main.c',
+                     'director/admin.c', 'director/census.c', 'director/ctl.c',
                      'src/collab_proto.c', 'src/collab_crypto.c') + tuple(f'packaging/director/{name}' for name in DIRECTOR_TEMPLATES):
         if not (SOURCE / relative).is_file():
             raise ValueError(f'missing distribution file: {relative}; use the complete project tree')
@@ -732,13 +713,13 @@ def run_director(args, parser, prefix):
             hits.append(environment['PKG_CONFIG_PATH'])
         environment['PKG_CONFIG_PATH'] = os.pathsep.join(hits)
         configure.append(f'-DCMAKE_PREFIX_PATH={lws_prefix}')
-    print(f'Director binary: {binary}\nListen: {args.listen}\nState directory: {state}\nService: {kind}')
+    print(f'Director binary: {binary}\nDirector client: {ctl_binary}\n'
+          f'Listen: {args.listen}\nState directory: {state}\n'
+          f'Admin socket: {admin_socket}\nService: {kind}')
     for name, room in lobbies:
         print(f'Lobby: {name} = {room}')
     if lobbies:
         print(f'Lobby idle reset: {args.lobby_idle}s')
-    if args.debug_listen is not None:
-        print(f'Debug introspection: {debug_listen_addr} (loopback only)')
     if xxd:
         print(f'xxd override: {xxd}')
     if lws_prefix:
@@ -749,8 +730,9 @@ def run_director(args, parser, prefix):
     print('Docs: docs/hosting.md section 4 (setup), sections 5-7 (proxy), section 8 (verification)')
     if args.dry_run:
         return 0
-    if binary.exists() and not binary.is_symlink():
-        raise ValueError(f'{binary} already exists as a regular file; move it before installing')
+    for target in (binary, ctl_binary):
+        if target.exists() and not target.is_symlink():
+            raise ValueError(f'{target} already exists as a regular file; move it before installing')
     if family:
         privilege = [] if os.geteuid() == 0 else ['sudo']
         if privilege and not shutil.which('sudo'):
@@ -770,15 +752,17 @@ def run_director(args, parser, prefix):
     with tempfile.TemporaryDirectory(prefix='tompouce-director-build-') as temporary:
         build = Path(temporary) / 'build'
         run([part if part != '<build>' else str(build) for part in configure], env=environment)
-        run(['cmake', '--build', str(build), '--parallel', str(args.jobs), '--target', 'tompouce-director'], env=environment)
+        run(['cmake', '--build', str(build), '--parallel', str(args.jobs), '--target', 'tompouce-director', 'tompouce-directorctl'], env=environment)
         built = build / 'tompouce-director'
-        if not built.is_file():
-            raise ValueError('director build did not produce a binary')
+        built_ctl = build / 'tompouce-directorctl'
+        if not built.is_file() or not built_ctl.is_file():
+            raise ValueError('director build did not produce both binaries')
         run([str(built), '--version'])
         directory(binary.parent)
         atomic_bytes(binary, built.read_bytes(), 0o755)
+        atomic_bytes(ctl_binary, built_ctl.read_bytes(), 0o755)
     mapping = {'@BIN@': str(binary), '@LISTEN@': args.listen, '@STATE_DIR@': str(state), '@SERVICE_USER@': user,
-               '@LOBBY_ARGS@': lobby_args, '@DEBUG_ARGS@': debug_args}
+               '@LOBBY_ARGS@': lobby_args, '@ADMIN_ARGS@': admin_args}
     rendered = {}
     for name in DIRECTOR_TEMPLATES:
         rendered[name] = render_template((SOURCE / 'packaging/director' / name).read_text(), mapping)
@@ -900,7 +884,7 @@ def main(argv=None):
     parser.add_argument('--lobby', action='append', default=[],
                         help='public lobby as NAME=ID or bare ID (repeatable, max 8; baked into the service files, see docs/hosting.md section 4)')
     parser.add_argument('--lobby-idle', type=int, default=300, help='lobby empty-room reset timeout in seconds (default: 300, range 60..86400)')
-    parser.add_argument('--debug-listen', default=None, help='loopback-only operator introspection listener as [HOST:]PORT (default: off; baked into the service files, see docs/hosting.md section 10)')
+    parser.add_argument('--admin-socket', default=None, help='operator Unix socket for tompouce-directorctl (default: <state-dir>/admin.sock; baked into the service files, see docs/hosting.md section 10)')
     parser.add_argument('--xxd', type=Path, help='xxd binary for asset embedding (default: first xxd on PATH; only "xxd -i -n SYMBOL" is used, so a minimal shim suffices)')
     parser.add_argument('--lws-prefix', type=Path, help='prefix of a hand-built libwebsockets >= 4.5.8 (adds <prefix>/lib/pkgconfig to PKG_CONFIG_PATH and CMAKE_PREFIX_PATH)')
     parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 2, 4), help='parallel build/download jobs, 1..16')

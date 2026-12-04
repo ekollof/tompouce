@@ -16,8 +16,10 @@ enabled automatically).
 | `tompouce-director.sysv` | SysV (Debian-style) | `/etc/init.d/tompouce-director`, then `update-rc.d tompouce-director defaults` and `service tompouce-director start` |
 
 Configuration today is the flags baked into `ExecStart`/`daemon_flags`/
-`command_args` (`--listen`, `--state-dir`; `--cert`/`--key` for native
-TLS instead of a proxy). There is no config-file system yet, so there is
+`command_args` (`--listen`, `--state-dir`, `--admin-socket`;
+`--cert`/`--key` for native TLS instead of a proxy). The installer also
+places `tompouce-directorctl` next to the director; it talks to the
+operator socket, not TCP. There is no config-file system yet, so there is
 no `director.conf` to install — the `--config` path in the design brief
 is reserved for it. For everything in front of the director (TLS proxy,
 front-door paths, log posture) see `docs/hosting.md`.

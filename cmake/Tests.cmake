@@ -113,14 +113,17 @@ if(WITH_COLLAB)
 else()
     message(STATUS "collab_transport: skipped, WITH_COLLAB off")
 endif()
-# Loopback-only operator introspection (no openssl fixture: plaintext loopback plus raw-socket HTTP/1.0 in the test itself).
+# Director operator surface: permission-gated Unix socket, census and
+# unban protocol, plus the installed client (no TLS fixture needed).
 if(WITH_COLLAB AND TARGET tompouce-director)
-    tompouce_test(director_debug)
-    target_include_directories(test_director_debug PRIVATE director include)
-    target_link_libraries(test_director_debug PRIVATE PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB)
-    add_dependencies(test_director_debug tompouce-director)
-    target_compile_definitions(test_director_debug PRIVATE "TOMPOUCE_DIRECTOR_BIN=\"$<TARGET_FILE:tompouce-director>\"")
-    set_tests_properties(director_debug PROPERTIES TIMEOUT 120)
+    tompouce_test(director_admin)
+    target_include_directories(test_director_admin PRIVATE director include)
+    target_link_libraries(test_director_admin PRIVATE PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB PkgConfig::LIBCJSON)
+    add_dependencies(test_director_admin tompouce-director tompouce-directorctl)
+    target_compile_definitions(test_director_admin PRIVATE
+        "TOMPOUCE_DIRECTOR_BIN=\"$<TARGET_FILE:tompouce-director>\""
+        "TOMPOUCE_DIRECTORCTL_BIN=\"$<TARGET_FILE:tompouce-directorctl>\"")
+    set_tests_properties(director_admin PROPERTIES TIMEOUT 120)
 endif()
 # Lobby nick exchange: two concurrent bare-link clients must see each
 # other's nicks (needs openssl for the throwaway TLS fixture).

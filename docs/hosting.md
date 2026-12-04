@@ -485,34 +485,44 @@ CSP (header plus the `<meta>` sync note there); the proxied paths never do.
   real fix belongs upstream (guard the NULL `desc`).
 - The Hugo front door itself (`/htdocs` on castor) is deployed separately.
 
-## 10. Loopback-only operator introspection
+## 10. Operator census, bans and the admin socket
 
 When two clients disagree about room state ("we joined but we don't see
 each other"), aggregate `/healthz` cannot tell you which members the
-director actually holds. `--debug-listen [HOST:]PORT` adds a second,
-plaintext-HTTP listener that serves a live per-room census:
+director actually holds. The director exposes a permission-gated Unix
+socket for the census and moderation; there is no operator TCP listener.
+By default it is `<state-dir>/admin.sock`, created 0600 inside the 0700
+state directory. `--admin-socket PATH` overrides the path and
+`--no-admin-socket` disables it.
+
+The installer places `tompouce-directorctl` next to the director:
 
 ```
-tompouce-director ... --listen 127.0.0.1:7420 \
-    --debug-listen 127.0.0.1:17420
-ssh castor curl -s http://127.0.0.1:17420/debug/rooms
+tompouce-directorctl rooms
+tompouce-directorctl rooms --json
+tompouce-directorctl bans --room <room-id>
+tompouce-directorctl unban --room <room-id> --pk <base64-public-key>
+tompouce-directorctl health
 ```
 
-When the director is deployed through `install.sh --director`, bake the
-port in instead of editing the unit afterwards: append
-`--debug-listen 127.0.0.1:17420` to the install invocation (it lands in
-the rendered `daemon_flags`/`ExecStart` via `@DEBUG_ARGS@`; anything but
-numeric loopback or `localhost` is refused at install time, same as the
-director itself). Re-run the installer, restart the service
-(`rcctl restart tompouce_director` on OpenBSD), and re-check both curls.
+On OpenBSD, run it as the service user (`doas -u _tompouce-director
+tompouce-directorctl rooms`) or as root. The client defaults to
+`$TOMPOUCE_DIRECTOR_SOCKET`, then the platform state directory; use
+`--socket PATH` for a custom `--state-dir`.
 
-`GET /debug/rooms` returns every used room with its lobby name (or
-`false`), member ids, certificate roles, listener flags, seconds since
-last activity, used slots, pending invites, epoch, clock/key epochs,
-quantum and lock state. `GET /debug/health` is a liveness stub
-(`{"status":"ok","debug":1}`). Every other path on that port 404s,
-including `/healthz` and `/metrics` — the debug listener never serves
-the public surface, and the public surface never serves `/debug/*`.
+`rooms` returns every used room with its lobby name (or `false`), member
+ids, certificate roles, listener flags, seconds since last activity,
+used slots, pending invites, epoch, clock/key epochs, quantum and lock
+state. `bans` lists permanent bans and temporary kick bans (with the
+rekey epoch at which they expire). `unban` removes one matching ban and
+persists immediately when a state directory is configured; a failed save
+is reported and the in-memory change is reverted. Unbanning does not
+admit the member: they still need an owner or invite proof to join.
+`health` is a liveness stub.
+
+The protocol is one newline-delimited JSON request per connection; there
+is no token, HTTP or TCP surface. The public listener continues to 404
+`/debug/*`, and the old debug listener is gone.
 
 The director also narrates sync-relevant events on stderr (same
 destination as `listening on ...`):
@@ -533,24 +543,21 @@ ids. When two clients disagree about room state ("we joined but we
 don't see each other"), compare this log against their F7 rosters:
 members present here but missing there means the client dropped the
 roster, not the join. The log carries ids, roles and counters only —
-the same rule as `/debug/*`: never keys, tokens, sealed blobs,
+the same rule as the operator census: never keys, tokens, sealed blobs,
 profiles, addresses or slot content. It stays on the box (journal);
 the proxy access logs keep their existing no-room-id rule.
 
 Rules that keep this safe, all enforced in code and covered by
-`director_debug`:
+`director_admin`:
 
-- The bind host must be a numeric loopback address (or `localhost`);
-  anything else — including a wildcard — refuses to start. There is
-  deliberately no plaintext opt-out flag for this listener.
-- Requests from a non-loopback TCP peer get 404, so even a mis-forwarded
-  proxy rule fails closed. (Peer gating alone would be unsound behind
-  relayd/proxy NAT, which is why the bind is the primary gate; see §9.)
-- No CORS headers are emitted (a public web page must not read loopback
-  responses), responses are `no-store`, and the census never carries
-  resume tokens, sealed blobs, certificates, nick plaintext, peer
-  addresses, slot bodies, or keys — member ids, roles and counters only.
-- Never add a `forward to` line (relayd) or `reverse_proxy` /
-  `proxy_pass` entry (Caddy/nginx/Apache) for the debug port. Verify
-  from outside after every deploy: `curl` to the debug port on the
-  public address must time out or refuse, never answer.
+- The socket path must fit `sockaddr_un`; a pre-existing non-socket is
+  never replaced, a stale socket is removed, and the new socket is
+  created under `umask 0077` then chmodded 0600.
+- At most eight clients, a 4 KiB request buffer and a 2 s idle deadline;
+  responses are written nonblocking so a stalled client cannot block the
+  event loop.
+- The census never carries resume tokens, sealed blobs, certificates,
+  nick plaintext, peer addresses, slot bodies or keys — member ids,
+  roles and counters only. `bans` carries public keys and epochs only.
+- The socket never appears on a network interface. Never bind-mount,
+  forward or proxy the state directory into a public-facing service.

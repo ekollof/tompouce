@@ -7,7 +7,7 @@ Wants=network-online.target
 # Type=simple on purpose: the binary only speaks sd_notify when built
 # against libsystemd, so notify would fail closed on minimal installs.
 Type=simple
-ExecStart=@BIN@ --listen @LISTEN@ --state-dir @STATE_DIR@@LOBBY_ARGS@@DEBUG_ARGS@
+ExecStart=@BIN@ --listen @LISTEN@ --state-dir @STATE_DIR@@LOBBY_ARGS@@ADMIN_ARGS@
 DynamicUser=yes
 StateDirectory=tompouce-director
 StateDirectoryMode=0700

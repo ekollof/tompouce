@@ -1,11 +1,11 @@
 /* Standalone collab director: single binary, no engine linkage.
    Speaks tompouce.collab.v1 over WebSocket; see docs/multiplayer.md. */
 #include "collab_proto.h"
+#include "admin.h"
 #include "blob_http.h"
 #include "blob_store.h"
 #include "codes.h"
 #include "web_api.h"
-#include "web_debug.h"
 #include "web_http.h"
 #include "session.h"
 #include "store.h"
@@ -154,12 +154,11 @@ static void usage(const char *program) {
         "  --lobby-idle SECONDS\n"
         "                      wipe an empty lobby after this long idle\n"
         "                      (default 300, min 60, max 86400)\n"
-        "  --debug-listen [HOST:]PORT\n"
-        "                      loopback-only operator introspection\n"
-        "                      (/debug/rooms live census, /debug/health).\n"
-        "                      Plaintext HTTP, refused unless HOST is\n"
-        "                      loopback (default 127.0.0.1); never forward\n"
-        "                      this port from the front door. Off unless set\n"
+        "  --admin-socket PATH\n"
+        "                      operator Unix socket for tompouce-directorctl\n"
+        "                      (default: <state-dir>/admin.sock when a state\n"
+        "                      directory is set; created mode 0600, never TCP)\n"
+        "  --no-admin-socket   disable the operator socket\n"
         "  --version           print the version and exit\n",
         program);
 }
@@ -191,6 +190,8 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
         if (reason==LWS_CALLBACK_HTTP) {
             char uri[1024];
             if (lws_hdr_copy(wsi,uri,sizeof(uri),WSI_TOKEN_GET_URI)>0) {
+                /* The old debug HTTP surface is retired; keep the paths
+                   closed on the public listener. */
                 if (!strncmp(uri,"/debug/",7)) {
                     lws_return_http_status(wsi,HTTP_STATUS_NOT_FOUND,NULL);
                     return -1;
@@ -247,41 +248,6 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
     return 0;
 }
 static struct lws_protocols protocols[2];
-static int debug_host_ok(struct lws *wsi) {
-    char authority[128], host[128];
-    int port;
-    int len=lws_hdr_copy(wsi,authority,sizeof(authority),WSI_TOKEN_HOST);
-    if (len<=0 || (size_t)len!=strlen(authority)) return 0;
-    if (authority[0]=='[' && authority[len-1]==']') {
-        authority[len-1]=0;
-        return listen_is_loopback(authority+1);
-    }
-    if (strchr(authority,':'))
-        return parse_listen(authority,host,sizeof(host),&port) &&
-            listen_is_loopback(host);
-    return listen_is_loopback(authority);
-}
-/* Debug-only listener: plain HTTP, loopback-bound, no sessions, no
-   assets, no blob endpoint. Unknown paths 404. */
-static int debug_callback(struct lws *wsi, enum lws_callback_reasons reason,
-    void *user, void *in, size_t len) {
-    char uri[1024], *query;
-    (void)user;
-    (void)in;
-    (void)len;
-    if (reason!=LWS_CALLBACK_HTTP) return 0;
-    if (lws_hdr_copy(wsi,uri,sizeof(uri),WSI_TOKEN_GET_URI)<=0 ||
-        !debug_host_ok(wsi) || lws_hdr_total_length(wsi,WSI_TOKEN_ORIGIN)) {
-        lws_return_http_status(wsi,HTTP_STATUS_NOT_FOUND,NULL);
-        return -1;
-    }
-    query=strchr(uri,'?');
-    if (query) *query=0;
-    if (director_web_debug(wsi,uri)) return -1;
-    lws_return_http_status(wsi,HTTP_STATUS_NOT_FOUND,NULL);
-    return -1;
-}
-static struct lws_protocols debug_protocols[2];
 static void protocols_init(void) {
     /* Field assignment (not an initializer list): struct lws_protocols
        grows across libwebsockets versions and static storage zeroes the
@@ -289,8 +255,6 @@ static void protocols_init(void) {
     protocols[0].name=CP_SUBPROTOCOL;
     protocols[0].callback=callback;
     protocols[0].rx_buffer_size=16384;
-    debug_protocols[0].name="tompouce-debug";
-    debug_protocols[0].callback=debug_callback;
 }
 static void director_transport_log(int level, const char *line) {
     /* Library diagnostics can include peer addresses and HTTP metadata. */
@@ -301,13 +265,14 @@ static void director_transport_log(int level, const char *line) {
 int main(int argc, char **argv) {
     struct lws_context_creation_info info;
     struct lws_context *context;
-    struct lws_vhost *debug_vhost=NULL;
     const char *listen_host="127.0.0.1";
     static char host[256];
     int listen_port=DIRECTOR_DEFAULT_PORT;
-    const char *debug_host=NULL;
-    static char debug_host_buf[256];
-    int debug_port=0;
+    const char *state_dir_arg=NULL;
+    const char *admin_socket_arg=NULL;
+    int no_admin_socket=0;
+    static char admin_socket_path[1024];
+    const char *admin_path=NULL;
     int i;
     memset(&config,0,sizeof(config));
     config.server_name="tompouce-director";
@@ -389,7 +354,8 @@ int main(int argc, char **argv) {
             continue;
         }
         if (!strcmp(argv[i],"--state-dir") && i+1<argc) {
-            if (!director_store_set_dir(argv[++i])) return 1;
+            state_dir_arg=argv[++i];
+            if (!director_store_set_dir(state_dir_arg)) return 1;
             continue;
         }
         if (!strcmp(argv[i],"--listen") && i+1<argc) {
@@ -400,14 +366,12 @@ int main(int argc, char **argv) {
             listen_host=host[0]?host:NULL;
             continue;
         }
-        if (!strcmp(argv[i],"--debug-listen") && i+1<argc) {
-            if (!parse_listen(argv[++i],debug_host_buf,
-                    sizeof(debug_host_buf),&debug_port) ||
-                !debug_port) {
-                fprintf(stderr,"tompouce-director: bad debug address\n");
-                return 1;
-            }
-            debug_host=debug_host_buf;
+        if (!strcmp(argv[i],"--admin-socket") && i+1<argc) {
+            admin_socket_arg=argv[++i];
+            continue;
+        }
+        if (!strcmp(argv[i],"--no-admin-socket")) {
+            no_admin_socket=1;
             continue;
         }
         fprintf(stderr,"tompouce-director: unknown argument %s\n",argv[i]);
@@ -435,6 +399,25 @@ int main(int argc, char **argv) {
             "on %s:%d (use --cert/--key, or --insecure-lan for explicit LAN "
             "mode)\n",listen_host?listen_host:"*",listen_port);
         return 1;
+    }
+    if (no_admin_socket && admin_socket_arg) {
+        fprintf(stderr,"tompouce-director: --admin-socket and "
+            "--no-admin-socket are exclusive\n");
+        return 1;
+    }
+    if (!no_admin_socket) {
+        if (admin_socket_arg) {
+            admin_path=admin_socket_arg;
+        } else if (state_dir_arg) {
+            int n=snprintf(admin_socket_path,sizeof(admin_socket_path),
+                "%s/admin.sock",state_dir_arg);
+            if (n<0 || (size_t)n>=sizeof(admin_socket_path)) {
+                fprintf(stderr,"tompouce-director: admin socket path too "
+                    "long\n");
+                return 1;
+            }
+            admin_path=admin_socket_path;
+        }
     }
     if (insecure_lan) insecure_warn_at=director_now_us();
     director_blob_store_enable(config.blob_store);
@@ -475,32 +458,9 @@ int main(int argc, char **argv) {
     if (insecure_lan)
         fprintf(stderr,"tompouce-director: warning: plaintext non-loopback "
             "listener enabled by --insecure-lan\n");
-    if (debug_host) {
-        /* The debug port is loopback-only, always: unlike the main
-           listener it must never be reachable through the front door,
-           so there is no --insecure-lan style opt-out. A second vhost
-           on the same context (not a second context: two lws contexts
-           in one process break each other's polling). */
-        if (!listen_is_loopback(debug_host)) {
-            fprintf(stderr,"tompouce-director: refusing non-loopback "
-                "debug bind on %s:%d\n",debug_host,debug_port);
-            lws_context_destroy(context);
-            return 1;
-        }
-        memset(&info,0,sizeof(info));
-        info.port=debug_port;
-        info.iface=debug_host;
-        info.protocols=debug_protocols;
-        debug_vhost=lws_create_vhost(context,&info);
-        if (!debug_vhost) {
-            fprintf(stderr,"tompouce-director: cannot listen (debug) on "
-                "%s:%d\n",debug_host,debug_port);
-            lws_context_destroy(context);
-            return 1;
-        }
-        fprintf(stderr,"tompouce-director: debug listening on http://%s:%d "
-            "(loopback only, never forward this port)\n",
-            debug_host,debug_port);
+    if (admin_path && !director_admin_open(admin_path)) {
+        lws_context_destroy(context);
+        return 1;
     }
     director_store_load_all();
     director_lobbies_reconcile(director_now_us());
@@ -508,7 +468,9 @@ int main(int argc, char **argv) {
     lws_sul_schedule(context,0,&sweep_sul,sweep_cb,1000000u);
     while (!stop_service) {
         lws_service(context,50);
+        director_admin_poll();
     }
+    director_admin_close();
     director_store_flush_all();
     service_context=NULL;
     lws_context_destroy(context);

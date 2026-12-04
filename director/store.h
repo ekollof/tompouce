@@ -10,6 +10,8 @@
 /* Configure the state directory (created 0700 when missing). Returns
    nonzero on success; without it all calls below are inert. */
 int director_store_set_dir(const char *path);
+/* Nonzero when a state directory is configured. */
+int director_store_active(void);
 /* Load every valid <room>.json: skips corrupt files and already-expired
    rooms with a warning, never aborts the server. */
 void director_store_load_all(void);

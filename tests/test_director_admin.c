@@ -1,61 +1,53 @@
-/* Loopback-only operator introspection (debug routes). Unit shape for the
-   census builder and the loopback gate, plus a live binary check: the
-   debug port serves the census and 404s everything else, and a
-   non-loopback debug bind is refused. No network beyond loopback. */
-#include "../director/web_debug.c"
+/* Director operator surface: census shape, the Unix-socket JSON protocol,
+   permission-gated socket setup, and the installed client. No TCP admin
+   listener exists; the public listener must keep 404ing /debug/. */
+#include "../director/admin.c"
+#include "../director/census.c"
 #include "../director/room.c"
 #include "../director/rate_limits.c"
 #include "../director/blob_store.c"
 #include "../director/store.c"
 #include "../src/collab_proto.c"
+#include <arpa/inet.h>
 #include <assert.h>
+#include <cjson/cJSON.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 static const char ROOM[]="mfrggzdfmztwq2lknnwg23tpoa";
-static void check_rip(void) {
-    /* Numeric loopback only: hostname strings fail closed. */
-    assert(director_web_rip_loopback("127.0.0.1")==1);
-    assert(director_web_rip_loopback("127.9.9.9")==1);
-    assert(director_web_rip_loopback("127.0.0.2")==1);
-    assert(director_web_rip_loopback("::1")==1);
-    assert(director_web_rip_loopback("::ffff:127.0.0.1")==1);
-    assert(director_web_rip_loopback("192.168.1.1")==0);
-    assert(director_web_rip_loopback("10.0.0.1")==0);
-    assert(director_web_rip_loopback("8.8.8.8")==0);
-    assert(director_web_rip_loopback("0.0.0.0")==0);
-    assert(director_web_rip_loopback("::")==0);
-    assert(director_web_rip_loopback("localhost")==0);
-    assert(director_web_rip_loopback("")==0);
-    assert(director_web_rip_loopback(NULL)==0);
-    assert(director_web_rip_loopback("garbage")==0);
-    assert(director_web_rip_loopback("127.0.0.1\nInject: x")==0);
-    assert(director_web_peer_loopback(NULL)==0);
-    printf("debug rip gate   ok\n");
+static const char ROOM2[]="mfrggzdfmztwq2lknnwg23tpom";
+static int is_ok(const cJSON *obj) {
+    return cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(obj,"ok"));
 }
-static void check_health(void) {
-    char body[64];
-    assert(director_web_debug_health(body,sizeof(body))==
-        sizeof("{\"status\":\"ok\",\"debug\":1}")-1);
-    assert(!strcmp(body,"{\"status\":\"ok\",\"debug\":1}"));
-    assert(director_web_debug_health(body,10)==0);
-    assert(director_web_debug_health(NULL,sizeof(body))==0);
-    printf("debug health     ok\n");
+static const char *error_code(const cJSON *obj) {
+    const cJSON *error=cJSON_GetObjectItemCaseSensitive(obj,"error");
+    return cJSON_IsString(error)?error->valuestring:"";
 }
-static void check_rooms_empty(void) {
-    char *body=director_web_debug_rooms(1000000u);
+static cJSON *handle(const char *request) {
+    char *text=director_admin_handle(request);
+    cJSON *obj=text?cJSON_Parse(text):NULL;
+    free(text);
+    return obj;
+}
+static void check_census_empty(void) {
+    char *body=director_census_json(1000000u);
     assert(body);
     assert(!strcmp(body,"{\"rooms\":[]}"));
     free(body);
-    printf("debug rooms empty ok\n");
+    printf("census empty     ok\n");
 }
-static void check_rooms_lobby(void) {
+static void check_census_lobby(void) {
     DirectorRoom *room;
     DirectorMember *member;
     uint8_t pk[32];
@@ -73,7 +65,7 @@ static void check_rooms_lobby(void) {
     assert(member && member->id==1);
     member->profile=strdup("fixture-private-profile");
     assert(member->profile);
-    body=director_web_debug_rooms(1000000u);
+    body=director_census_json(1000000u);
     assert(body);
     assert(strstr(body,"\"id\":\"mfrggzdfmztwq2lknnwg23tpoa\""));
     assert(strstr(body,"\"lobby\":\"tokyo\""));
@@ -88,24 +80,85 @@ static void check_rooms_lobby(void) {
     assert(strstr(body,"\"last_seen_s\":0"));
     free(body);
     /* A now before last_seen clamps to 0 instead of wrapping. */
-    body=director_web_debug_rooms(100u);
+    body=director_census_json(100u);
     assert(body && strstr(body,"\"last_seen_s\":0"));
     free(body);
-    /* Non-lobby rooms report lobby:false (id not in the registry).
-       Last char stays in the zero-pad-bit set so the id validates. */
+    /* Non-lobby rooms report lobby:false (id not in the registry). */
     {
         DirectorRoom *plain;
         static const char PLAIN[]="mfrggzdfmztwq2lknnwg23tpoe";
         plain=director_room_claim(PLAIN);
         assert(plain && plain->used);
-        body=director_web_debug_rooms(1000000u);
+        body=director_census_json(1000000u);
         assert(body && strstr(body,"\"lobby\":false"));
         assert(strstr(body,"\"id\":\"mfrggzdfmztwq2lknnwg23tpoe\""));
         free(body);
     }
-    printf("debug rooms lobby ok\n");
+    printf("census lobby     ok\n");
 }
-/* Live binary: raw-socket HTTP/1.0 GET (plaintext debug port). */
+static void check_protocol(void) {
+    DirectorRoom *room;
+    uint8_t pk[32];
+    char b64[64], req[256];
+    cJSON *obj;
+    obj=handle("{\"op\":\"health\"}");
+    assert(obj && is_ok(obj));
+    cJSON_Delete(obj);
+    obj=handle("{\"op\":\"nope\"}");
+    assert(obj && !strcmp(error_code(obj),"unknown_op"));
+    cJSON_Delete(obj);
+    obj=handle("{");
+    assert(obj && !strcmp(error_code(obj),"bad_json"));
+    cJSON_Delete(obj);
+    obj=handle("{\"op\":\"bans\",\"room\":\"short\"}");
+    assert(obj && !strcmp(error_code(obj),"bad_room"));
+    cJSON_Delete(obj);
+    snprintf(req,sizeof(req),"{\"op\":\"bans\",\"room\":\"%s\"}",
+        "mfrggzdfmztwq2lknnwg23tpom");
+    obj=handle(req);
+    assert(obj && !strcmp(error_code(obj),"no_room"));
+    cJSON_Delete(obj);
+    room=director_room_claim(ROOM2);
+    assert(room && room->used);
+    memset(pk,0x42,sizeof(pk));
+    memcpy(room->banned_pk[0],pk,sizeof(pk));
+    room->banned_until[0]=0;
+    room->banned_n=1;
+    assert(cp_b64_encode(pk,sizeof(pk),b64,sizeof(b64))>0);
+    snprintf(req,sizeof(req),"{\"op\":\"bans\",\"room\":\"%s\"}",ROOM2);
+    obj=handle(req);
+    assert(obj && is_ok(obj));
+    {
+        const cJSON *bans=cJSON_GetObjectItemCaseSensitive(obj,"bans");
+        const cJSON *entry;
+        assert(cJSON_IsArray(bans) && cJSON_GetArraySize(bans)==1);
+        entry=cJSON_GetArrayItem(bans,0);
+        assert(entry);
+        assert(!strcmp(cJSON_GetObjectItemCaseSensitive(entry,"pk")->
+            valuestring,b64));
+        assert(cJSON_GetObjectItemCaseSensitive(entry,"until")->valuedouble==0);
+    }
+    cJSON_Delete(obj);
+    snprintf(req,sizeof(req),"{\"op\":\"unban\",\"room\":\"%s\",\"pk\":\"%s\"}",
+        ROOM2,b64);
+    obj=handle(req);
+    assert(obj && is_ok(obj));
+    cJSON_Delete(obj);
+    assert(room->banned_n==0);
+    obj=handle(req);
+    assert(obj && !strcmp(error_code(obj),"not_banned"));
+    cJSON_Delete(obj);
+    snprintf(req,sizeof(req),"{\"op\":\"unban\",\"room\":\"%s\",\"pk\":\"!!!!\"}",
+        ROOM2);
+    obj=handle(req);
+    assert(obj && !strcmp(error_code(obj),"bad_pk"));
+    cJSON_Delete(obj);
+    obj=handle("{\"op\":\"rooms\"}");
+    assert(obj && is_ok(obj));
+    assert(cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(obj,"rooms")));
+    cJSON_Delete(obj);
+    printf("admin protocol   ok\n");
+}
 static int free_port(int base) {
     int attempt;
     for (attempt=0;attempt<20;attempt++) {
@@ -126,7 +179,7 @@ static int free_port(int base) {
 }
 static void wait_tcp(int port) {
     int attempt;
-    for (attempt=0;attempt<50;attempt++) {
+    for (attempt=0;attempt<100;attempt++) {
         int fd=socket(AF_INET,SOCK_STREAM,0);
         struct sockaddr_in addr;
         int ok=0;
@@ -141,10 +194,66 @@ static void wait_tcp(int port) {
         if (ok) return;
         usleep(20000);
     }
-    assert(0 && "debug TCP listener");
+    assert(0 && "public TCP listener");
 }
-static int http_request(int port, const char *method, const char *path,
-    const char *headers, char *out, size_t cap, int *status) {
+static void wait_socket(const char *path) {
+    int attempt;
+    for (attempt=0;attempt<200;attempt++) {
+        int fd=socket(AF_UNIX,SOCK_STREAM,0);
+        struct sockaddr_un addr;
+        int ok=0;
+        if (fd>=0) {
+            memset(&addr,0,sizeof(addr));
+            addr.sun_family=AF_UNIX;
+            snprintf(addr.sun_path,sizeof(addr.sun_path),"%s",path);
+#if defined(__OpenBSD__) || defined(__FreeBSD__) || defined(__APPLE__)
+            addr.sun_len=(unsigned char)sizeof(addr);
+#endif
+            ok=connect(fd,(struct sockaddr *)&addr,sizeof(addr))==0;
+            close(fd);
+        }
+        if (ok) return;
+        usleep(20000);
+    }
+    assert(0 && "admin Unix socket");
+}
+static int admin_request(const char *path, const char *request,
+    char *out, size_t cap) {
+    int fd=socket(AF_UNIX,SOCK_STREAM,0);
+    struct sockaddr_un addr;
+    struct timeval timeout={5,0};
+    size_t used=0;
+    assert(fd>=0);
+    (void)setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
+    memset(&addr,0,sizeof(addr));
+    addr.sun_family=AF_UNIX;
+    snprintf(addr.sun_path,sizeof(addr.sun_path),"%s",path);
+#if defined(__OpenBSD__) || defined(__FreeBSD__) || defined(__APPLE__)
+    addr.sun_len=(unsigned char)sizeof(addr);
+#endif
+    assert(connect(fd,(struct sockaddr *)&addr,sizeof(addr))==0);
+    assert(write(fd,request,strlen(request))==(ssize_t)strlen(request));
+    assert(write(fd,"\n",1)==1);
+    for (;;) {
+        char chunk[1024];
+        ssize_t got=read(fd,chunk,sizeof(chunk));
+        if (got<0) {
+            if (errno==EINTR) continue;
+            break;
+        }
+        if (!got) break;
+        if (used+(size_t)got<cap) {
+            memcpy(out+used,chunk,(size_t)got);
+            used+=(size_t)got;
+        }
+        if (memchr(chunk,'\n',(size_t)got)) break;
+    }
+    close(fd);
+    out[used<cap?used:cap-1]=0;
+    return used>0;
+}
+static int http_get(int port, const char *path, char *out, size_t cap,
+    int *status) {
     int fd=socket(AF_INET,SOCK_STREAM,0);
     struct sockaddr_in addr;
     char req[256];
@@ -157,8 +266,8 @@ static int http_request(int port, const char *method, const char *path,
     addr.sin_port=htons((uint16_t)port);
     addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     assert(connect(fd,(struct sockaddr *)&addr,sizeof(addr))==0);
-    n=snprintf(req,sizeof(req),"%s %s HTTP/1.0\r\n%s"
-        "Connection: close\r\n\r\n",method,path,headers);
+    n=snprintf(req,sizeof(req),"GET %s HTTP/1.0\r\n"
+        "Host: 127.0.0.1\r\nConnection: close\r\n\r\n",path);
     assert(n>0 && (size_t)n<sizeof(req));
     assert(write(fd,req,(size_t)n)==n);
     for (;;) {
@@ -177,40 +286,94 @@ static int http_request(int port, const char *method, const char *path,
     if (sscanf(out,"HTTP/1.%*d %d",status)!=1) *status=0;
     return used>0;
 }
-static int http_get(int port, const char *path, char *out, size_t cap,
-    int *status) {
-    return http_request(port,"GET",path,"Host: 127.0.0.1\r\n",
-        out,cap,status);
+static int run_ctl(const char *binary, const char *sock, const char *command,
+    int json, char *out, size_t cap) {
+    int pipefd[2];
+    pid_t pid;
+    size_t used=0;
+    int status=0;
+    assert(pipe(pipefd)==0);
+    pid=fork();
+    assert(pid>=0);
+    if (pid==0) {
+        close(pipefd[0]);
+        assert(dup2(pipefd[1],STDOUT_FILENO)>=0);
+        close(pipefd[1]);
+        if (json)
+            execl(binary,binary,"--socket",sock,command,"--json",
+                (char *)NULL);
+        else
+            execl(binary,binary,"--socket",sock,command,(char *)NULL);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    for (;;) {
+        char chunk[1024];
+        ssize_t got=read(pipefd[0],chunk,sizeof(chunk));
+        if (got<0) {
+            if (errno==EINTR) continue;
+            break;
+        }
+        if (!got) break;
+        if (used+(size_t)got<cap) {
+            memcpy(out+used,chunk,(size_t)got);
+            used+=(size_t)got;
+        }
+    }
+    close(pipefd[0]);
+    assert(waitpid(pid,&status,0)==pid);
+    out[used<cap?used:cap-1]=0;
+    return WIFEXITED(status) && WEXITSTATUS(status)==0;
 }
 static void check_live(void) {
     const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
-    char template[]="/tmp/tompouce-debug-XXXXXX";
+    const char *ctl=getenv("TOMPOUCE_DIRECTORCTL_BIN");
+    char template[]="/tmp/tompouce-admin-XXXXXX";
     char *dir=mkdtemp(template);
-    char addr[64], daddr[64], statedir[1096];
+    char addr[64], statedir[1096], sockpath[1200], out[65536];
+    char b64[64], req[512];
+    uint8_t seed_pk[32];
     char *args[16];
-    int n=0, port, dport, status=0;
+    int n=0, port, status=0;
     pid_t pid;
-    char out[65536];
+    struct stat st;
     if (!binary || !*binary) binary="./build/tompouce-director";
-    if (access(binary,X_OK)!=0) {
-        printf("debug live       skipped (no director binary)\n");
+    if (!ctl || !*ctl) ctl="./build/tompouce-directorctl";
+    if (access(binary,X_OK)!=0 || access(ctl,X_OK)!=0) {
+        printf("admin live       skipped (no director/ctl binary)\n");
         return;
     }
     assert(dir);
     port=free_port(17831);
-    dport=free_port(17871);
-    assert(port>0 && dport>0);
+    assert(port>0);
     snprintf(addr,sizeof(addr),"127.0.0.1:%d",port);
-    snprintf(daddr,sizeof(daddr),"127.0.0.1:%d",dport);
     snprintf(statedir,sizeof(statedir),"%s/state",dir);
+    snprintf(sockpath,sizeof(sockpath),"%s/admin.sock",statedir);
+    assert(director_store_set_dir(statedir));
+    memset(seed_pk,0x42,sizeof(seed_pk));
+    {
+        DirectorRoom *seed=director_room_find(ROOM2);
+        if (!seed) seed=director_room_claim(ROOM2);
+        assert(seed);
+        seed->epoch_num=0;
+        seed->epoch_den=1;
+        seed->epoch_cps=0.5;
+        seed->quantum_num=0;
+        seed->quantum_den=1;
+        seed->running=1;
+        seed->max_members=DIRECTOR_MEMBERS_MAX;
+        memcpy(seed->banned_pk[0],seed_pk,sizeof(seed_pk));
+        seed->banned_until[0]=0;
+        seed->banned_n=1;
+        assert(director_store_save(seed));
+    }
+    assert(cp_b64_encode(seed_pk,sizeof(seed_pk),b64,sizeof(b64))>0);
     pid=fork();
     assert(pid>=0);
     if (pid==0) {
         args[n++]=(char *)binary;
         args[n++]="--listen";
         args[n++]=addr;
-        args[n++]="--debug-listen";
-        args[n++]=daddr;
         args[n++]="--state-dir";
         args[n++]=statedir;
         args[n++]="--lobby";
@@ -219,76 +382,79 @@ static void check_live(void) {
         execv(binary,args);
         _exit(127);
     }
-    wait_tcp(dport);
-    assert(http_get(dport,"/debug/health",out,sizeof(out),&status));
-    assert(status==200 && strstr(out,"\"debug\":1"));
-    assert(http_get(dport,"/debug/rooms",out,sizeof(out),&status));
-    assert(status==200 && strstr(out,"\"lobby\":\"tokyo\"") &&
-        strstr(out,"mfrggzdfmztwq2lknnwg23tpoa") &&
-        strstr(out,"\"members\":[]"));
-    assert(!strcasestr(out,"access-control-allow-origin:"));
-    assert(http_request(dport,"GET","/debug/rooms","Host: external.invalid\r\n",
-        out,sizeof(out),&status) && status==404);
-    assert(http_request(dport,"GET","/debug/rooms","",
-        out,sizeof(out),&status) && status==404);
-    assert(http_request(dport,"GET","/debug/rooms",
-        "Host: 127.0.0.1\r\nOrigin: https://external.invalid\r\n",
-        out,sizeof(out),&status) && status==404);
-    assert(http_request(dport,"PUT","/debug/rooms",
-        "Host: 127.0.0.1\r\nContent-Length: 0\r\n",
-        out,sizeof(out),&status) && status==404);
-    (void)http_get(port,"/debug/rooms",out,sizeof(out),&status);
-    int public_status=status;
-    int public_census=strstr(out,"\"rooms\":[")!=NULL;
-    /* The debug listener serves nothing else: main-surface paths 404. */
-    assert(http_get(dport,"/",out,sizeof(out),&status));
-    assert(status==404);
-    assert(http_get(dport,"/healthz",out,sizeof(out),&status));
-    assert(status==404);
-    assert(http_get(dport,"/metrics",out,sizeof(out),&status));
-    assert(status==404);
+    wait_tcp(port);
+    wait_socket(sockpath);
+    assert(stat(sockpath,&st)==0 && S_ISSOCK(st.st_mode));
+    assert((st.st_mode&0777)==0600);
+    assert(admin_request(sockpath,"{\"op\":\"health\"}",out,sizeof(out)));
+    assert(strstr(out,"\"ok\":true"));
+    assert(admin_request(sockpath,"{\"op\":\"rooms\"}",out,sizeof(out)));
+    assert(strstr(out,"\"ok\":true") && strstr(out,"\"lobby\":\"tokyo\"") &&
+        strstr(out,"mfrggzdfmztwq2lknnwg23tpoa"));
+    assert(run_ctl(ctl,sockpath,"health",0,out,sizeof(out)));
+    assert(!strcmp(out,"ok\n"));
+    assert(run_ctl(ctl,sockpath,"rooms",1,out,sizeof(out)));
+    {
+        cJSON *obj=cJSON_Parse(out);
+        assert(obj && is_ok(obj));
+        assert(cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(obj,"rooms")));
+        cJSON_Delete(obj);
+    }
+    snprintf(req,sizeof(req),"{\"op\":\"bans\",\"room\":\"%s\"}",ROOM2);
+    assert(admin_request(sockpath,req,out,sizeof(out)));
+    assert(strstr(out,"\"ok\":true") && strstr(out,b64));
+    snprintf(req,sizeof(req),"{\"op\":\"unban\",\"room\":\"%s\","
+        "\"pk\":\"%s\"}",ROOM2,b64);
+    assert(admin_request(sockpath,req,out,sizeof(out)));
+    assert(strstr(out,"\"ok\":true") && strstr(out,"\"persisted\":true"));
+    {
+        char path[1200], text[65536];
+        cJSON *file;
+        const cJSON *bans;
+        FILE *fp;
+        size_t got;
+        snprintf(path,sizeof(path),"%s/%s.json",statedir,ROOM2);
+        fp=fopen(path,"rb");
+        assert(fp);
+        got=fread(text,1,sizeof(text)-1,fp);
+        fclose(fp);
+        text[got]=0;
+        file=cJSON_Parse(text);
+        assert(file);
+        bans=cJSON_GetObjectItemCaseSensitive(file,"bans");
+        assert(cJSON_IsArray(bans) && cJSON_GetArraySize(bans)==0);
+        cJSON_Delete(file);
+    }
+    assert(http_get(port,"/debug/rooms",out,sizeof(out),&status));
+    assert(status==404 && !strstr(out,"\"rooms\":["));
     kill(pid,SIGTERM);
     assert(waitpid(pid,NULL,0)==pid);
-    assert(public_status==404 && !public_census);
-    printf("debug live       ok\n");
+    printf("admin live       ok\n");
 }
-static void check_refuse(void) {
-    const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
-    char addr[64], daddr[64];
-    pid_t pid;
-    int status=0, port, dport, done=0, tries=0;
-    if (!binary || !*binary) binary="./build/tompouce-director";
-    if (access(binary,X_OK)!=0) {
-        printf("debug refuse     skipped (no director binary)\n");
-        return;
-    }
-    dport=free_port(17911);
-    port=free_port(17831);
-    assert(port>0 && dport>0);
-    snprintf(addr,sizeof(addr),"127.0.0.1:%d",port);
-    snprintf(daddr,sizeof(daddr),"0.0.0.0:%d",dport);
-    pid=fork();
-    assert(pid>=0);
-    if (pid==0) {
-        char *args[]={(char *)binary,"--listen",addr,
-            "--debug-listen",daddr,NULL};
-        execv(binary,args);
-        _exit(127);
-    }
-    while (tries++<100 && !done) {
-        pid_t got=waitpid(pid,&status,WNOHANG);
-        if (got==pid) done=1;
-        else {
-            assert(got>=0);
-            usleep(20000);
-        }
-    }
-    if (!done) {
-        kill(pid,SIGTERM);
-        waitpid(pid,NULL,0);
-    }
-    assert(done && WIFEXITED(status) && WEXITSTATUS(status)!=0);
-    printf("debug refuse     ok\n");
+static void check_path_refusal(void) {
+    char template[]="/tmp/tompouce-admin-path-XXXXXX";
+    char *dir=mkdtemp(template);
+    char path[1200], longpath[1200];
+    struct stat st;
+    int fd;
+    assert(dir);
+    snprintf(path,sizeof(path),"%s/admin.sock",dir);
+    fd=open(path,O_CREAT|O_WRONLY,0600);
+    assert(fd>=0);
+    assert(write(fd,"x",1)==1);
+    close(fd);
+    director_admin_close();
+    assert(!director_admin_open(path));
+    assert(stat(path,&st)==0 && S_ISREG(st.st_mode));
+    assert(unlink(path)==0);
+    assert(director_admin_open(path));
+    assert(stat(path,&st)==0 && (st.st_mode&0777)==0600);
+    director_admin_close();
+    assert(access(path,F_OK)!=0);
+    memset(longpath,'a',sizeof(longpath)-1);
+    longpath[sizeof(longpath)-1]=0;
+    assert(!director_admin_open(longpath));
+    printf("admin path       ok\n");
 }
 int main(void) {
     /* Role labels shared with member_joined/member list output. */
@@ -303,12 +469,11 @@ int main(void) {
         m.is_listener=0;
         assert(!strcmp(director_member_role_name(&m),"owner"));
     }
-    check_rip();
-    check_health();
-    check_rooms_empty();
-    check_rooms_lobby();
+    check_census_empty();
+    check_census_lobby();
+    check_protocol();
     check_live();
-    check_refuse();
-    printf("director debug ok\n");
+    check_path_refusal();
+    printf("director admin ok\n");
     return 0;
 }

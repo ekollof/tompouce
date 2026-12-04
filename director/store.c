@@ -58,6 +58,9 @@ int director_store_set_dir(const char *path) {
     snprintf(store_dir,sizeof(store_dir),"%s",path);
     return 1;
 }
+int director_store_active(void) {
+    return store_dir[0]!=0;
+}
 /* Room ids are 26 lowercase base32 chars: safe as file names. */
 static int store_room_ok(const char *id) {
     size_t i;

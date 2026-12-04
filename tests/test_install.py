@@ -354,27 +354,26 @@ class InstallerTest(unittest.TestCase):
             self.assertIn('Lobby idle reset: 120s', result.stdout)
             self.assertFalse((Path(root) / 'uncreated').exists())
 
-    def test_director_debug_listen(self):
+    def test_director_admin_socket(self):
         room = 'mbrwwopp2isntkwmqcu6hvzhsm'
-        self.assertEqual(installer.parse_debug_listen('17420'), '127.0.0.1:17420')
-        self.assertEqual(installer.parse_debug_listen('127.0.0.1:17420'), '127.0.0.1:17420')
-        self.assertEqual(installer.parse_debug_listen('localhost:1'), 'localhost:1')
-        self.assertEqual(installer.parse_debug_listen('[::1]:7420'), '[::1]:7420')
-        for bad in ('', ':', ':8080', '0.0.0.0:1', '192.168.1.1:1',
-                    'example.com:1', '10.0.0.1:1', '[::1]', '::1',
-                    '127.0.0.1:0', '127.0.0.1:65536', '127.0.0.1:x',
-                    'a b', '127.0.0.1:1:2', None, 8080):
+        state = Path('/var/lib/tompouce-director')
+        self.assertEqual(str(installer.parse_admin_socket(None, state)),
+                         '/var/lib/tompouce-director/admin.sock')
+        self.assertEqual(str(installer.parse_admin_socket('/run/tompouce/admin.sock', state)),
+                         '/run/tompouce/admin.sock')
+        for bad in ('relative.sock', '/tmp/a b.sock', '/tmp/../x.sock',
+                    '/' + 'a' * 120, 'a' * 120):
             with self.assertRaises(ValueError, msg=str(bad)):
-                installer.parse_debug_listen(bad)
+                installer.parse_admin_socket(bad, state)
         with tempfile.TemporaryDirectory() as root:
             base = ['bash', 'install.sh', '--director', '--dry-run', '--skip-deps', '--prefix', root + '/uncreated',
-                    '--lobby', f'tokyo={room}', '--debug-listen', '17420']
+                    '--lobby', f'tokyo={room}']
             result = subprocess.run(base, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('Debug introspection: 127.0.0.1:17420 (loopback only)', result.stdout)
+            self.assertIn(f'Admin socket: {root}/uncreated/var/tompouce-director/admin.sock', result.stdout)
             self.assertFalse((Path(root) / 'uncreated').exists())
-            for extra in (['--debug-listen', '0.0.0.0:1'], ['--debug-listen', ':1'],
-                          ['--debug-listen', 'example.com:1'], ['--debug-listen', 'x']):
+            for extra in (['--admin-socket', 'relative.sock'], ['--admin-socket', '/tmp/a b.sock'],
+                          ['--admin-socket', '/tmp/../x.sock'], ['--admin-socket', '/' + 'a' * 120]):
                 result = subprocess.run(base + extra, capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0, extra)
 
@@ -383,7 +382,7 @@ class InstallerTest(unittest.TestCase):
         mapping = {'@BIN@': '/usr/local/bin/tompouce-director', '@LISTEN@': '127.0.0.1:7420',
                    '@STATE_DIR@': '/var/lib/tompouce-director', '@SERVICE_USER@': 'tompouce-director',
                    '@LOBBY_ARGS@': ' --lobby tokyo=mbrwwopp2isntkwmqcu6hvzhsm --lobby-idle 120',
-                   '@DEBUG_ARGS@': ' --debug-listen 127.0.0.1:17420'}
+                   '@ADMIN_ARGS@': ' --admin-socket /var/lib/tompouce-director/admin.sock'}
         for name in installer.DIRECTOR_TEMPLATES:
             text = installer.render_template((root / name).read_text(), mapping)
             self.assertIsNone(re.search(r'@[A-Z_]+@', text), name)
@@ -397,7 +396,7 @@ class InstallerTest(unittest.TestCase):
             target = name + ('.in' if name.endswith('.service') else '')
             text = installer.render_template((root / target).read_text(), mapping)
             self.assertIn('--lobby tokyo=mbrwwopp2isntkwmqcu6hvzhsm --lobby-idle 120', text, name)
-            self.assertIn('--debug-listen 127.0.0.1:17420', text, name)
+            self.assertIn('--admin-socket /var/lib/tompouce-director/admin.sock', text, name)
         with self.assertRaises(ValueError):
             installer.render_template('ExecStart=@BIN@ --x @MISSING@', mapping)
 

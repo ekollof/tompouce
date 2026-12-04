@@ -129,7 +129,8 @@ size_t director_web_health(char *out, size_t cap, unsigned rooms,
    token fails closed so a future caller cannot inject metric lines. */
 size_t director_web_metrics(char *out, size_t cap, const char *version,
     uint64_t uptime_s, unsigned rooms, unsigned members,
-    unsigned connections, int shedding, uint64_t lag_us,
+    unsigned connections, unsigned connections_limit,
+    uint64_t queue_limit, int shedding, uint64_t lag_us,
     uint64_t refused_joins, const uint64_t *drops) {
     static const char head[]=
         "# HELP tompouce_uptime_seconds Seconds since the director started.\n"
@@ -140,6 +141,10 @@ size_t director_web_metrics(char *out, size_t cap, const char *version,
         "# TYPE tompouce_members gauge\n"
         "# HELP tompouce_connections Open transports.\n"
         "# TYPE tompouce_connections gauge\n"
+        "# HELP tompouce_connections_limit Configured transport cap.\n"
+        "# TYPE tompouce_connections_limit gauge\n"
+        "# HELP tompouce_tx_queue_limit_bytes Configured per-connection TX cap.\n"
+        "# TYPE tompouce_tx_queue_limit_bytes gauge\n"
         "# HELP tompouce_event_loop_lag_microseconds Last sweep lateness.\n"
         "# TYPE tompouce_event_loop_lag_microseconds gauge\n"
         "# HELP tompouce_load_shedding New joins refused for overload.\n"
@@ -165,11 +170,14 @@ size_t director_web_metrics(char *out, size_t cap, const char *version,
         "tompouce_rooms %u\n"
         "tompouce_members %u\n"
         "tompouce_connections %u\n"
+        "tompouce_connections_limit %u\n"
+        "tompouce_tx_queue_limit_bytes %llu\n"
         "tompouce_event_loop_lag_microseconds %llu\n"
         "tompouce_load_shedding %d\n"
         "tompouce_shed_joins_total %llu\n"
         "tompouce_build_info{version=\"%s\"} 1\n",
         head,(unsigned long long)uptime_s,rooms,members,connections,
+        connections_limit,(unsigned long long)queue_limit,
         (unsigned long long)lag_us,shedding?1:0,
         (unsigned long long)refused_joins,version);
     if (n<0 || (size_t)n>=cap-used) return 0;
@@ -363,7 +371,9 @@ int director_web_http(struct lws *wsi, enum lws_callback_reasons reason,
             drops[k]=rl_drops_total((RateKind)k);
         n=director_web_metrics(body,sizeof(body),DIRECTOR_VERSION,
             director_uptime_s(),rooms,members,
-            director_session_count(),director_load_shedding(),
+            director_session_count(),director_session_capacity(),
+            (uint64_t)director_session_tx_max(),
+            director_load_shedding(),
             director_load_lag_us(),director_load_refused_joins(),drops);
         if (!n) {
             lws_return_http_status(wsi,

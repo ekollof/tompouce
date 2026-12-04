@@ -5122,6 +5122,7 @@ static int collab_handle_member_kicked(cJSON *obj) {
         "epoch_next");
     const cJSON *ban=cJSON_GetObjectItemCaseSensitive(obj,"ban");
     uint16_t epoch_next;
+    int owner_kick=0;
     if (collab_lobby_mode || !collab_have_opk || !collab_have_self ||
         collab_key_epoch_value==UINT16_MAX || !cJSON_IsBool(ban) ||
         !cp_get_u32(vo,"member",&member) || !member ||
@@ -5138,8 +5139,10 @@ static int collab_handle_member_kicked(cJSON *obj) {
         return 1;
     if (collab_key_removed(pk)) return 1;
     if (!strcmp(collab_removal_pending.room,collab_roomid) &&
-        !memcmp(collab_removal_pending.pk,pk,sizeof(pk)))
+        !memcmp(collab_removal_pending.pk,pk,sizeof(pk))) {
+        owner_kick=1;
         collab_removal_pending.room[0]=0;
+    }
     if (strcmp(collab_removed_room,collab_roomid)) {
         memcpy(collab_removed_room,collab_roomid,sizeof(collab_removed_room));
         collab_removed_n=0;
@@ -5165,6 +5168,12 @@ static int collab_handle_member_kicked(cJSON *obj) {
     scheduler_slider_clear();
     collab_slider_local.ready=0;
     log_console("Jam: verified member removal");
+    if (owner_kick && collab_am_owner && !collab_lobby_mode) {
+        char rerr[256]="";
+        if (!collab_rotate(rerr,sizeof(rerr)))
+            log_console("Jam: rotation after removal failed: %s",
+                rerr[0]?rerr:"no reason");
+    }
     return 1;
 }
 static int collab_handle_text(cJSON *obj) {

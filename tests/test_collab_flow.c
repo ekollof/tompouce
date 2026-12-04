@@ -4179,6 +4179,7 @@ int main(void) {
     {
         int tries;
         const cJSON *ban;
+        uint16_t before=collab_key_epoch();
         CHECK(collab_member_present(2),"bob present before kick");
         CHECK(!collab_kick(collab_self_id(),0,err,sizeof(err)),
             "owner cannot kick their own key");
@@ -4194,9 +4195,8 @@ int main(void) {
         for (tries=0;tries<50 && collab_member_present(2);tries++)
             CHECK(collab_poll(2000)>=0,"kick roster poll");
         CHECK(!collab_member_present(2),"bob removed from roster");
-        uint16_t before=collab_key_epoch();
-        CHECK(collab_rotate(err,sizeof(err)),err);
-        for (tries=0;tries<50 && collab_key_rotation_pending();tries++)
+        for (tries=0;tries<100 && (collab_key_epoch()==before ||
+                collab_key_rotation_pending());tries++)
             CHECK(collab_poll(1000)>=0,"post-kick rotation poll");
         CHECK(collab_key_epoch()==before+1 && !collab_member_present(2),
             "rotation completes with removed member excluded");

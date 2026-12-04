@@ -7500,7 +7500,9 @@ static int collab_public_room_create(char room[27], uint8_t key[32],
         collab_fail(err,errlen,"collab: owner key generation failed");
         goto done;
     }
-    limit=1ULL<<bits;
+    /* Expected work is 2^bits, so stopping exactly there fails about
+       1/e of the time. Allow a 32x tail; 2e-14 failure at 16 bits. */
+    limit=(1ULL<<bits)*32;
     for (nonce=0;nonce<limit;nonce++) {
         for (i=0;i<16;i++) msg[i]=salt[i];
         for (i=0;i<8;i++) msg[16+i]=(uint8_t)(nonce>>(56-8*i));

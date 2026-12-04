@@ -1700,9 +1700,13 @@ green, docs updated. Milestones map to brief §19 phases.
       TX queues stay capped at 64 MiB and the session table at 4096.
 - [ ] Remaining config/ops work: the rest of the planned keys, `rc.d` +
       systemd units, container build.
-- [ ] Fuzz client (30 min, bounded memory), load test, §13.7 review pass
-      (every row: test or written rationale), staging deploy behind relayd
-      with TLS/header/quota checks.
+- [x] Bounded director fuzz/load harness (`director_fuzz`): 64 sessions
+      and 64 KiB per-connection queues under the test compile, 100k mutated
+      control/binary frames by default, session/queue/RSS assertions, and
+      `TOMPOUCE_FUZZ_SECONDS` for a longer soak.
+- [ ] Run the full 30-minute soak and the §13.7 review pass (every threat
+      row needs a test or written rationale); then staging deploy behind
+      relayd with TLS/header/quota checks.
 
 ### M8 — Flok bridge (later, stretch, brief Phase 7)
 

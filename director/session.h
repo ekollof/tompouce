@@ -10,6 +10,10 @@
 #ifndef DIRECTOR_SESSION_TX_MAX
 #define DIRECTOR_SESSION_TX_MAX (64u*1024u*1024u)
 #endif
+/* Hard transport cap; failed creates are closed with 1013 busy. */
+#ifndef DIRECTOR_SESSIONS_MAX
+#define DIRECTOR_SESSIONS_MAX 4096
+#endif
 struct lws;
 /* Per-connection state. The room layer never sees sockets; this layer
    never interprets sealed payloads. */

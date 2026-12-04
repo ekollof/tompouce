@@ -11,7 +11,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#define DIRECTOR_SESSIONS_MAX 4096
 #define DIRECTOR_HELLO_TIMEOUT_US 5000000u
 #define DIRECTOR_PROFILE_MAX 4096
 #define DIRECTOR_NAME_MAX 128

@@ -34,6 +34,54 @@ static const char *tls_key_file=NULL;
 static const char *tls_client_ca_file=NULL;
 static int insecure_lan=0;
 static uint64_t insecure_warn_at=0;
+/* SIGHUP reload state: the config path and explicit CLI overrides stay
+   authoritative across reloads. */
+static const char *reload_config_path=NULL;
+static int reload_room_creation_cli=-1;
+static int reload_store_cli_set=0;
+static uint64_t reload_store_cli=0;
+static const char *reload_tokens_cli=NULL;
+static volatile sig_atomic_t reload_requested=0;
+static void reload_config(void) {
+    DirectorSettings next;
+    char err[256];
+    int mode;
+    uint64_t limit;
+    const char *tokens;
+    if (!reload_config_path) {
+        fprintf(stderr,"tompouce-director: SIGHUP ignored: no --config\n");
+        return;
+    }
+    if (!director_settings_parse(reload_config_path,&next,err,sizeof(err))) {
+        fprintf(stderr,"tompouce-director: config reload rejected: %s\n",
+            err[0]?err:"invalid configuration");
+        return;
+    }
+    mode=reload_room_creation_cli>=0?reload_room_creation_cli:
+        next.room_creation;
+    limit=reload_store_cli_set?reload_store_cli:next.store_total_bytes;
+    tokens=reload_tokens_cli;
+    if (!tokens && next.creation_tokens_file[0])
+        tokens=next.creation_tokens_file;
+    if (mode==DIRECTOR_ROOM_CREATION_INVITE) {
+        if (!tokens) {
+            fprintf(stderr,"tompouce-director: config reload rejected: "
+                "room_creation=invite-only needs creation_tokens_file\n");
+            return;
+        }
+        if (!director_creation_tokens_reload(tokens,err,sizeof(err))) {
+            fprintf(stderr,"tompouce-director: config reload rejected: "
+                "%s\n",err[0]?err:"cannot load creation tokens");
+            return;
+        }
+    }
+    director_web_api_set_room_creation(mode);
+    director_store_set_total_limit(limit);
+    fprintf(stderr,"tompouce-director: config reloaded "
+        "room_creation=%s store_total_bytes=%llu tokens=%u\n",
+        director_room_creation_name(mode),(unsigned long long)limit,
+        director_creation_tokens_remaining());
+}
 /* Periodic housekeeping (section 18.5 sweeps, hello timeouts, scheduled
    tempo activation, state-dir flush). Runs on the event-loop thread via
    an lws timer: lws_service() sleeps until an event is queued and does
@@ -44,6 +92,10 @@ static void sweep_cb(lws_sorted_usec_list_t *sul) {
     (void)sul;
     if (stop_service || !service_context) return;
     now=director_now_us();
+    if (reload_requested) {
+        reload_requested=0;
+        reload_config();
+    }
     director_session_sweep(now,&config);
     director_store_sweep();
     if (insecure_lan && now>=insecure_warn_at) {
@@ -56,7 +108,10 @@ static void sweep_cb(lws_sorted_usec_list_t *sul) {
     lws_sul_schedule(service_context,0,&sweep_sul,sweep_cb,1000000u);
 }
 static void on_signal(int signum) {
-    (void)signum;
+    if (signum==SIGHUP) {
+        reload_requested=1;
+        return;
+    }
     stop_service=1;
 }
 /* OpenBSD rc.d runs the daemon with stderr on /dev/null; it does not
@@ -181,6 +236,8 @@ static void usage(const char *program) {
         "                      room_creation=open-pow|invite-only|closed,\n"
         "                      store_total_bytes=BYTES,\n"
         "                      creation_tokens_file=PATH\n"
+        "                      SIGHUP re-reads it; an invalid reload is\n"
+        "                      rejected and the current settings stay\n"
         "  --room-creation MODE\n"
         "                      override room_creation (open-pow default;\n"
         "                      invite-only needs --creation-tokens-file;\n"
@@ -388,6 +445,7 @@ int main(int argc, char **argv) {
             settings_error[0]?settings_error:"bad configuration");
         return 1;
     }
+    reload_config_path=config_path;
     room_creation=settings.room_creation;
     store_total_bytes=settings.store_total_bytes;
     if (settings.creation_tokens_file[0])
@@ -502,10 +560,12 @@ int main(int argc, char **argv) {
                     "open-pow, invite-only or closed\n");
                 return 1;
             }
+            reload_room_creation_cli=room_creation;
             continue;
         }
         if (!strcmp(argv[i],"--creation-tokens-file") && i+1<argc) {
             creation_tokens_file=argv[++i];
+            reload_tokens_cli=creation_tokens_file;
             continue;
         }
         if (!strcmp(argv[i],"--store-total-bytes") && i+1<argc) {
@@ -525,6 +585,8 @@ int main(int argc, char **argv) {
                 return 1;
             }
             store_total_bytes=(uint64_t)value;
+            reload_store_cli=store_total_bytes;
+            reload_store_cli_set=1;
             continue;
         }
         if (!strcmp(argv[i],"--syslog")) {
@@ -616,6 +678,7 @@ int main(int argc, char **argv) {
     director_blob_store_enable(config.blob_store);
     signal(SIGINT,on_signal);
     signal(SIGTERM,on_signal);
+    signal(SIGHUP,on_signal);
     memset(&info,0,sizeof(info));
     info.port=listen_port;
     info.iface=listen_host;

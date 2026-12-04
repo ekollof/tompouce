@@ -8,6 +8,7 @@ Wants=network-online.target
 # against libsystemd, so notify would fail closed on minimal installs.
 Type=simple
 ExecStart=@BIN@ --listen @LISTEN@ --state-dir @STATE_DIR@@CONFIG_ARGS@@LOBBY_ARGS@@ADMIN_ARGS@@TRUST_PROXY_ARGS@
+ExecReload=/bin/kill -HUP $MAINPID
 DynamicUser=yes
 StateDirectory=tompouce-director
 StateDirectoryMode=0700

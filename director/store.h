@@ -16,6 +16,8 @@ uint64_t director_store_total_bytes(void);
 /* Backstop in bytes across all room files; 0 disables it. A save that
    would exceed it fails without replacing the previous file. */
 void director_store_set_total_limit(uint64_t limit);
+/* Current backstop value (0 disabled), for diagnostics and reload tests. */
+uint64_t director_store_total_limit(void);
 /* Nonzero when a state directory is configured. */
 int director_store_active(void);
 /* Load every valid <room>.json: skips corrupt files and already-expired

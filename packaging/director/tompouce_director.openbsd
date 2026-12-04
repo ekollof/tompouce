@@ -2,8 +2,8 @@
 # $OpenBSD$
 # OpenBSD rc.d script for the Tompouce collab director.
 # Same shape as the systemd unit: dedicated user, 0700 state dir, restart.
-# rc_reload=NO: config changes and cert rotation need a restart for now
-# (clients reconnect with backoff and resume, so no room is lost).
+# rc_reload=YES sends SIGHUP for --config reloads; TLS certificate
+# rotation still needs a restart.
 
 daemon="@BIN@"
 daemon_flags="--listen @LISTEN@ --state-dir @STATE_DIR@@CONFIG_ARGS@@LOBBY_ARGS@@ADMIN_ARGS@@TRUST_PROXY_ARGS@"
@@ -12,7 +12,7 @@ daemon_user="@SERVICE_USER@"
 . /etc/rc.d/rc.subr
 
 rc_bg=YES
-rc_reload=NO
+rc_reload=YES
 
 rc_pre() {
         install -d -o @SERVICE_USER@ -m 0700 @STATE_DIR@

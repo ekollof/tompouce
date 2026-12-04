@@ -257,8 +257,9 @@ line, with blank lines and `#` comments allowed. The file is capped at
 64 KiB and 256 tokens. Tokens are bearer secrets: keep the file
 unreadable to others and readable by the director service account
 (for example 0600 owned by the service user, or `root` plus the service
-group at 0640), and restart the director to load a rotated file. The
-client sends
+group at 0640). Rotate the file and send `SIGHUP` to load it; tokens
+already consumed stay consumed, including when one is removed and later
+re-added. The client sends
 `TOMPOUCE_COLLAB_CREATION_TOKEN=<64 hex>` on its next `/collab host`;
 after that token is used, unset it before creating another room.
 `store_total_bytes` is a backstop over the JSON room files (the opaque
@@ -267,6 +268,17 @@ previous file in place. Existing state still loads if the limit is
 lowered below its current size, but no new room can grow until it fits.
 `--room-creation`, `--store-total-bytes` and `--creation-tokens-file`
 provide one-run overrides.
+
+`SIGHUP` re-reads the `--config` file and applies `room_creation`,
+`store_total_bytes` and a rotated `creation_tokens_file`. Reloads are
+all-or-nothing: a parse error, an unreadable/invalid token file, or
+`invite-only` without a token file is logged and rejected while the
+previous settings and token list stay active. Command-line overrides
+still win over the reloaded file. Without `--config`, `SIGHUP` is
+ignored. The OpenBSD rc.d and systemd service templates expose a reload
+action that sends `SIGHUP` (`rcctl reload tompouce_director` or
+`systemctl reload tompouce-director`); the FreeBSD/SysV templates still
+use the process directly (`kill -HUP`).
 Minimal viable run:
 
 ```

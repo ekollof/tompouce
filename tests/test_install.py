@@ -486,6 +486,9 @@ class InstallerTest(unittest.TestCase):
             self.assertIn('--admin-socket /var/lib/tompouce-director/admin.sock', text, name)
             self.assertIn('--config /etc/tompouce/director.conf', text, name)
             self.assertIn('--trust-proxy', text, name)
+        self.assertIn('ExecReload=/bin/kill -HUP $MAINPID',
+                      installer.render_template((root / 'tompouce-director.service.in').read_text(), mapping))
+        self.assertIn('rc_reload=YES', (root / 'tompouce_director.openbsd').read_text())
         with self.assertRaises(ValueError):
             installer.render_template('ExecStart=@BIN@ --x @MISSING@', mapping)
 

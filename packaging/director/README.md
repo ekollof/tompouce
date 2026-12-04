@@ -21,7 +21,9 @@ Configuration today is the flags baked into `ExecStart`/`daemon_flags`/
 an optional `--config PATH` key=value file (`room_creation`,
 `store_total_bytes`, `creation_tokens_file`). Pass `--config` to the
 installer to bake it into the service; the file must already exist and be
-readable by the service account. The installer also places
+readable by the service account. The OpenBSD rc.d and systemd templates
+send `SIGHUP` on `reload`; a rejected reload keeps the previous settings.
+The installer also places
 `tompouce-directorctl` next to the director; it
 talks to the operator socket, not TCP. `--trust-proxy` is only valid with
 a loopback `--listen` and enables the per-prefix quotas when the local

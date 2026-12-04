@@ -12,6 +12,7 @@
 #include <cjson/cJSON.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <signal.h>
 #include <sodium.h>
@@ -440,20 +441,35 @@ static void check_prefix_cap_live(void) {
     cleanup_prefix_dir(dir,ids);
     printf("quota prefix live ok\n");
 }
-static pid_t start_director_config(const char *binary, int port,
-    const char *config_path) {
+static pid_t start_director_config_flags(const char *binary, int port,
+    const char *config_path, const char *log_path, int trust_proxy) {
     char addr[64];
     pid_t pid;
     snprintf(addr,sizeof(addr),"127.0.0.1:%d",port);
     pid=fork();
     assert(pid>=0);
     if (pid==0) {
-        execl(binary,binary,"--listen",addr,"--no-admin-socket",
-            "--config",config_path,(char *)NULL);
+        if (log_path) {
+            int fd=open(log_path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+            if (fd>=0) {
+                dup2(fd,STDERR_FILENO);
+                if (fd!=STDERR_FILENO) close(fd);
+            }
+        }
+        if (trust_proxy)
+            execl(binary,binary,"--listen",addr,"--no-admin-socket",
+                "--trust-proxy","--config",config_path,(char *)NULL);
+        else
+            execl(binary,binary,"--listen",addr,"--no-admin-socket",
+                "--config",config_path,(char *)NULL);
         _exit(127);
     }
     wait_tcp(port);
     return pid;
+}
+static pid_t start_director_config(const char *binary, int port,
+    const char *config_path) {
+    return start_director_config_flags(binary,port,config_path,NULL,0);
 }
 static void check_closed_live(void) {
     const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
@@ -482,6 +498,215 @@ static void check_closed_live(void) {
     assert(waitpid(pid,NULL,0)==pid);
     assert(unlink(path)==0);
     printf("quota closed live ok\n");
+}
+static int text_occurrences(const char *path, const char *needle) {
+    FILE *file=fopen(path,"r");
+    char buf[16384];
+    size_t got;
+    char *at;
+    int count=0;
+    if (!file) return 0;
+    got=fread(buf,1,sizeof(buf)-1,file);
+    fclose(file);
+    buf[got]=0;
+    for (at=buf;(at=strstr(at,needle))!=NULL;at+=strlen(needle)) count++;
+    return count;
+}
+static void wait_text_occurrences(const char *path, const char *needle,
+    int want, int timeout_ms) {
+    int waited=0;
+    while (waited<timeout_ms) {
+        if (text_occurrences(path,needle)>=want) return;
+        usleep(50000);
+        waited+=50;
+    }
+    fprintf(stderr,"reload log missing: %s\n",needle);
+    assert(0);
+}
+static void rewrite_text(const char *path, const char *text) {
+    FILE *file=fopen(path,"w");
+    size_t len=strlen(text);
+    assert(file);
+    assert(fwrite(text,1,len,file)==len);
+    assert(fclose(file)==0);
+}
+static void check_reload_live(void) {
+    static const char token_a[]=
+        "00112233445566778899aabbccddeeff"
+        "00112233445566778899aabbccddeeff";
+    static const char token_b[]=
+        "ffeeddccbbaa99887766554433221100"
+        "ffeeddccbbaa99887766554433221100";
+    static const char token_c[]=
+        "0123456789abcdef0123456789abcdef"
+        "0123456789abcdef0123456789abcdef";
+    static const char token_d[]=
+        "fedcba9876543210fedcba9876543210"
+        "fedcba9876543210fedcba9876543210";
+    const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
+    char config_path[]="/tmp/tompouce-reload-XXXXXX";
+    char token_path[]="/tmp/tompouce-reload-token-XXXXXX";
+    char log_path[]="/tmp/tompouce-reload-log-XXXXXX";
+    char config[1600], tokens[256], out[4096];
+    int config_fd, token_fd, log_fd, port, status=0;
+    pid_t pid;
+    if (!binary || !*binary) binary="./build/tompouce-director";
+    if (access(binary,X_OK)!=0) {
+        printf("quota reload live skipped (no director binary)\n");
+        return;
+    }
+    config_fd=mkstemp(config_path);
+    token_fd=mkstemp(token_path);
+    log_fd=mkstemp(log_path);
+    assert(config_fd>=0 && token_fd>=0 && log_fd>=0);
+    close(config_fd);
+    close(token_fd);
+    close(log_fd);
+    rewrite_text(config_path,
+        "room_creation = closed\nstore_total_bytes = 0\n");
+    port=free_port(17974);
+    assert(port>0);
+    pid=start_director_config_flags(binary,port,config_path,log_path,1);
+    assert(http_get(port,"/v1/pow","X-ClientIP","203.0.113.7",out,
+        sizeof(out),&status));
+    assert(status==403 && strstr(out,"closed"));
+
+    rewrite_text(config_path,
+        "room_creation = open-pow\nstore_total_bytes = 1048576\n");
+    kill(pid,SIGHUP);
+    wait_text_occurrences(log_path,
+        "config reloaded room_creation=open-pow "
+        "store_total_bytes=1048576",1,5000);
+    assert(create_room(port,"203.0.114.7",NULL,out,sizeof(out),&status));
+    assert(status==200);
+
+    snprintf(tokens,sizeof(tokens),"%s\n%s\n%s\n",token_a,token_b,token_c);
+    rewrite_text(token_path,tokens);
+    snprintf(config,sizeof(config),
+        "room_creation = invite-only\n"
+        "creation_tokens_file = %s\n"
+        "store_total_bytes = 2097152\n",token_path);
+    rewrite_text(config_path,config);
+    kill(pid,SIGHUP);
+    wait_text_occurrences(log_path,
+        "config reloaded room_creation=invite-only "
+        "store_total_bytes=2097152 tokens=3",1,5000);
+    assert(create_room(port,"203.0.115.7",NULL,out,sizeof(out),&status));
+    assert(status==403 && strstr(out,"invite_required"));
+    assert(create_room(port,"203.0.116.7",token_a,out,sizeof(out),&status));
+    assert(status==200 && strstr(out,"room"));
+    assert(create_room(port,"203.0.117.7",token_a,out,sizeof(out),&status));
+    assert(status==403 && strstr(out,"invite_required"));
+
+    rewrite_text(config_path,"unknown_key = 1\n");
+    kill(pid,SIGHUP);
+    wait_text_occurrences(log_path,"config reload rejected",1,5000);
+    assert(create_room(port,"203.0.118.7",token_b,out,sizeof(out),&status));
+    assert(status==200 && strstr(out,"room"));
+
+    rewrite_text(token_path,"zz\n");
+    snprintf(config,sizeof(config),
+        "room_creation = invite-only\n"
+        "creation_tokens_file = %s\n"
+        "store_total_bytes = 2097152\n",token_path);
+    rewrite_text(config_path,config);
+    kill(pid,SIGHUP);
+    wait_text_occurrences(log_path,"token must be 64 hex",1,5000);
+    assert(create_room(port,"203.0.119.7",token_c,out,sizeof(out),&status));
+    assert(status==200 && strstr(out,"room"));
+
+    rewrite_text(token_path,token_d);
+    snprintf(config,sizeof(config),
+        "room_creation = invite-only\n"
+        "creation_tokens_file = %s\n"
+        "store_total_bytes = 3145728\n",token_path);
+    rewrite_text(config_path,config);
+    kill(pid,SIGHUP);
+    wait_text_occurrences(log_path,
+        "config reloaded room_creation=invite-only "
+        "store_total_bytes=3145728 tokens=1",1,5000);
+    assert(create_room(port,"203.0.120.7",token_a,out,sizeof(out),&status));
+    assert(status==403 && strstr(out,"invite_required"));
+    assert(create_room(port,"203.0.121.7",token_d,out,sizeof(out),&status));
+    assert(status==200 && strstr(out,"room"));
+
+    rewrite_text(config_path,
+        "room_creation = closed\nstore_total_bytes = 0\n");
+    kill(pid,SIGHUP);
+    wait_text_occurrences(log_path,
+        "config reloaded room_creation=closed store_total_bytes=0",1,5000);
+    assert(http_get(port,"/v1/pow","X-ClientIP","203.0.122.7",out,
+        sizeof(out),&status));
+    assert(status==403 && strstr(out,"closed"));
+
+    kill(pid,SIGTERM);
+    assert(waitpid(pid,NULL,0)==pid);
+    assert(unlink(config_path)==0);
+    assert(unlink(token_path)==0);
+    assert(unlink(log_path)==0);
+    printf("quota reload live ok\n");
+}
+static pid_t start_director_config_override(const char *binary, int port,
+    const char *config_path, const char *log_path) {
+    char addr[64];
+    pid_t pid;
+    snprintf(addr,sizeof(addr),"127.0.0.1:%d",port);
+    pid=fork();
+    assert(pid>=0);
+    if (pid==0) {
+        int fd=open(log_path,O_WRONLY|O_CREAT|O_TRUNC,0600);
+        if (fd>=0) {
+            dup2(fd,STDERR_FILENO);
+            if (fd!=STDERR_FILENO) close(fd);
+        }
+        execl(binary,binary,"--listen",addr,"--no-admin-socket",
+            "--trust-proxy","--config",config_path,
+            "--room-creation","open-pow",
+            "--store-total-bytes","777",(char *)NULL);
+        _exit(127);
+    }
+    wait_tcp(port);
+    return pid;
+}
+static void check_reload_override_live(void) {
+    const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
+    char config_path[]="/tmp/tompouce-reload-cli-XXXXXX";
+    char log_path[]="/tmp/tompouce-reload-cli-log-XXXXXX";
+    char out[4096];
+    int config_fd, log_fd, port, status=0;
+    pid_t pid;
+    if (!binary || !*binary) binary="./build/tompouce-director";
+    if (access(binary,X_OK)!=0) {
+        printf("quota reload cli skipped (no director binary)\n");
+        return;
+    }
+    config_fd=mkstemp(config_path);
+    log_fd=mkstemp(log_path);
+    assert(config_fd>=0 && log_fd>=0);
+    close(config_fd);
+    close(log_fd);
+    rewrite_text(config_path,
+        "room_creation = closed\nstore_total_bytes = 0\n");
+    port=free_port(17975);
+    assert(port>0);
+    pid=start_director_config_override(binary,port,config_path,log_path);
+    assert(http_get(port,"/v1/pow","X-ClientIP","203.0.123.7",out,
+        sizeof(out),&status));
+    assert(status==200);
+    rewrite_text(config_path,
+        "room_creation = closed\nstore_total_bytes = 0\n");
+    kill(pid,SIGHUP);
+    wait_text_occurrences(log_path,
+        "config reloaded room_creation=open-pow store_total_bytes=777",
+        1,5000);
+    assert(http_get(port,"/v1/pow","X-ClientIP","203.0.124.7",out,
+        sizeof(out),&status));
+    assert(status==200);
+    kill(pid,SIGTERM);
+    assert(waitpid(pid,NULL,0)==pid);
+    assert(unlink(config_path)==0);
+    assert(unlink(log_path)==0);
+    printf("quota reload cli ok\n");
 }
 static void check_invite_live(void) {
     const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
@@ -591,6 +816,8 @@ int main(void) {
     check_prefix_cap_live();
     check_closed_live();
     check_invite_live();
+    check_reload_live();
+    check_reload_override_live();
     printf("director quota ok\n");
     return 0;
 }

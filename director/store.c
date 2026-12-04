@@ -30,6 +30,9 @@ uint64_t director_store_total_bytes(void) {
 void director_store_set_total_limit(uint64_t limit) {
     store_total_limit=limit;
 }
+uint64_t director_store_total_limit(void) {
+    return store_total_limit;
+}
 /* mkdir -p with 0700 leaves; succeeds when the path already exists. */
 static int store_mkdir_p(const char *dir) {
     size_t i, length;

@@ -1,6 +1,7 @@
 /* Operator-issued single-use creation tokens for room_creation=invite-only.
-   A token file is one 64-hex token per line; consumption is in-memory and
-   resets with the process (operator infrastructure can rotate the file). */
+   A token file is one 64-hex token per line. Consumption is in-memory and
+   survives SIGHUP reloads: re-reading the file keeps already-used tokens
+   marked. */
 #include "creation_token.h"
 #include <ctype.h>
 #include <errno.h>
@@ -13,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #define CREATION_TOKENS_MAX 256
+#define CREATION_TOKENS_USED_MAX 4096
 #define CREATION_TOKEN_FILE_MAX 65536
 typedef struct {
     uint8_t bytes[32];
@@ -20,6 +22,12 @@ typedef struct {
 } CreationToken;
 static CreationToken tokens[CREATION_TOKENS_MAX];
 static unsigned token_count;
+/* Consumed tokens stay consumed for the process even if an operator
+   removes and later re-adds one in a rotated file. Bounded ring; 4096
+   distinct consumptions is far above the 256 live-token cap. */
+static uint8_t used_tokens[CREATION_TOKENS_USED_MAX][32];
+static unsigned used_count;
+static unsigned used_next;
 static int hex_value(unsigned char c) {
     if (c>='0' && c<='9') return c-'0';
     if (c>='a' && c<='f') return c-'a'+10;
@@ -44,25 +52,49 @@ static char *token_trim(char *text) {
     while (end>text && isspace((unsigned char)end[-1])) *--end=0;
     return text;
 }
+static int token_was_used(const uint8_t bytes[32]) {
+    unsigned i;
+    for (i=0;i<used_count;i++)
+        if (!sodium_memcmp(used_tokens[i],bytes,32)) return 1;
+    return 0;
+}
+static void token_record_used(const uint8_t bytes[32]) {
+    if (token_was_used(bytes)) return;
+    if (used_count<CREATION_TOKENS_USED_MAX) {
+        memcpy(used_tokens[used_count],bytes,32);
+        used_count++;
+    } else {
+        memcpy(used_tokens[used_next],bytes,32);
+        used_next=(used_next+1)%CREATION_TOKENS_USED_MAX;
+    }
+}
 void director_creation_tokens_reset(void) {
     sodium_memzero(tokens,sizeof(tokens));
+    sodium_memzero(used_tokens,sizeof(used_tokens));
     token_count=0;
+    used_count=0;
+    used_next=0;
 }
 unsigned director_creation_tokens_remaining(void) {
     unsigned i, n=0;
     for (i=0;i<token_count;i++) n+=(unsigned)(!tokens[i].used);
     return n;
 }
-int director_creation_tokens_load(const char *path, char *err, size_t errlen) {
+static int tokens_parse(const char *path, CreationToken *out,
+    unsigned *out_n, char *err, size_t errlen) {
     struct stat st;
     char *text=NULL;
     char *line;
     int fd=-1;
     size_t got=0, length;
-    unsigned line_no=0;
+    unsigned line_no=0, count=0;
     int ok=0;
-    director_creation_tokens_reset();
     if (err && errlen>0) err[0]=0;
+    if (out_n) *out_n=0;
+    if (!out || !out_n) {
+        if (err && errlen>0) snprintf(err,errlen,"out of memory");
+        return 0;
+    }
     if (!path || !*path) {
         if (err && errlen>0)
             snprintf(err,errlen,"creation_tokens_file is empty");
@@ -126,32 +158,35 @@ int director_creation_tokens_load(const char *path, char *err, size_t errlen) {
                         path,line_no);
                 goto done;
             }
-            if (token_count>=CREATION_TOKENS_MAX) {
+            if (count>=CREATION_TOKENS_MAX) {
                 if (err && errlen>0)
                     snprintf(err,errlen,"%s: too many tokens (max %u)",
                         path,CREATION_TOKENS_MAX);
+                sodium_memzero(decoded,sizeof(decoded));
                 goto done;
             }
-            for (i=0;i<token_count;i++)
-                if (!sodium_memcmp(tokens[i].bytes,decoded,32)) {
+            for (i=0;i<count;i++)
+                if (!sodium_memcmp(out[i].bytes,decoded,32)) {
                     if (err && errlen>0)
                         snprintf(err,errlen,"%s:%u: duplicate token",
                             path,line_no);
+                    sodium_memzero(decoded,sizeof(decoded));
                     goto done;
                 }
-            memcpy(tokens[token_count].bytes,decoded,32);
-            tokens[token_count].used=0;
-            token_count++;
+            memcpy(out[count].bytes,decoded,32);
+            out[count].used=0;
+            count++;
             sodium_memzero(decoded,sizeof(decoded));
         }
         if (!next) break;
         line=next+1;
     }
-    if (token_count==0) {
+    if (count==0) {
         if (err && errlen>0)
             snprintf(err,errlen,"%s: no creation tokens",path);
         goto done;
     }
+    *out_n=count;
     ok=1;
 done:
     if (fd>=0) close(fd);
@@ -159,8 +194,45 @@ done:
         sodium_memzero(text,length+1);
         free(text);
     }
-    if (!ok) director_creation_tokens_reset();
+    if (!ok && out) sodium_memzero(out,sizeof(*out)*CREATION_TOKENS_MAX);
     return ok;
+}
+static void tokens_commit(CreationToken *next, unsigned n) {
+    sodium_memzero(tokens,sizeof(tokens));
+    if (n) memcpy(tokens,next,sizeof(*next)*n);
+    token_count=n;
+    sodium_memzero(next,sizeof(*next)*CREATION_TOKENS_MAX);
+}
+int director_creation_tokens_load(const char *path, char *err, size_t errlen) {
+    CreationToken parsed[CREATION_TOKENS_MAX];
+    unsigned n=0;
+    int ok=tokens_parse(path,parsed,&n,err,errlen);
+    if (ok) {
+        tokens_commit(parsed,n);
+    } else {
+        director_creation_tokens_reset();
+        sodium_memzero(parsed,sizeof(parsed));
+    }
+    return ok;
+}
+int director_creation_tokens_reload(const char *path, char *err,
+    size_t errlen) {
+    CreationToken parsed[CREATION_TOKENS_MAX];
+    unsigned n=0, i, j;
+    if (!tokens_parse(path,parsed,&n,err,errlen)) return 0;
+    /* Tokens are single-use for the process, not for one file generation:
+       keep the used bit for any token still present after the reload. */
+    for (i=0;i<n;i++) {
+        for (j=0;j<token_count;j++)
+            if (!sodium_memcmp(parsed[i].bytes,tokens[j].bytes,32)) {
+                parsed[i].used=tokens[j].used;
+                break;
+            }
+        if (!parsed[i].used && token_was_used(parsed[i].bytes))
+            parsed[i].used=1;
+    }
+    tokens_commit(parsed,n);
+    return 1;
 }
 int director_creation_token_consume(const char *token) {
     uint8_t decoded[32];
@@ -173,6 +245,7 @@ int director_creation_token_consume(const char *token) {
             return 0;
         }
         tokens[i].used=1;
+        token_record_used(tokens[i].bytes);
         sodium_memzero(decoded,sizeof(decoded));
         return 1;
     }

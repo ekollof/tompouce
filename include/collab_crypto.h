@@ -115,6 +115,12 @@ int ccr_eval_parse(const char *text, size_t len, int *slot, uint64_t *seq,
 char *ccr_profile_json(const char *nick, const char *color_or_null);
 int ccr_profile_parse(const char *text, size_t len, char *nick,
     size_t nickcap, char *color, size_t colorcap);
+/* Slider record JSON: {"v":1,"site":N,"value":V,"at_cycle":[n,d]}.
+   Site is a slot-relative byte offset; at_cycle uses the protocol's
+   rational-safe cycle pair. */
+char *ccr_slider_json(int site, double value, uint64_t num, unsigned den);
+int ccr_slider_parse(const char *text, size_t len, int *site, double *value,
+    uint64_t *num, unsigned *den);
 /* Short fingerprint for member lists: first 10 bytes of SHA-256(pk) as
    16 lowercase base32 chars (plus NUL). */
 void ccr_fingerprint(const uint8_t pk[CCR_PK_BYTES], char out[17]);

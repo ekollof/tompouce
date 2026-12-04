@@ -1503,9 +1503,10 @@ static void handle_sealed_relay(DirectorSession *s, const CpMsg *msg,
     out=cJSON_CreateObject();
     if (!out) return;
     cJSON_AddStringToObject(out,"t",type);
-    if (!strcmp(type,"slider"))
+    if (!strcmp(type,"slider")) {
         cJSON_AddNumberToObject(out,"slot",(double)slot);
-    else
+        cJSON_AddNumberToObject(out,"author",(double)s->member->id);
+    } else
         cJSON_AddNumberToObject(out,"from",(double)s->member->id);
     cJSON_AddStringToObject(out,"enc",enc);
     text=json_print(out);

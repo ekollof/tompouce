@@ -1510,10 +1510,17 @@ same choice Flok makes (`EvalMessage.body`, §16).
 - **Live sliders.** `slider()` nudges change query-time values without
   re-evaluating (`docs/javascript.md`), which would diverge across clients.
   In collab:
-  - Phase 2: a nudge in a slot I own also rewrites the literal (that already
-    happens) and is broadcast as a `slider` message with `at_cycle`
-    quantized to the room quantum (§8.7), or to 1/8 cycle when the room is
-    `live`, under cap `sliders`.
+  - Phase 2 (implemented): a nudge in a slot I own rewrites the evaluated
+    literal and broadcasts a sealed type-6 `slider` record with `site`
+    (slot-relative source byte), `value` and a rational `at_cycle`. The
+    instant uses the live 1/8-cycle grid or the room quantum, with the
+    same lead as an eval (§8.7). Every client queues the signed record
+    and changes the query-time slider bank at that cycle, splitting the
+    50 ms scheduling window, without re-evaluating the program. The author
+    gets the same treatment; the UI shows the change once the cycle lands.
+    Receivers re-check the director-supplied author, slot ACL, epoch and
+    activation window before queueing; the director relays plaintext
+    records in public lobbies (§18.4) without key material.
   - Phase 1: sliders are local-only, and the console warns about it.
 - **MIDI input, CC, `midin` and keys** are per machine and therefore diverge.
   This is documented as a known divergence. MIDI-in-driven room patterns

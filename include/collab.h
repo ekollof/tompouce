@@ -134,6 +134,11 @@ int collab_reconnect(char *err, size_t errlen);
    assigns eval_seq/at_cycle and broadcasts; the sender applies its own
    broadcast like everyone else. */
 int collab_eval_send(int slot, const char *body, char *err, size_t errlen);
+/* Shared room slider (§9.4): seals {site,value,at_cycle} for slot, queues it
+   locally and broadcasts it. Receivers apply the value at that cycle without
+   re-evaluating. Returns nonzero when queued and sent. */
+int collab_slider_send(int slot, int site, double value, char *err,
+    size_t errlen);
 /* Shared-document typing sync (§9): stages a local edit in the slot's
    Y.Doc (byte offsets into UTF-8 text) and, when connected, broadcasts it
    as a sealed kind=1 frame. Returns nonzero when the local edit is
@@ -468,6 +473,10 @@ static inline int collab_reconnect(char *err, size_t errlen) {
 static inline int collab_eval_send(int slot, const char *body, char *err,
     size_t errlen) {
     (void)slot; (void)body; (void)err; (void)errlen; return 0;
+}
+static inline int collab_slider_send(int slot, int site, double value,
+    char *err, size_t errlen) {
+    (void)slot; (void)site; (void)value; (void)err; (void)errlen; return 0;
 }
 static inline int collab_poll(int timeout_ms) {
     (void)timeout_ms; return 0;

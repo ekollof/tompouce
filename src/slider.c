@@ -144,36 +144,79 @@ static int info_locked(SliderBank *bank, int i, double *v, double *mn, double *m
     return 1;
 }
 
-static int nudge_locked(int i, int dir) {
-    if (i < 0 || i >= active_bank->n || !active_bank->slots[i].live || dir == 0) return 0;
-    Sld *s=&active_bank->slots[i];
+int slider_bank_source_offset(SliderBank *bank, int index) {
+    pthread_mutex_lock(&slider_lock);
+    int offset=index>=0 && bank && index<bank->n?bank->slots[index].offset:-1;
+    pthread_mutex_unlock(&slider_lock);
+    return offset;
+}
+
+int slider_bank_find_site(SliderBank *bank, int offset) {
+    int index=-1;
+    if (offset<0) return -1;
+    pthread_mutex_lock(&slider_lock);
+    if (bank) {
+        for (index=0;index<bank->n;index++) {
+            if (bank->slots[index].live && bank->slots[index].offset==offset)
+                break;
+        }
+        if (index>=bank->n) index=-1;
+    }
+    pthread_mutex_unlock(&slider_lock);
+    return index;
+}
+
+static double clamped_locked(const Sld *s, double value) {
+    double steps=(value-s->min)/s->step;
+    if (isfinite(steps)) value=s->min+round(steps)*s->step;
+    if (value<s->min) value=s->min;
+    if (value>s->max) value=s->max;
+    return value;
+}
+
+static int nudge_bank_locked(SliderBank *bank, int i, int dir, int apply,
+    double *out) {
+    if (!bank || i<0 || i>=bank->n || !bank->slots[i].live || dir==0) return 0;
+    Sld *s=&bank->slots[i];
     double current=fmax(s->min,fmin(s->max,s->value));
     double position=round((current-s->min)/s->step);
-    double v = s->min+(position+(dir>0?1:-1))*s->step;
-    if (v < s->min) v = s->min;
-    if (v > s->max) v = s->max;
-    if (v == s->value) return 0;
-    s->value = v;
-    if (++sl_revision==0) sl_revision=1;
+    double value=s->min+(position+(dir>0?1:-1))*s->step;
+    if (value<s->min) value=s->min;
+    if (value>s->max) value=s->max;
+    if (out) *out=value;
+    if (value==s->value) return 0;
+    if (apply) {
+        s->value=value;
+        if (++sl_revision==0) sl_revision=1;
+    }
     return 1;
 }
 
-static int set_locked(int i, double value) {
-    if (i < 0 || i >= active_bank->n || !active_bank->slots[i].live || !isfinite(value)) return 0;
-    Sld *s = &active_bank->slots[i];
-    double steps = (value - s->min) / s->step;
-    if (isfinite(steps)) value = s->min + round(steps) * s->step;
-    if (value < s->min) value = s->min;
-    if (value > s->max) value = s->max;
-    if (value == s->value) return 0;
-    s->value = value;
-    if (++sl_revision==0) sl_revision=1;
+static int set_bank_locked(SliderBank *bank, int i, double value, int apply,
+    double *out) {
+    if (!bank || i<0 || i>=bank->n || !bank->slots[i].live || !isfinite(value))
+        return 0;
+    Sld *s=&bank->slots[i];
+    value=clamped_locked(s,value);
+    if (out) *out=value;
+    if (value==s->value) return 0;
+    if (apply) {
+        s->value=value;
+        if (++sl_revision==0) sl_revision=1;
+    }
     return 1;
 }
 
 int slider_info(int i, double *v, double *mn, double *mx, double *st) {
     pthread_mutex_lock(&slider_lock);
     int result = info_locked(active_bank,i, v, mn, mx, st);
+    pthread_mutex_unlock(&slider_lock);
+    return result;
+}
+
+int slider_bank_set(SliderBank *bank, int index, double value) {
+    pthread_mutex_lock(&slider_lock);
+    int result=set_bank_locked(bank,index,value,1,NULL);
     pthread_mutex_unlock(&slider_lock);
     return result;
 }
@@ -186,14 +229,28 @@ int slider_bank_read(SliderBank *bank, int index, double *value) {
 
 int slider_nudge(int i, int dir) {
     pthread_mutex_lock(&slider_lock);
-    int result = nudge_locked(i, dir);
+    int result = nudge_bank_locked(active_bank,i,dir,1,NULL);
     pthread_mutex_unlock(&slider_lock);
     return result;
 }
 
 int slider_set(int i, double value) {
     pthread_mutex_lock(&slider_lock);
-    int result = set_locked(i, value);
+    int result = set_bank_locked(active_bank,i,value,1,NULL);
+    pthread_mutex_unlock(&slider_lock);
+    return result;
+}
+
+int slider_nudge_peek(int i, int dir, double *value) {
+    pthread_mutex_lock(&slider_lock);
+    int result = nudge_bank_locked(active_bank,i,dir,0,value);
+    pthread_mutex_unlock(&slider_lock);
+    return result;
+}
+
+int slider_set_peek(int i, double value, double *out) {
+    pthread_mutex_lock(&slider_lock);
+    int result = set_bank_locked(active_bank,i,value,0,out);
     pthread_mutex_unlock(&slider_lock);
     return result;
 }

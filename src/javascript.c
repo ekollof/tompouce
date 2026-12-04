@@ -1516,6 +1516,49 @@ int javascript_matches(const JsProgram *p, const char *code) {
     return p && code && !strcmp(p->source,code);
 }
 
+int javascript_slider_site(const JsProgram *p, int index, int *slot,
+    int *site) {
+    int offset;
+    if (!p || !p->source || !slot || !site || index<0) return 0;
+    offset=slider_bank_source_offset(p->sliders,index);
+    if (offset<0) return 0;
+    if (p->nslots<=0) {
+        *slot=0; *site=offset;
+        return 1;
+    }
+    for (int i=0;i<p->nslots;i++) {
+        int base=utf8_offset(p->source,p->slot_bases[i]);
+        int next=i+1<p->nslots?utf8_offset(p->source,p->slot_bases[i+1]):
+            (int)strlen(p->source);
+        if (offset>=base && offset<next) {
+            *slot=p->slot_ids[i]; *site=offset-base;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int javascript_slider_set(JsProgram *p, int slot, int site, double value) {
+    int absolute=-1;
+    if (!p || !p->source || site<0 || !isfinite(value)) return 0;
+    if (p->nslots<=0) {
+        if (slot!=0) return 0;
+        absolute=site;
+    } else {
+        for (int i=0;i<p->nslots;i++) {
+            if (p->slot_ids[i]!=slot) continue;
+            int base=utf8_offset(p->source,p->slot_bases[i]);
+            int next=i+1<p->nslots?utf8_offset(p->source,p->slot_bases[i+1]):
+                (int)strlen(p->source);
+            if (site<next-base) absolute=base+site;
+            break;
+        }
+    }
+    if (absolute<0) return 0;
+    int index=slider_bank_find_site(p->sliders,absolute);
+    return index>=0 && slider_bank_set(p->sliders,index,value);
+}
+
 unsigned javascript_scope_mask(const JsProgram *p, int offset, int kind) {
     if (!p) return 0;
     unsigned mask = 0;

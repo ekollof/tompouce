@@ -291,7 +291,22 @@ static int raw_recv_frame(RawClient *c, uint8_t **out, size_t *outlen,
 }
 /* One complete text frame (binary frames skipped); NULL on timeout. */
 static int raw_answer_ping(RawClient *c, cJSON *obj);
-static cJSON *raw_recv(RawClient *c, int timeout_ms) {
+/* Frames consumed while looking for a specific message are pushed back so
+   later strict expectations still see them in order. */
+static cJSON *flow_saved[64];
+static int flow_saved_n;
+static void flow_save(cJSON *obj) {
+    if (flow_saved_n<64) flow_saved[flow_saved_n++]=obj;
+    else cJSON_Delete(obj);
+}
+static cJSON *raw_recv_inner(RawClient *c, int timeout_ms, int use_saved) {
+    if (use_saved && flow_saved_n>0) {
+        cJSON *saved=flow_saved[0];
+        memmove(flow_saved,flow_saved+1,
+            (size_t)(flow_saved_n-1)*sizeof(*flow_saved));
+        flow_saved_n--;
+        return saved;
+    }
     /* Spontaneous director ping_req frames arrive every ~2 s per member.
        Answer the echo (like the real client) and keep waiting within the
        caller's total deadline, so strict drains never trip over them. */
@@ -320,6 +335,12 @@ static cJSON *raw_recv(RawClient *c, int timeout_ms) {
         }
         return obj;
     }
+}
+static cJSON *raw_recv(RawClient *c, int timeout_ms) {
+    return raw_recv_inner(c,timeout_ms,1);
+}
+static cJSON *raw_recv_fresh(RawClient *c, int timeout_ms) {
+    return raw_recv_inner(c,timeout_ms,0);
 }
 static void raw_send_json(RawClient *c, cJSON *obj) {
     char *text=cJSON_PrintUnformatted(obj);
@@ -405,6 +426,17 @@ static cJSON *raw_expect(RawClient *c, const char *want, int timeout_ms,
                 cJSON_Delete(obj);
                 skips++;
                 continue;
+            }
+            if (strcmp(want,"error") && cJSON_IsString(type) &&
+                !strcmp(type->valuestring,"error")) {
+                const cJSON *code=cJSON_GetObjectItemCaseSensitive(obj,
+                    "code");
+                if (cJSON_IsString(code) && !strcmp(code->valuestring,"rate") &&
+                    skips<20) {
+                    cJSON_Delete(obj);
+                    skips++;
+                    continue;
+                }
             }
             {
                 fprintf(stderr,"expected %s, got another message (line %d)\n",
@@ -953,7 +985,7 @@ int main(void) {
     CHECK(collab_member_count()==1,"alice alone");
     CHECK(collab_self_id()==1,"alice is member 1");
     /* Alice's own eval comes back through the director and stages. */
-    CHECK(collab_eval_send(0,"$: note(62).s('sine')",err,sizeof(err)),
+    CHECK(collab_eval_send(0,"$: note(62).s('sine').gain(slider(.5,0,1,.1))",err,sizeof(err)),
         "alice eval send");
     {
         int tries;
@@ -994,6 +1026,91 @@ int main(void) {
         CHECK(collab_member_count()==2,"two members");
         CHECK(!collab_member_nick(2,nick,sizeof(nick)),"fallback nick");
         CHECK(!strcmp(nick,"member-2"),"fallback text");
+        /* Live sliders (§9.4): Alice's signed record reaches Bob with the
+           director-supplied author, and Bob's reply is queued locally. */
+        {
+            int slot=0, site=-1, have, tries, got=0, psite=-1;
+            double rv=0, rc=0, pvalue=0;
+            uint64_t num=0;
+            unsigned den=8;
+            char err[256]="";
+            for (tries=0;tries<50 && !collab_clock_have_fit();tries++)
+                CHECK(collab_poll(1000)>=0,"slider fit poll");
+            CHECK(collab_clock_have_fit(),"slider clock fit");
+            pthread_mutex_lock(&tracks_lock);
+            have=track_count==1 && tracks[0].javascript &&
+                javascript_slider_site(tracks[0].javascript,0,&slot,&site);
+            pthread_mutex_unlock(&tracks_lock);
+            CHECK(have && slot==0 && site>=0,"alice slider site");
+            CHECK(collab_slider_send(0,site,0.9,err,sizeof(err)),err);
+            CHECK(scheduler_slider_pending(0,site,&rv,&rc),
+                "alice slider queued locally");
+            for (tries=0;tries<100 && !got;tries++) {
+                cJSON *fr=raw_recv_fresh(&bob,1000);
+                const cJSON *type, *author, *slot_item, *enc_item;
+                uint8_t *raw=NULL, *plain=NULL;
+                size_t rawlen=0, plainlen=0, b64len;
+                if (!fr) continue;
+                type=cJSON_GetObjectItemCaseSensitive(fr,"t");
+                if (!cJSON_IsString(type) ||
+                    strcmp(type->valuestring,"slider")) {
+                    flow_save(fr);
+                    continue;
+                }
+                author=cJSON_GetObjectItemCaseSensitive(fr,"author");
+                slot_item=cJSON_GetObjectItemCaseSensitive(fr,"slot");
+                enc_item=cJSON_GetObjectItemCaseSensitive(fr,"enc");
+                CHECK(cJSON_IsNumber(author) && author->valuedouble==1,
+                    "director relays slider author");
+                CHECK(cJSON_IsNumber(slot_item) && slot_item->valuedouble==0,
+                    "slider slot");
+                CHECK(cJSON_IsString(enc_item) && enc_item->valuestring,
+                    "slider enc");
+                b64len=strlen(enc_item->valuestring);
+                raw=malloc(b64len*3/4+4);
+                CHECK(raw!=NULL,"slider raw alloc");
+                CHECK(cp_b64_decode(enc_item->valuestring,raw,b64len*3/4+4,
+                    &rawlen),"slider b64");
+                CHECK(ccr_open_ctrl_typed(bob_sub,TEST_ROOM,0,
+                    CCR_CTRL_SLIDER,0,alice_pk,raw,rawlen,&plain,&plainlen,
+                    NULL,NULL,NULL)==1,"slider seal verifies");
+                free(raw);
+                CHECK(ccr_slider_parse((const char *)plain,plainlen,&psite,
+                    &pvalue,&num,&den),"slider record parses");
+                CHECK(psite==site && pvalue==0.9,"slider site and value");
+                free(plain);
+                got=1;
+                cJSON_Delete(fr);
+            }
+            CHECK(got,"alice slider relayed to bob");
+            {
+                char *json=ccr_slider_json(site,0.7,num,den);
+                uint8_t *enc=NULL;
+                size_t enclen=0;
+                char b64[1024];
+                cJSON *req=cJSON_CreateObject();
+                CHECK(json!=NULL,"bob slider json");
+                CHECK(ccr_seal_ctrl(bob_sub,TEST_ROOM,0,CCR_CTRL_SLIDER,0,
+                    bob_pk,bob_sk,(const uint8_t *)json,strlen(json),&enc,
+                    &enclen),"bob slider seal");
+                free(json);
+                CHECK(cp_b64_encode(enc,enclen,b64,sizeof(b64))>0,
+                    "bob slider b64");
+                sodium_memzero(enc,enclen);
+                free(enc);
+                cJSON_AddStringToObject(req,"t","slider");
+                cJSON_AddNumberToObject(req,"slot",0);
+                cJSON_AddStringToObject(req,"enc",b64);
+                raw_send_json(&bob,req);
+                cJSON_Delete(req);
+            }
+            for (tries=0;tries<50;tries++)
+                CHECK(collab_poll(1000)>=0,"bob slider poll");
+            CHECK(scheduler_slider_pending(0,site,&rv,&rc),
+                "bob slider queued");
+            CHECK(rv==0.7,"bob slider value");
+            CHECK(fabs(rc-(double)num/(double)den)<1e-9,"bob slider cycle");
+        }
     }
     /* Sealed bank digests (§11.2): Alice announced hers on join and
        re-announced when Bob joined; Bob verifies the seal against her

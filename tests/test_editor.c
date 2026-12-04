@@ -8,6 +8,13 @@
 static int scheduler_starts;
 void editor_test_scheduler_start(void) { scheduler_starts++; }
 
+static int apply_delta_text(const char *json) {
+    cJSON *ops=cJSON_Parse(json);
+    int ok=ops && editor_apply_delta(ops);
+    cJSON_Delete(ops);
+    return ok;
+}
+
 static void test_reference_browser(void) {
     assert(replace_code_with("note(60).gain(0)"));
     assert(track_load_from_code("note(60).gain(0)"));
@@ -617,7 +624,7 @@ static void test_shared_document_editing(void) {
     cur_line=0;
     cur_col=1;
     sel_active=0;
-    if (!editor_apply_delta_json(
+    if (!apply_delta_text(
         "[{\"retain\":1},{\"insert\":\"X\"},{\"retain\":1},"
         "{\"delete\":1},{\"insert\":\"Y\"}]")) {
         fprintf(stderr,"remote delta failed: %s\n",status_msg);
@@ -627,7 +634,7 @@ static void test_shared_document_editing(void) {
     assert(content && !strcmp(content,"aXbYd"));
     free(content);
     content=NULL;
-    assert(!editor_apply_delta_json(
+    assert(!apply_delta_text(
         "[{\"insert\":\"bad\"},{\"delete\":999}]"));
     content=editor_content();
     assert(content && !strcmp(content,"aXbYd"));

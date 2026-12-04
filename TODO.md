@@ -1443,7 +1443,16 @@ green, docs updated. Milestones map to brief §19 phases.
       and read-only guards; `test_collab_flow` covers public Yjs undo/redo.
       Focused editor/collab/TLS suite: 14/14; `test-security` and
       `test-security-sanitize` pass; `WITH_COLLAB=OFF` builds cleanly.
-- [ ] Slider events (cap `sliders`; quantization needs the M4 clock).
+- [x] Slider events (cap `sliders`) (§9.4): sealed type-6 records carry the
+      slot-relative source site, value and a rational `at_cycle` computed
+      with the eval lead and a 1/8-cycle grid when live, room quantum
+      otherwise. The generator applies them to the query-time bank at that
+      cycle with window splitting; no program re-evaluation. Author and
+      receiver checks include verified member, slot ACL, epoch, finite
+      bounded values and a bounded activation window. Director relays
+      `author`; lobbies use plaintext records by design. Covered by crypto codec
+      round-trip/rejection cases, the scheduler cycle-boundary regression,
+      and a live director flow with both slider directions.
 - [ ] Acceptance: brief §19 Phase 2 list (listener cannot write, ghost member
       detected, single-use invites, kick → rekey, 10-minute fuzz clean).
 

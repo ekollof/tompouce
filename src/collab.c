@@ -9,6 +9,7 @@
 #include "websamp.h"
 #include "common.h"
 #include "javascript.h"
+#include "scheduler.h"
 #include "track.h"
 #include "audio.h"
 #include "audio_output.h"
@@ -562,6 +563,7 @@ static int collab_hello(CollabTransport *ct, char *err, size_t errlen) {
     cJSON_AddStringToObject(client,"name","tompouce");
     cJSON_AddStringToObject(client,"version",COLLAB_CLIENT_VERSION);
     cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
+    cJSON_AddItemToArray(caps,cJSON_CreateString("sliders"));
     cJSON_AddItemToObject(hello,"caps",caps);
     caps=NULL;
     text=cJSON_PrintUnformatted(hello);
@@ -2054,6 +2056,7 @@ static void collab_session_reset(void) {
     collab_staged_us=0;
     collab_staged_cps=0.0;
     collab_max_delay_ms=-1.0;
+    scheduler_slider_clear();
     /* NOTE: per-slot author seqs, high-water marks and last applied eval
        survive here on purpose: they belong to an ongoing membership and
        must span transport drops (§10.4). join_inner clears them when the
@@ -4601,6 +4604,104 @@ static int collab_handle_eval(cJSON *obj) {
     if (applied) collab_send_ack(seq);
     return 1;
 }
+/* Slider activation (§9.4): the same lead as an eval, quantized to the room
+   quantum or 1/8 cycle while live. The signed pair is exact on every client. */
+static int collab_slider_target(double *cycle, uint64_t *num, unsigned *den) {
+    double room_now=0.0, cps, lead_ms, target, q, d;
+    uint64_t qnum=0;
+    unsigned qden=1;
+    if (!cycle || !num || !den) return 0;
+    if (!collab_room_cycle_now(&room_now) || !isfinite(room_now)) return 0;
+    cps=collab_room_cps_now();
+    if (!(cps>0) || !isfinite(cps)) return 0;
+    lead_ms=collab_clock_max_delay_ms();
+    if (!(lead_ms>=0)) lead_ms=0.0;
+    lead_ms+=350.0;
+    if (lead_ms<250.0) lead_ms=250.0;
+    if (lead_ms>1000.0) lead_ms=1000.0;
+    if (!collab_room_quantum(&qnum,&qden) || !qden) { qnum=0; qden=1; }
+    q=qnum==0?0.125:(double)qnum/(double)qden;
+    if (!(q>0) || !isfinite(q)) return 0;
+    target=ceil((room_now+lead_ms/1000.0*cps)/q-1e-9)*q;
+    if (!isfinite(target) || target<0) return 0;
+    d=qnum==0?8.0:(double)qden;
+    if (!(d==1 || d==2 || d==4 || d==8 || d==16 || d==32 || d==64)) return 0;
+    if (target*d>9007199254740992.0) return 0;
+    *num=(uint64_t)(target*d+0.5);
+    *den=(unsigned)d;
+    *cycle=target;
+    return 1;
+}
+/* Reject slider instants a room could not have signed from this clock: a
+   stale replay, a far-future cycle, or an off-grid value. */
+static int collab_slider_accept(double at_cycle) {
+    double room_now=0.0, cps, q, lead_ms;
+    uint64_t qnum=0;
+    unsigned qden=1;
+    if (!isfinite(at_cycle) || at_cycle<0) return 0;
+    if (!collab_room_cycle_now(&room_now) || !isfinite(room_now)) return 0;
+    cps=collab_room_cps_now();
+    if (!(cps>0) || !isfinite(cps)) return 0;
+    if (!collab_room_quantum(&qnum,&qden) || !qden) { qnum=0; qden=1; }
+    q=qnum==0?0.125:(double)qnum/(double)qden;
+    if (!(q>0) || fabs(at_cycle/q-round(at_cycle/q))>1e-6) return 0;
+    lead_ms=collab_clock_max_delay_ms();
+    if (!(lead_ms>=0)) lead_ms=0.0;
+    lead_ms+=350.0;
+    if (lead_ms<250.0) lead_ms=250.0;
+    if (lead_ms>1000.0) lead_ms=1000.0;
+    if (at_cycle<room_now-0.5) return 0;
+    if (at_cycle>room_now+(lead_ms/1000.0+2.0)*cps+q) return 0;
+    return 1;
+}
+static int collab_handle_slider(cJSON *obj) {
+    uint32_t slot32=0, author32=0;
+    const char *enc=NULL;
+    int slot, at, site=-1, rc;
+    double value=0.0, at_cycle;
+    uint64_t num=0;
+    unsigned den=1;
+    uint8_t *raw=NULL, *plain=NULL;
+    size_t rawlen=0, plainlen=0, b64len;
+    if (!cp_get_u32(obj,"slot",&slot32) || slot32>=CP_SLOTS_MAX) return 1;
+    if (!cp_get_u32(obj,"author",&author32)) return 1;
+    if (!cp_get_string(obj,"enc",&enc,4096) || !enc) return 1;
+    slot=(int)slot32;
+    at=collab_member_find(author32);
+    if (at<0 || !collab_members[at].verified) return 1;
+    if (!collab_author_may_write(author32,slot)) return 1;
+    b64len=strlen(enc);
+    raw=malloc(b64len*3/4+4);
+    if (!raw) return 1;
+    if (!cp_b64_decode(enc,raw,b64len*3/4+4,&rawlen)) {
+        free(raw);
+        return 1;
+    }
+    if (collab_lobby_mode) {
+        /* Public lobby (§18.4): no room key, so the record travels as
+           base64 JSON in the same opaquely-relayed field. */
+        plain=raw; plainlen=rawlen; raw=NULL;
+    } else if ((rc=ccr_open_ctrl_typed(collab_sub_ctrl,collab_roomid,
+            collab_key_epoch_value,CCR_CTRL_SLIDER,(uint16_t)slot,
+            collab_members[at].pk,raw,rawlen,&plain,&plainlen,NULL,NULL,
+            NULL))!=1) {
+        free(raw);
+        free(plain);
+        return 1;
+    } else free(raw);
+    if (!ccr_slider_parse((const char *)plain,plainlen,&site,&value,&num,
+            &den)) {
+        sodium_memzero(plain,plainlen);
+        free(plain);
+        return 1;
+    }
+    sodium_memzero(plain,plainlen);
+    free(plain);
+    at_cycle=(double)num/(double)den;
+    if (!collab_slider_accept(at_cycle)) return 1;
+    (void)scheduler_slider_queue(slot,site,value,at_cycle);
+    return 1;
+}
 /* --- frame dispatch (shared by poll and the join drain) --- */
 /* Returns 1 handled, -1 fatal (caller disconnects). */
 /* --- key rotation (§14.6) --- */
@@ -4774,6 +4875,7 @@ static int collab_handle_text(cJSON *obj) {
     const cJSON *type=cJSON_GetObjectItemCaseSensitive(obj,"t");
     const char *name=cJSON_IsString(type)?type->valuestring:"";
     if (!strcmp(name,"eval")) return collab_handle_eval(obj);
+    if (!strcmp(name,"slider")) return collab_handle_slider(obj);
     if (!strcmp(name,"rekey")) return collab_handle_rekey(obj);
     if (!strcmp(name,"sealed_msg")) return collab_handle_sealed_msg(obj);
     if (!strcmp(name,"member_joined") || !strcmp(name,"member_updated")) {
@@ -5592,6 +5694,7 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
             collab_staged_cps=cps;
         }
         pthread_mutex_unlock(&collab_clock_lock);
+        scheduler_slider_clear();
     }
     if (!cd_is_open() && !cd_open(err,errlen)) {
         cJSON_Delete(joined);
@@ -6110,6 +6213,88 @@ int collab_eval_send(int slot, const char *body, char *err, size_t errlen) {
     ok=collab_send_json(req);
     cJSON_Delete(req);
     if (!ok) collab_fail(err,errlen,"collab: eval_req send failed");
+    return ok;
+}
+int collab_slider_send(int slot, int site, double value, char *err,
+    size_t errlen) {
+    char *json=NULL, *b64=NULL;
+    uint8_t *enc=NULL;
+    size_t enclen=0;
+    cJSON *req=NULL;
+    uint64_t num=0;
+    unsigned den=1;
+    double cycle=0.0;
+    int ok;
+    if (!collab_transport || !collab_joined_flag ||
+        (!collab_have_roomkey && !collab_lobby_mode) ||
+        !collab_have_keys) {
+        collab_fail(err,errlen,"collab: join a room first");
+        return 0;
+    }
+    if (slot<0 || slot>=CP_SLOTS_MAX || site<0 || !isfinite(value)) {
+        collab_fail(err,errlen,"collab: bad slider target");
+        return 0;
+    }
+    if (!collab_can_write(slot)) {
+        collab_fail(err,errlen,"collab: slot is not writable for you");
+        return 0;
+    }
+    if (!collab_slider_target(&cycle,&num,&den)) {
+        collab_fail(err,errlen,"collab: room clock not synced yet");
+        return 0;
+    }
+    json=ccr_slider_json(site,value,num,den);
+    if (!json) {
+        collab_fail(err,errlen,"collab: bad slider record");
+        return 0;
+    }
+    if (collab_lobby_mode) {
+        b64=collab_b64enc((const uint8_t *)json,strlen(json));
+        free(json);
+        if (!b64) {
+            collab_fail(err,errlen,"collab: out of memory");
+            return 0;
+        }
+    } else {
+        if (!ccr_seal_ctrl(collab_sub_ctrl,collab_roomid,
+                collab_key_epoch_value,CCR_CTRL_SLIDER,(uint16_t)slot,
+                collab_self_pk,collab_self_sk,(const uint8_t *)json,
+                strlen(json),&enc,&enclen)) {
+            free(json);
+            collab_fail(err,errlen,"collab: could not seal slider");
+            return 0;
+        }
+        free(json);
+        b64=collab_b64enc(enc,enclen);
+        sodium_memzero(enc,enclen);
+        free(enc);
+        if (!b64) {
+            collab_fail(err,errlen,"collab: out of memory");
+            return 0;
+        }
+    }
+    if (!scheduler_slider_queue(slot,site,value,cycle)) {
+        free(b64);
+        collab_fail(err,errlen,"collab: slider queue full");
+        return 0;
+    }
+    req=cJSON_CreateObject();
+    if (!req) {
+        scheduler_slider_cancel(slot,site,value,cycle);
+        free(b64);
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    cJSON_AddStringToObject(req,"t","slider");
+    cJSON_AddNumberToObject(req,"slot",(double)slot);
+    cJSON_AddStringToObject(req,"enc",b64);
+    free(b64);
+    ok=collab_send_json(req);
+    cJSON_Delete(req);
+    if (!ok) {
+        scheduler_slider_cancel(slot,site,value,cycle);
+        collab_fail(err,errlen,"collab: slider send failed");
+    }
     return ok;
 }
 int collab_submit_edit(int slot, size_t a_byte, size_t b_byte,

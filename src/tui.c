@@ -2604,10 +2604,8 @@ static void slider_refresh_sites(void) {
     if (tree) { slider_walk(ts_tree_root_node(tree),text,0); ts_tree_delete(tree); }
 }
 
-static int slider_write_value(int index) {
+static int slider_write_number(int index, double value) {
     slider_refresh_sites();
-    double value;
-    if (!slider_info(index,&value,NULL,NULL,NULL)) return 0;
     for (int i=0;i<slider_sites_count;i++) if (slider_sites[i].index==index) {
         char number[48]; snprintf(number,sizeof(number),"%.15g",value);
         int a=slider_sites[i].a, b=slider_sites[i].b, line=slider_sites[i].line;
@@ -2623,6 +2621,40 @@ static int slider_write_value(int index) {
     }
     return 0;
 }
+static int slider_write_value(int index) {
+    double value;
+    if (!slider_info(index,&value,NULL,NULL,NULL)) return 0;
+    return slider_write_number(index,value);
+}
+#ifdef HAVE_COLLAB
+/* A room slider nudge changes the shared query-time bank at the signed
+   cycle. The author's literal is rewritten for future evaluations, but the
+   live value is not applied early: that would desync the author from every
+   other member by the room lead. */
+static int slider_room_commit(int index, double value) {
+    int slot=0, site=0, have;
+    char err[256]="";
+    pthread_mutex_lock(&tracks_lock);
+    {
+        JsProgram *program=track_count==1?tracks[0].javascript:NULL;
+        have=program && javascript_slider_site(program,index,&slot,&site);
+    }
+    pthread_mutex_unlock(&tracks_lock);
+    if (!have || !collab_editor_can_write(slot)) {
+        snprintf(status_msg,sizeof(status_msg),
+            "slider %d is read-only in this room",index+1);
+        return 0;
+    }
+    if (!collab_slider_send(slot,site,value,err,sizeof(err))) {
+        snprintf(status_msg,sizeof(status_msg),"%s",err);
+        return 0;
+    }
+    (void)slider_write_number(index,value);
+    snprintf(status_msg,sizeof(status_msg),"slider %d queued = %.3g",
+        index+1,value);
+    return 1;
+}
+#endif
 
 static int slider_on_line(int line, int col) {
     slider_refresh_sites();
@@ -6381,6 +6413,13 @@ static void read_mouse(void) {
             double t = (mouse_x - (mid - 17)) / 9.0;
             if (t < 0) t = 0;
             if (t > 1) t = 1;
+#ifdef HAVE_COLLAB
+            if (collab_joined()) {
+                double next=0;
+                if (slider_set_peek(mouse_slider, lo+(hi-lo)*t, &next))
+                    (void)slider_room_commit(mouse_slider,next);
+            } else
+#endif
             if (slider_set(mouse_slider, lo + (hi - lo) * t)) {
                 (void)slider_write_value(mouse_slider);
                 double value;
@@ -6913,7 +6952,20 @@ void tui_run(void) {
                 snprintf(status_msg, sizeof(status_msg), "no slider in this buffer");
             } else if (i<0) {
                 snprintf(status_msg,sizeof(status_msg),"no evaluated slider at cursor (F5 activates new controls)");
+#ifdef HAVE_COLLAB
+            } else if (collab_joined()) {
+                int dir=ch==2002?1:-1;
+                double next=0;
+                if (!slider_nudge_peek(i,dir,&next)) {
+                    double v=0;
+                    slider_info(i,&v,NULL,NULL,NULL);
+                    snprintf(status_msg,sizeof(status_msg),
+                        "slider %d stays %.3g",i+1,v);
+                } else (void)slider_room_commit(i,next);
             } else if (!slider_nudge(i, ch == 2002 ? 1 : -1)) {
+#else
+            } else if (!slider_nudge(i, ch == 2002 ? 1 : -1)) {
+#endif
                 double v = 0;
                 slider_info(i, &v, NULL, NULL, NULL);
                 snprintf(status_msg, sizeof(status_msg), "slider %d stays %.3g", i + 1, v);

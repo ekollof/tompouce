@@ -52,6 +52,11 @@ const char *javascript_engine_name(void);
 /* Publish controls only after a successful program load. Failed compiles keep
    the currently playing program's live values and UI bindings intact. */
 void javascript_activate_sliders(JsProgram *program);
+/* Map a live slider index to its room slot and slot-relative byte site, or
+   apply a signed room value to that site without re-evaluating. */
+int javascript_slider_site(const JsProgram *program, int index, int *slot,
+    int *site);
+int javascript_slider_set(JsProgram *program, int slot, int site, double value);
 const char *javascript_source(const JsProgram *program);
 /* Owned JSON arrays. Generator queries run outside tracks_lock. */
 cJSON *javascript_query(JsProgram *program, double begin, double end);

@@ -41,6 +41,7 @@ static void test_update_visuals(JsProgram *program, double now, double origin,
 #include "track.h"
 #define PROG_A "$: note(\"c4*8\").s(\"sine\")"
 #define PROG_B "$: note(\"e4*8\").s(\"sine\")"
+#define PROG_SLIDER "$: note(\"c4*8\").s(\"sine\").gain(slider(.5,0,1,.1))"
 typedef struct {
     double time, freq;
 } EvKey;
@@ -255,6 +256,32 @@ int main(void) {
     assert(tracks[0].js_phase>=100.0 && tracks[0].js_phase<=100.2+1e-9);
     assert(tracks[0].js_cursor>-10.0 && tracks[0].js_cursor<1000.0);
     pthread_mutex_unlock(&tracks_lock);
+    /* Room sliders change the query-time bank at the signed cycle, not at
+       the next window, and never re-evaluate the pattern. */
+    reset(PROG_SLIDER);
+    {
+        JsProgram *active=NULL;
+        int slot=-1, site=-1, have;
+        double v=0;
+        unsigned rev;
+        pthread_mutex_lock(&tracks_lock);
+        active=tracks[0].javascript;
+        have=javascript_slider_site(active,0,&slot,&site);
+        pthread_mutex_unlock(&tracks_lock);
+        assert(have && slot==0 && site>=0);
+        assert(slider_info(0,&v,NULL,NULL,NULL) && v==.5);
+        rev=slider_revision();
+        assert(scheduler_slider_queue(slot,site,.9,0.5));
+        run_gen(100.0);
+        run_gen(100.3);
+        assert(slider_info(0,&v,NULL,NULL,NULL) && v==.5);
+        run_gen(101.0);
+        assert(slider_info(0,&v,NULL,NULL,NULL) && v==.9);
+        assert(slider_revision()!=rev);
+        pthread_mutex_lock(&tracks_lock);
+        assert(tracks[0].javascript==active);
+        pthread_mutex_unlock(&tracks_lock);
+    }
 #ifdef HAVE_COLLAB
     /* 128 frames reported with the rate inverted is 6,144,000 seconds.
        The room tick stays put, and the next pass does not re-acquire. */

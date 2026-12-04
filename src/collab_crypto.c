@@ -2,6 +2,8 @@
 #include "collab_proto.h"
 #include <cjson/cJSON.h>
 #include <sodium.h>
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -616,6 +618,69 @@ int ccr_profile_parse(const char *text, size_t len, char *nick,
         }
     } else if (color && colorcap) color[0]=0;
     snprintf(nick,nickcap,"%s",nick_item->valuestring);
+    ok=1;
+done:
+    cJSON_Delete(root);
+    return ok;
+}
+/* --- slider record (type 6) --- */
+char *ccr_slider_json(int site, double value, uint64_t num, unsigned den) {
+    cJSON *root=NULL, *cycle=NULL;
+    char *text=NULL;
+    if (site<0 || site>INT_MAX || !isfinite(value) ||
+        num>9007199254740992ULL ||
+        (den!=1 && den!=2 && den!=4 && den!=8 && den!=16 && den!=32 &&
+            den!=64)) return NULL;
+    root=cJSON_CreateObject();
+    cycle=cJSON_CreateArray();
+    if (!root || !cycle) goto done;
+    if (!cJSON_AddNumberToObject(root,"v",1) ||
+        !cJSON_AddNumberToObject(root,"site",site) ||
+        !cJSON_AddNumberToObject(root,"value",value)) goto done;
+    if (!cJSON_AddItemToObject(root,"at_cycle",cycle)) goto done;
+    cycle=NULL;
+    {
+        cJSON *pair=cJSON_GetObjectItemCaseSensitive(root,"at_cycle");
+        if (!cJSON_AddItemToArray(pair,cJSON_CreateNumber((double)num)) ||
+            !cJSON_AddItemToArray(pair,cJSON_CreateNumber(den))) goto done;
+    }
+    text=cJSON_PrintUnformatted(root);
+done:
+    if (cycle) cJSON_Delete(cycle);
+    cJSON_Delete(root);
+    return text;
+}
+
+int ccr_slider_parse(const char *text, size_t len, int *site, double *value,
+    uint64_t *num, unsigned *den) {
+    cJSON *root=NULL;
+    const cJSON *version, *site_item, *value_item, *cycle, *n, *d;
+    double sv, vv, nv, dv;
+    int ok=0;
+    if (!text || !len || len>512 || !site || !value || !num || !den) return 0;
+    root=cJSON_ParseWithLength(text,len);
+    if (!root) return 0;
+    version=cJSON_GetObjectItemCaseSensitive(root,"v");
+    site_item=cJSON_GetObjectItemCaseSensitive(root,"site");
+    value_item=cJSON_GetObjectItemCaseSensitive(root,"value");
+    cycle=cJSON_GetObjectItemCaseSensitive(root,"at_cycle");
+    if (!cJSON_IsNumber(version) || version->valuedouble!=1) goto done;
+    if (!cJSON_IsNumber(site_item)) goto done;
+    sv=site_item->valuedouble;
+    if (sv<0 || sv>INT_MAX || sv!=(double)(int)sv) goto done;
+    if (!cJSON_IsNumber(value_item)) goto done;
+    vv=value_item->valuedouble;
+    if (!isfinite(vv)) goto done;
+    if (!cJSON_IsArray(cycle) || cJSON_GetArraySize(cycle)!=2) goto done;
+    n=cJSON_GetArrayItem(cycle,0);
+    d=cJSON_GetArrayItem(cycle,1);
+    if (!cJSON_IsNumber(n) || !cJSON_IsNumber(d)) goto done;
+    nv=n->valuedouble; dv=d->valuedouble;
+    if (nv<0 || nv>9007199254740992.0 ||
+        nv!=(double)(uint64_t)nv) goto done;
+    if (!(dv==1 || dv==2 || dv==4 || dv==8 || dv==16 || dv==32 || dv==64))
+        goto done;
+    *site=(int)sv; *value=vv; *num=(uint64_t)nv; *den=(unsigned)dv;
     ok=1;
 done:
     cJSON_Delete(root);

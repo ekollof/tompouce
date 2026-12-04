@@ -38,6 +38,14 @@ extern double scheduler_start_time;
    of the most recent one (0 when none yet). For F4 and /collab status. */
 void scheduler_collab_reanchor_stats(unsigned long long *count,
     double *last_ms);
+/* Room slider events (§9.4): cycle-ordered, applied to the active program's
+   slider bank at the signed cycle without re-evaluating. Bounded queue;
+   returns 0 when full or the input is invalid. */
+int scheduler_slider_queue(int slot, int site, double value, double at_cycle);
+void scheduler_slider_cancel(int slot, int site, double value, double at_cycle);
+void scheduler_slider_clear(void);
+/* Diagnostics: 1 when a queued event for slot/site exists. */
+int scheduler_slider_pending(int slot, int site, double *value, double *cycle);
 
 #define NOTE_HIST_N 256
 typedef struct {

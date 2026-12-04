@@ -7,6 +7,7 @@
 #include "collab_crypto.h"
 #include "collab_proto.h"
 #include <assert.h>
+#include <math.h>
 #include <sodium.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -370,6 +371,31 @@ static void test_records(void) {
         color,sizeof(color)));
     assert(!ccr_profile_parse("{\"v\":1}",9,nick,sizeof(nick),color,
         sizeof(color)));
+    {
+        int site=-1;
+        double value=0;
+        uint64_t num=0;
+        unsigned den=0;
+        json=ccr_slider_json(12,0.75,513,8);
+        assert(json);
+        assert(ccr_slider_parse(json,strlen(json),&site,&value,&num,&den));
+        assert(site==12 && value==0.75 && num==513 && den==8);
+        free(json);
+        assert(!ccr_slider_json(-1,1,1,8));
+        assert(!ccr_slider_json(0,NAN,1,8));
+        assert(!ccr_slider_parse(
+            "{\"v\":1,\"site\":0,\"value\":1,\"at_cycle\":[1.5,8]}",
+            strlen("{\"v\":1,\"site\":0,\"value\":1,\"at_cycle\":[1.5,8]}"),
+            &site,&value,&num,&den));
+        assert(!ccr_slider_parse(
+            "{\"v\":1,\"site\":0,\"value\":1}",
+            strlen("{\"v\":1,\"site\":0,\"value\":1}"),
+            &site,&value,&num,&den));
+        assert(!ccr_slider_parse(
+            "{\"v\":1,\"site\":-1,\"value\":1,\"at_cycle\":[1,8]}",
+            strlen("{\"v\":1,\"site\":-1,\"value\":1,\"at_cycle\":[1,8]}"),
+            &site,&value,&num,&den));
+    }
     puts("crypto records ok");
 }
 static void test_fingerprint(void) {

@@ -34,6 +34,7 @@ typedef struct {
 static int admin_fd=-1;
 static char admin_path[ADMIN_PATH_MAX];
 static AdminClient admin_clients[ADMIN_CLIENTS_MAX];
+static struct stat admin_identity;
 static int set_nonblock(int fd) {
     int flags=fcntl(fd,F_GETFL,0);
     return flags>=0 && fcntl(fd,F_SETFL,flags|O_NONBLOCK)==0;
@@ -194,6 +195,7 @@ static cJSON *admin_room_delete(DirectorRoom *room) {
     memcpy(id,room->id,sizeof(id));
     if (!director_store_delete(id)) return admin_error("delete_failed");
     director_room_destroy(room);
+    fprintf(stderr,"tompouce-director: delete room=%s operator\n",id);
     resp=cJSON_CreateObject();
     if (!resp) return admin_error("out_of_memory");
     if (!cJSON_AddBoolToObject(resp,"ok",1) ||
@@ -208,7 +210,7 @@ char *director_admin_handle(const char *request) {
     cJSON *req=NULL, *resp=NULL;
     const cJSON *op, *room_arg, *pk_arg;
     if (!request) return admin_print(admin_error("bad_request"));
-    req=cJSON_ParseWithOpts(request,NULL,1);
+    req=cp_parse_object(request,strlen(request));
     if (!req) return admin_print(admin_error("bad_json"));
     op=cJSON_GetObjectItemCaseSensitive(req,"op");
     if (!cJSON_IsString(op) || !op->valuestring[0]) {
@@ -268,20 +270,42 @@ char *director_admin_handle(const char *request) {
 int director_admin_open(const char *path) {
     struct sockaddr_un addr;
     struct stat st;
+    char parent[ADMIN_PATH_MAX], *slash;
     mode_t old_umask;
     int fd;
-    if (!path || !*path) return 0;
+    unsigned i;
+    if (!path || path[0]!='/' || admin_fd>=0) return 0;
     if (strlen(path)>=sizeof(addr.sun_path)) {
         fprintf(stderr,"tompouce-director: admin socket path too long\n");
         return 0;
     }
-    admin_clients_close_all();
+    snprintf(parent,sizeof(parent),"%s",path);
+    slash=strrchr(parent,'/');
+    slash[slash==parent?1:0]=0;
+    if (lstat(parent,&st)!=0 || !S_ISDIR(st.st_mode) ||
+        st.st_uid!=geteuid() || (st.st_mode&0022)) {
+        fprintf(stderr,"tompouce-director: unsafe admin socket directory\n");
+        return 0;
+    }
+    memset(&addr,0,sizeof(addr));
+    addr.sun_family=AF_UNIX;
+    snprintf(addr.sun_path,sizeof(addr.sun_path),"%s",path);
+#if defined(__OpenBSD__) || defined(__FreeBSD__) || defined(__APPLE__)
+    addr.sun_len=(unsigned char)sizeof(addr);
+#endif
     if (lstat(path,&st)==0) {
-        if (!S_ISSOCK(st.st_mode)) {
-            fprintf(stderr,"tompouce-director: refusing to replace "
-                "non-socket %s\n",path);
+        int stale=0;
+        if (!S_ISSOCK(st.st_mode) || st.st_uid!=geteuid()) {
+            fprintf(stderr,"tompouce-director: refusing to replace admin path\n");
             return 0;
         }
+        fd=socket(AF_UNIX,SOCK_STREAM,0);
+        if (fd<0) return 0;
+        if (set_nonblock(fd) &&
+            connect(fd,(struct sockaddr *)&addr,sizeof(addr))<0 &&
+            errno==ECONNREFUSED) stale=1;
+        close(fd);
+        if (!stale) return 0;
         if (unlink(path)!=0) {
             fprintf(stderr,"tompouce-director: cannot remove stale admin "
                 "socket %s: %s\n",path,strerror(errno));
@@ -298,12 +322,6 @@ int director_admin_open(const char *path) {
             strerror(errno));
         return 0;
     }
-    memset(&addr,0,sizeof(addr));
-    addr.sun_family=AF_UNIX;
-    snprintf(addr.sun_path,sizeof(addr.sun_path),"%s",path);
-#if defined(__OpenBSD__) || defined(__FreeBSD__) || defined(__APPLE__)
-    addr.sun_len=(unsigned char)sizeof(addr);
-#endif
     old_umask=umask(0077);
     if (bind(fd,(struct sockaddr *)&addr,sizeof(addr))!=0) {
         umask(old_umask);
@@ -313,7 +331,8 @@ int director_admin_open(const char *path) {
         return 0;
     }
     umask(old_umask);
-    if (chmod(path,0600)!=0 || listen(fd,8)!=0 || !set_nonblock(fd)) {
+    if (chmod(path,0600)!=0 || lstat(path,&admin_identity)!=0 ||
+        listen(fd,8)!=0 || !set_nonblock(fd)) {
         fprintf(stderr,"tompouce-director: cannot prepare admin socket %s: "
             "%s\n",path,strerror(errno));
         close(fd);
@@ -321,6 +340,7 @@ int director_admin_open(const char *path) {
         return 0;
     }
     set_cloexec(fd);
+    for (i=0;i<ADMIN_CLIENTS_MAX;i++) admin_clients[i].fd=-1;
     admin_fd=fd;
     snprintf(admin_path,sizeof(admin_path),"%s",path);
     fprintf(stderr,"tompouce-director: admin socket %s (mode 0600)\n",path);
@@ -360,7 +380,7 @@ void director_admin_poll(void) {
     unsigned i;
     if (admin_fd<0) return;
     now=director_now_us();
-    for (;;) {
+    for (i=0;i<ADMIN_CLIENTS_MAX;i++) {
         int fd=accept(admin_fd,NULL,NULL);
         unsigned slot;
         if (fd<0) {
@@ -421,6 +441,10 @@ void director_admin_poll(void) {
             nl=memchr(c->buf,'\n',c->len);
             if (nl) {
                 size_t line_len=(size_t)(nl-c->buf);
+                if (memchr(c->buf,0,line_len)) {
+                    admin_client_close(c);
+                    break;
+                }
                 if (line_len && c->buf[line_len-1]=='\r')
                     c->buf[line_len-1]=0;
                 else
@@ -437,9 +461,13 @@ void director_admin_poll(void) {
     }
 }
 void director_admin_close(void) {
+    struct stat st;
+    if (admin_fd<0) return;
     admin_clients_close_all();
-    if (admin_fd>=0) close(admin_fd);
+    close(admin_fd);
     admin_fd=-1;
-    if (admin_path[0]) (void)unlink(admin_path);
+    if (lstat(admin_path,&st)==0 && st.st_dev==admin_identity.st_dev &&
+        st.st_ino==admin_identity.st_ino && S_ISSOCK(st.st_mode))
+        (void)unlink(admin_path);
     admin_path[0]=0;
 }

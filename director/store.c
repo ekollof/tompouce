@@ -75,12 +75,8 @@ static int store_room_ok(const char *id) {
     return cp_b32_decode(id,raw,sizeof(raw),&outlen) &&
         outlen==sizeof(raw);
 }
-static void store_path(char *out, size_t cap, const char *room_id,
-    int temp) {
-    if (temp)
-        snprintf(out,cap,"%s/.%s.json.tmp",store_dir,room_id);
-    else
-        snprintf(out,cap,"%s/%s.json",store_dir,room_id);
+static void store_path(char *out, size_t cap, const char *room_id) {
+    snprintf(out,cap,"%s/%s.json",store_dir,room_id);
 }
 /* base64url (no padding) helpers over cp_b64. */
 static cJSON *store_b64(const uint8_t *in, size_t len) {
@@ -189,10 +185,11 @@ int director_store_save(const DirectorRoom *room) {
     cJSON *root=NULL, *clock=NULL, *next=NULL, *policy=NULL, *grants=NULL,
         *slots=NULL, *invites=NULL, *bans=NULL;
     char path[2048], tmp[2064], *text=NULL;
-    int fd=-1, ok=0;
+    int fd=-1, ok=0, have_tmp=0;
     FILE *file=NULL;
     unsigned i;
-    if (!store_dir[0] || !room || !room->used) return 0;
+    if (!store_dir[0] || !room || !room->used || !store_room_ok(room->id))
+        return 0;
     root=cJSON_CreateObject();
     clock=cJSON_CreateObject();
     policy=cJSON_CreateObject();
@@ -418,17 +415,14 @@ int director_store_save(const DirectorRoom *room) {
     cJSON_Delete(root);
     root=NULL;
     if (!text) goto done;
-    store_path(path,sizeof(path),room->id,0);
-    store_path(tmp,sizeof(tmp),room->id,1);
-    fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,0600);
+    store_path(path,sizeof(path),room->id);
+    snprintf(tmp,sizeof(tmp),"%s/.%s.XXXXXX",store_dir,room->id);
+    fd=mkstemp(tmp);
     if (fd<0) goto done;
-    /* A pre-existing temp file may carry looser bits; normalize. */
-    (void)fchmod(fd,0600);
+    have_tmp=1;
+    if (fcntl(fd,F_SETFD,FD_CLOEXEC)!=0 || fchmod(fd,0600)!=0) goto done;
     file=fdopen(fd,"w");
-    if (!file) {
-        close(fd);
-        goto done;
-    }
+    if (!file) goto done;
     fd=-1;
     if (fputs(text,file)==EOF) goto done;
     if (fflush(file)!=0) goto done;
@@ -443,6 +437,7 @@ int director_store_save(const DirectorRoom *room) {
 done:
     if (fd>=0) close(fd);
     if (file) fclose(file);
+    if (have_tmp && !ok) (void)unlink(tmp);
     free(text);
     cJSON_Delete(root);
     cJSON_Delete(clock);
@@ -458,7 +453,7 @@ int director_store_delete(const char *room_id) {
     char path[2048];
     if (!store_room_ok(room_id)) return 0;
     if (!store_dir[0]) return 1;
-    store_path(path,sizeof(path),room_id,0);
+    store_path(path,sizeof(path),room_id);
     return unlink(path)==0 || errno==ENOENT;
 }
 void director_store_drop(const char *room_id) {

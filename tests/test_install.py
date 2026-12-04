@@ -411,6 +411,18 @@ class InstallerTest(unittest.TestCase):
             target.parent.mkdir()
             target.write_bytes(b'old director')
             ctl.write_bytes(b'old client')
+            write = installer.atomic_bytes
+
+            def fail_second(path, data, mode):
+                if path.name == ctl.name:
+                    raise OSError('fixture write failure')
+                write(path, data, mode)
+
+            with patch.object(installer, 'atomic_bytes', side_effect=fail_second):
+                with self.assertRaises(OSError):
+                    installer.install_director_binaries(target, ctl, built, built_ctl)
+            self.assertEqual(target.read_bytes(), b'old director')
+            self.assertEqual(ctl.read_bytes(), b'old client')
             installer.install_director_binaries(target, ctl, built, built_ctl)
             self.assertEqual(target.read_bytes(), b'new director')
             self.assertEqual(ctl.read_bytes(), b'new client')

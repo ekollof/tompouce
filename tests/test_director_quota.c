@@ -37,6 +37,8 @@ static void check_address(void) {
     expect_addr("127.0.0.1","garbage","198.51.100.5",1,
         "::ffff:198.51.100.5");
     expect_addr("127.0.0.1","[2001:db8::9]",NULL,1,"2001:db8::9");
+    expect_addr("127.0.0.1","[2001:db8::9]junk","198.51.100.5",1,
+        "::ffff:198.51.100.5");
     expect_addr("127.0.0.1","not-an-ip","also-bad",1,"::ffff:127.0.0.1");
     {
         DirectorClientAddr got;
@@ -145,7 +147,7 @@ static void wait_tcp(int port) {
     }
     assert(0 && "director TCP listener");
 }
-static int http_pow(int port, const char *header_name,
+static int http_get(int port, const char *path, const char *header_name,
     const char *header_value, char *out, size_t cap, int *status) {
     int fd=socket(AF_INET,SOCK_STREAM,0);
     struct sockaddr_in addr;
@@ -163,12 +165,12 @@ static int http_pow(int port, const char *header_name,
     addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     assert(connect(fd,(struct sockaddr *)&addr,sizeof(addr))==0);
     if (header_name && header_value)
-        n=snprintf(req,sizeof(req),"GET /v1/pow HTTP/1.0\r\n"
+        n=snprintf(req,sizeof(req),"GET %s HTTP/1.0\r\n"
             "Host: 127.0.0.1\r\nConnection: close\r\n"
-            "%s: %s\r\n\r\n",header_name,header_value);
+            "%s: %s\r\n\r\n",path,header_name,header_value);
     else
-        n=snprintf(req,sizeof(req),"GET /v1/pow HTTP/1.0\r\n"
-            "Host: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        n=snprintf(req,sizeof(req),"GET %s HTTP/1.0\r\n"
+            "Host: 127.0.0.1\r\nConnection: close\r\n\r\n",path);
     assert(n>0 && (size_t)n<sizeof(req));
     assert(write(fd,req,(size_t)n)==n);
     for (;;) {
@@ -202,6 +204,10 @@ static int http_pow(int port, const char *header_name,
     if (sscanf(out,"HTTP/1.%*d %d",status)!=1) *status=0;
     return used>0;
 }
+static int http_pow(int port, const char *header_name,
+    const char *header_value, char *out, size_t cap, int *status) {
+    return http_get(port,"/v1/pow",header_name,header_value,out,cap,status);
+}
 static pid_t start_director(const char *binary, int port, int trust_proxy) {
     char addr[64];
     pid_t pid;
@@ -233,6 +239,9 @@ static void check_live(void) {
     port=free_port(17951);
     assert(port>0);
     pid=start_director(binary,port,1);
+    assert(http_get(port,"/v1/rooms","X-ClientIP","203.0.113.7",out,
+        sizeof(out),&status));
+    assert(status==403);
     for (i=0;i<30;i++) {
         assert(http_pow(port,"X-ClientIP","203.0.113.7",out,sizeof(out),
             &status));

@@ -155,6 +155,13 @@ static void check_protocol(void) {
     obj=handle(req);
     assert(obj && !strcmp(error_code(obj),"bad_pk"));
     cJSON_Delete(obj);
+    room->banned_n=1;
+    snprintf(req,sizeof(req),"{\"op\":\"unban\",\"room\":\"%s\","
+        "\"pk\":\"%s\\u0000suffix\"}",ROOM2,b64);
+    obj=handle(req);
+    assert(obj && !strcmp(error_code(obj),"bad_json"));
+    cJSON_Delete(obj);
+    assert(room->banned_n==1);
     obj=handle("{\"op\":\"rooms\"}");
     assert(obj && is_ok(obj));
     assert(cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(obj,"rooms")));
@@ -164,7 +171,7 @@ static void check_protocol(void) {
 static void check_delete(void) {
     char template[]="/tmp/tompouce-admin-delete-XXXXXX";
     char *dir=mkdtemp(template);
-    char path[1200], req[256];
+    char path[1200], req[256], b64[64];
     DirectorRoom *room;
     uint8_t pk[32];
     cJSON *obj;
@@ -173,7 +180,26 @@ static void check_delete(void) {
     room=director_room_create(ROOM3,NULL,1000000u);
     assert(room);
     snprintf(path,sizeof(path),"%s/%s.json",dir,ROOM3);
+    memset(pk,3,sizeof(pk));
+    memcpy(room->banned_pk[0],pk,sizeof(pk));
+    room->banned_n=1;
+    room->banned_until[0]=7;
+    assert(cp_b64_encode(pk,sizeof(pk),b64,sizeof(b64))>0);
+    snprintf(req,sizeof(req),"{\"op\":\"unban\",\"room\":\"%s\",\"pk\":\"%s\"}",
+        ROOM3,b64);
+    assert(mkdir(path,0700)==0);
+    obj=handle(req);
+    assert(obj && !strcmp(error_code(obj),"save_failed"));
+    cJSON_Delete(obj);
+    assert(room->banned_n==1 && room->banned_until[0]==7);
+    assert(!memcmp(room->banned_pk[0],pk,sizeof(pk)));
+    assert(rmdir(path)==0);
     assert(director_store_save(room));
+    obj=handle(req);
+    assert(obj && is_ok(obj) &&
+        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(obj,"persisted")));
+    cJSON_Delete(obj);
+    assert(room->banned_n==0);
     assert(access(path,F_OK)==0);
     snprintf(req,sizeof(req),"{\"op\":\"room_delete\",\"room\":\"%s\"}",
         ROOM3);
@@ -208,6 +234,7 @@ static void check_delete(void) {
     obj=handle("{\"op\":\"room_delete\",\"room\":\"short\"}");
     assert(obj && !strcmp(error_code(obj),"bad_room"));
     cJSON_Delete(obj);
+    assert(rmdir(dir)==0);
     printf("admin delete     ok\n");
 }
 static int free_port(int base) {
@@ -543,8 +570,15 @@ static void check_path_refusal(void) {
     assert(unlink(path)==0);
     assert(director_admin_open(path));
     assert(stat(path,&st)==0 && (st.st_mode&0777)==0600);
+    assert(!director_admin_open(path));
+    assert(unlink(path)==0);
+    fd=open(path,O_CREAT|O_EXCL|O_WRONLY,0600);
+    assert(fd>=0);
+    close(fd);
     director_admin_close();
-    assert(access(path,F_OK)!=0);
+    assert(stat(path,&st)==0 && S_ISREG(st.st_mode));
+    assert(unlink(path)==0);
+    assert(rmdir(dir)==0);
     memset(longpath,'a',sizeof(longpath)-1);
     longpath[sizeof(longpath)-1]=0;
     assert(!director_admin_open(longpath));

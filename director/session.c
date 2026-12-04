@@ -247,8 +247,10 @@ static void send_error(DirectorSession *s, CpError code, const char *msg,
             member=membuf;
         }
         if (msg) {
-            for (i=0;msg[i] && n+1<sizeof(clean);i++)
-                clean[n++]=msg[i]=='\n'||msg[i]=='\r'?' ':msg[i];
+            for (i=0;msg[i] && n+1<sizeof(clean);i++) {
+                unsigned char c=(unsigned char)msg[i];
+                clean[n++]=c<0x20 || c==0x7f?' ':(char)c;
+            }
         }
         clean[n]=0;
         fprintf(stderr,
@@ -1968,30 +1970,31 @@ static void handle_room_update(DirectorSession *s, const CpMsg *msg) {
 }
 static void handle_room_delete(DirectorSession *s, const CpMsg *msg) {
     DirectorRoom *room;
-    unsigned i;
-    (void)msg;
-    if (!s->member->is_owner) {
+    unsigned i, owner;
+    if (!s->member->is_owner || s->room->is_lobby) {
         send_error(s,CP_E_PERM,"room delete is owner-only",msg->has_id,
             msg->id);
         return;
     }
     room=s->room;
+    owner=s->member->id;
+    if (!director_store_delete(room->id)) {
+        send_error(s,CP_E_INTERNAL,"room deletion failed",msg->has_id,
+            msg->id);
+        return;
+    }
     for (i=0;i<DIRECTOR_SESSIONS_MAX;i++) {
         DirectorSession *peer=sessions[i];
         if (peer && peer->room==room) {
             peer->room=NULL;
             peer->member=NULL;
+            peer->joined=0;
             close_with(peer,1000,"room deleted");
         }
     }
     fprintf(stderr,"tompouce-director: delete room=%s by=%u\n",room->id,
-        s->member->id);
-    {
-        char id[27];
-        memcpy(id,room->id,sizeof(id));
-        director_room_destroy(room);
-        director_store_drop(id);
-    }
+        owner);
+    director_room_destroy(room);
 }
 /* --- invites (owner managed, section 14.2) --- */
 static int invite_room_bytes(const char *room_id, uint8_t out[16]) {
@@ -2231,10 +2234,6 @@ static void handle_leave(DirectorSession *s, const CpMsg *msg) {
     /* Explicit leave drops the member record; a bare disconnect keeps it
        for resume (see director_session_closed). */
     if (s->room) s->room->dirty=1;
-    if (s->room && s->room->used && s->member)
-        fprintf(stderr,"tompouce-director: leave room=%s member=%u "
-            "explicit members=%u\n",s->room->id,s->member->id,
-            room_members_after(s->room,1));
     director_session_closed(s,0);
     close_with(s,1000,"bye");
 }
@@ -3113,8 +3112,9 @@ void director_session_closed(DirectorSession *session, int keep_member) {
         session->room=NULL;
         session->joined=0;
         fprintf(stderr,"tompouce-director: leave room=%s member=%u "
-            "dropped members=%u\n",room->id,member->id,
-            room_members_after(room,1));
+            "%s members=%u\n",room->id,member->id,
+            keep_member?"retained":"explicit",
+            room_members_after(room,!keep_member));
         if (keep_member) {
             send_member_event(room,"member_left",member,NULL);
         } else {

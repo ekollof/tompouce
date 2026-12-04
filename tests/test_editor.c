@@ -724,14 +724,20 @@ static void test_console_log_file(void) {
     assert(fd >= 0);
     close(fd);
     assert(console_log_open(path));
-    log_console("console file fixture %d", 42);
+    log_console("console file fixture %d\r\nnext", 42);
     console_log_close();
     file = fopen(path, "rb");
     assert(file);
     got = fread(buf, 1, sizeof(buf) - 1, file);
     fclose(file);
     buf[got] = 0;
-    assert(strstr(buf, "console file fixture 42"));
+    assert(!strcmp(buf, "console file fixture 42  next\n"));
+    assert(unlink(path) == 0);
+    assert(mkfifo(path, 0600) == 0);
+    assert(!console_log_open(path));
+    assert(unlink(path) == 0);
+    assert(symlink("/dev/null", path) == 0);
+    assert(!console_log_open(path));
     assert(unlink(path) == 0);
     printf("console log file ok\n");
 }

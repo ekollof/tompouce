@@ -78,7 +78,7 @@ static int syslog_stderr(void) {
 #endif
         if (connect(fd,(struct sockaddr *)&addr,sizeof(addr))==0) {
             if (dup2(fd,STDERR_FILENO)>=0) {
-                close(fd);
+                if (fd!=STDERR_FILENO) close(fd);
                 return 1;
             }
         }
@@ -213,20 +213,10 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
     case LWS_CALLBACK_HTTP_BODY:
     case LWS_CALLBACK_HTTP_BODY_COMPLETION:
     case LWS_CALLBACK_HTTP_DROP_PROTOCOL:
-        if (reason==LWS_CALLBACK_HTTP ||
-            reason==LWS_CALLBACK_HTTP_BODY ||
-            reason==LWS_CALLBACK_HTTP_BODY_COMPLETION ||
-            reason==LWS_CALLBACK_CLOSED ||
-            reason==LWS_CALLBACK_HTTP_DROP_PROTOCOL) {
-            char api_uri[1024];
-            int api_rc=0;
-            if (lws_hdr_copy(wsi,api_uri,sizeof(api_uri),
-                    WSI_TOKEN_GET_URI)>0 ||
-                lws_hdr_copy(wsi,api_uri,sizeof(api_uri),
-                    WSI_TOKEN_POST_URI)>0 ||
-                lws_hdr_copy(wsi,api_uri,sizeof(api_uri),
-                    WSI_TOKEN_PUT_URI)>0)
-                api_rc=director_web_api(wsi,reason,api_uri,in,len);
+    case LWS_CALLBACK_CLOSED_HTTP:
+        {
+            const char *api_uri=reason==LWS_CALLBACK_HTTP?in:NULL;
+            int api_rc=director_web_api(wsi,reason,api_uri,in,len);
             if (api_rc) return api_rc<0?-1:0;
         }
         if (reason==LWS_CALLBACK_HTTP) {

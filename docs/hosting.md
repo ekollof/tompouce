@@ -506,8 +506,9 @@ each other"), aggregate `/healthz` cannot tell you which members the
 director actually holds. The director exposes a permission-gated Unix
 socket for the census and moderation; there is no operator TCP listener.
 By default it is `<state-dir>/admin.sock`, created 0600 inside the 0700
-state directory. `--admin-socket PATH` overrides the path and
-`--no-admin-socket` disables it.
+state directory. `--admin-socket PATH` accepts an absolute path whose
+parent is a real directory owned by the director account and writable
+only by that account. `--no-admin-socket` disables the socket.
 
 The installer places `tompouce-directorctl` next to the director:
 

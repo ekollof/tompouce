@@ -1786,6 +1786,8 @@ static size_t collab_removed_n;
 static struct {
     char room[CCR_ROOM_ID_LEN+1];
     uint8_t pk[CCR_PK_BYTES];
+    uint16_t epoch;
+    int ban;
 } collab_removal_pending;
 static int collab_key_removed(const uint8_t pk[CCR_PK_BYTES]) {
     if (strcmp(collab_removed_room,collab_roomid)) return 0;
@@ -4975,7 +4977,8 @@ int collab_kick(uint32_t member, int ban, char *err, size_t errlen) {
     }
     memcpy(pk,collab_members[at].pk,sizeof(pk));
     if (!strcmp(collab_removal_pending.room,collab_roomid) &&
-        memcmp(collab_removal_pending.pk,pk,sizeof(pk))) {
+        (memcmp(collab_removal_pending.pk,pk,sizeof(pk)) ||
+         collab_removal_pending.ban!=ban)) {
         collab_fail(err,errlen,"collab: waiting for verified member removal");
         return 0;
     }
@@ -5002,6 +5005,8 @@ int collab_kick(uint32_t member, int ban, char *err, size_t errlen) {
         memcpy(collab_removal_pending.room,collab_roomid,
             sizeof(collab_removal_pending.room));
         memcpy(collab_removal_pending.pk,pk,sizeof(pk));
+        collab_removal_pending.epoch=(uint16_t)(collab_key_epoch_value+1);
+        collab_removal_pending.ban=ban;
     } else collab_fail(err,errlen,"collab: kick send failed");
     sodium_memzero(pk,sizeof(pk));
     return ok;
@@ -5139,7 +5144,9 @@ static int collab_handle_member_kicked(cJSON *obj) {
         return 1;
     if (collab_key_removed(pk)) return 1;
     if (!strcmp(collab_removal_pending.room,collab_roomid) &&
-        !memcmp(collab_removal_pending.pk,pk,sizeof(pk))) {
+        !memcmp(collab_removal_pending.pk,pk,sizeof(pk)) &&
+        collab_removal_pending.epoch==epoch_next &&
+        collab_removal_pending.ban==cJSON_IsTrue(ban)) {
         owner_kick=1;
         collab_removal_pending.room[0]=0;
     }
@@ -7474,7 +7481,7 @@ static int collab_public_room_create(char room[27], uint8_t key[32],
         } else {
             collab_fail(err,errlen,
                 "collab: proof-of-work challenge unavailable");
-            if (fallback && (status==0 || status==404 || status==405 ||
+            if (fallback && (status==404 || status==405 ||
                     status==501))
                 *fallback=1;
         }
@@ -7547,7 +7554,7 @@ static int collab_public_room_create(char room[27], uint8_t key[32],
             collab_fail(err,errlen,"collab: room creation rate-limited");
         } else {
             collab_fail(err,errlen,"collab: room creation refused");
-            if (fallback && (status==0 || status==404 || status==405 ||
+            if (fallback && (status==404 || status==405 ||
                     status==501))
                 *fallback=1;
         }

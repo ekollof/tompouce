@@ -38,6 +38,7 @@ static void scrub_line(char *dst, const char *src, size_t n) {
 
 static int log_to_stderr = 1;
 static int console_log_fd = -1;
+static pthread_mutex_t console_file_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* stderr duplicate shares the terminal with the Notcurses UI and would
    scribble over panes; the UI disables it (ring buffer still shows) */
@@ -55,6 +56,8 @@ void log_console(const char *fmt, ...) {
     snprintf(console_buf[console_head], MAX_LINE, "%s", clean);
     console_head = (console_head + 1) % MAX_CONSOLE;
     if (console_count < MAX_CONSOLE) console_count++;
+    pthread_mutex_unlock(&console_lock);
+    pthread_mutex_lock(&console_file_lock);
     if (console_log_fd >= 0) {
         char line[MAX_LINE+2];
         int n = snprintf(line, sizeof(line), "%s\n", clean);
@@ -73,7 +76,7 @@ void log_console(const char *fmt, ...) {
             }
         }
     }
-    pthread_mutex_unlock(&console_lock);
+    pthread_mutex_unlock(&console_file_lock);
     if (log_to_stderr) fprintf(stderr, "%s\n", clean);
 }
 
@@ -146,33 +149,43 @@ int console_log_open(const char *path) {
             path ? path : "(null)");
         return 0;
     }
-    if (console_log_fd >= 0) return 1;
-    flags = O_WRONLY | O_CREAT | O_APPEND;
+    flags = O_WRONLY | O_CREAT | O_APPEND | O_NONBLOCK;
 #ifdef O_CLOEXEC
     flags |= O_CLOEXEC;
 #endif
 #ifdef O_NOFOLLOW
     flags |= O_NOFOLLOW;
 #endif
+    pthread_mutex_lock(&console_file_lock);
+    if (console_log_fd >= 0) {
+        pthread_mutex_unlock(&console_file_lock);
+        return 1;
+    }
     fd = open(path, flags, 0600);
     if (fd < 0) {
+        pthread_mutex_unlock(&console_file_lock);
         fprintf(stderr,"tompouce: cannot open console log %s: %s\n",path,
             strerror(errno));
         return 0;
     }
-    if (fstat(fd,&st) != 0 || !S_ISREG(st.st_mode)) {
-        fprintf(stderr,"tompouce: console log is not a regular file: %s\n",
-            path);
+    if (fstat(fd,&st) != 0 || !S_ISREG(st.st_mode) ||
+        st.st_uid != geteuid() || (st.st_mode & 0077) || st.st_nlink != 1) {
         close(fd);
+        pthread_mutex_unlock(&console_file_lock);
+        fprintf(stderr,"tompouce: console log needs a private regular file: %s\n",
+            path);
         return 0;
     }
     console_log_fd = fd;
+    pthread_mutex_unlock(&console_file_lock);
     return 1;
 }
 
 void console_log_close(void) {
+    pthread_mutex_lock(&console_file_lock);
     if (console_log_fd >= 0) close(console_log_fd);
     console_log_fd = -1;
+    pthread_mutex_unlock(&console_file_lock);
 }
 
 void mkdir_p(const char *path) {

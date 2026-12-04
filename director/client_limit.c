@@ -40,7 +40,7 @@ static int parse_one(const char *text, size_t len, DirectorClientAddr *out) {
     while (len && (text[len-1]==' ' || text[len-1]=='\t')) len--;
     if (len>=2 && text[0]=='[') {
         const char *close=memchr(text,']',len);
-        if (!close) return 0;
+        if (!close || close!=text+len-1) return 0;
         text++;
         len=(size_t)(close-text);
     }

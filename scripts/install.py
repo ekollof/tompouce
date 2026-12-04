@@ -1,5 +1,6 @@
 """Build and install Tompouce and pinned sound catalogs on Linux."""
 import argparse
+from contextlib import ExitStack
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import fcntl
 import hashlib
@@ -145,8 +146,16 @@ def install_director_binaries(binary, ctl_binary, built, built_ctl):
             raise ValueError(f'refusing linked output: {target}')
         if target.exists() and not target.is_file():
             raise ValueError(f'not a regular file: {target}')
-    for target, source in zip(targets, sources):
-        atomic_bytes(target, source.read_bytes(), 0o755)
+    with ExitStack() as staging:
+        staged = []
+        for target, source in zip(targets, sources):
+            folder = staging.enter_context(tempfile.TemporaryDirectory(
+                prefix='.director-install-', dir=target.parent))
+            candidate = Path(folder) / target.name
+            atomic_bytes(candidate, source.read_bytes(), 0o755)
+            staged.append(candidate)
+        for candidate, target in zip(staged, targets):
+            os.replace(candidate, target)
 
 
 def parse_lobbies(flags):

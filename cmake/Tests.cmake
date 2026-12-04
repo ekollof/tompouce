@@ -72,6 +72,7 @@ if(WITH_COLLAB)
             PkgConfig::LIBWEBSOCKETS)
         target_include_directories(test_director_codes PRIVATE director)
         target_include_directories(test_director_api PRIVATE director)
+        target_sources(test_director_api PRIVATE director/client_limit.c)
         target_link_libraries(test_director_codes PRIVATE
             PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB)
         target_link_libraries(test_director_api PRIVATE

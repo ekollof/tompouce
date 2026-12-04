@@ -91,9 +91,11 @@ static cJSON *call_socket(const char *socket_path, cJSON *request) {
     struct timeval timeout={5,0};
     char *text=NULL, *reply=NULL;
     size_t reply_len=0, reply_cap=0;
+    int complete=0;
     cJSON *resp=NULL;
     int fd=-1;
-    if (!socket_path || strlen(socket_path)>=sizeof(addr.sun_path)) {
+    if (!socket_path || !*socket_path ||
+        strlen(socket_path)>=sizeof(addr.sun_path)) {
         fprintf(stderr,"tompouce-directorctl: invalid socket path\n");
         return NULL;
     }
@@ -133,6 +135,7 @@ static cJSON *call_socket(const char *socket_path, cJSON *request) {
     free(text);
     for (;;) {
         char chunk[8192];
+        char *nl;
         ssize_t n;
         if (reply_len>=CTL_REPLY_MAX) {
             fprintf(stderr,"tompouce-directorctl: reply too large\n");
@@ -146,11 +149,15 @@ static cJSON *call_socket(const char *socket_path, cJSON *request) {
             break;
         }
         if (n==0) break;
+        nl=memchr(chunk,'\n',(size_t)n);
+        if (nl) n=(ssize_t)(nl-chunk)+1;
+        if ((size_t)n>CTL_REPLY_MAX-reply_len || memchr(chunk,0,(size_t)n))
+            break;
         if (reply_len+(size_t)n+1>reply_cap) {
             size_t want=reply_cap?reply_cap:8192;
             char *next;
             while (want<reply_len+(size_t)n+1) want*=2;
-            if (want>CTL_REPLY_MAX) want=CTL_REPLY_MAX;
+            if (want>CTL_REPLY_MAX+1) want=CTL_REPLY_MAX+1;
             next=realloc(reply,want);
             if (!next) {
                 fprintf(stderr,"tompouce-directorctl: out of memory\n");
@@ -159,22 +166,21 @@ static cJSON *call_socket(const char *socket_path, cJSON *request) {
             reply=next;
             reply_cap=want;
         }
-        if (reply_len+(size_t)n>=reply_cap)
-            n=(ssize_t)(reply_cap-reply_len-1);
         memcpy(reply+reply_len,chunk,(size_t)n);
         reply_len+=(size_t)n;
         reply[reply_len]=0;
-        if (memchr(chunk,'\n',(size_t)n)) break;
+        if (nl) {
+            complete=1;
+            break;
+        }
     }
     close(fd);
-    if (reply) {
-        char *nl=strchr(reply,'\n');
-        if (nl) *nl=0;
+    if (complete) {
+        reply[reply_len-1]=0;
         resp=cJSON_ParseWithOpts(reply,NULL,1);
-        if (!resp)
-            fprintf(stderr,"tompouce-directorctl: malformed reply\n");
-        free(reply);
     }
+    if (!resp) fprintf(stderr,"tompouce-directorctl: malformed reply\n");
+    free(reply);
     return resp;
 }
 static cJSON *call_op(const char *socket_path, const char *op,

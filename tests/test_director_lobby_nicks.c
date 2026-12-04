@@ -193,6 +193,7 @@ static void start_director(int port) {
         args[n++]=server_cert;
         args[n++]="--key";
         args[n++]=server_key;
+        args[n++]="--no-syslog";
         args[n]=NULL;
         execv(binary,args);
         _exit(127);
@@ -423,6 +424,9 @@ int main(void) {
         CHECK(strstr(buf,want1)!=NULL,"director logged join 1");
         CHECK(strstr(buf,want2)!=NULL,"director logged join 2");
         CHECK(strstr(buf,"role=editor")!=NULL,"director logged roles");
+        CHECK(strstr(buf,"members=1")!=NULL &&
+            strstr(buf,"members=2")!=NULL,
+            "director logged live member counts");
     }
     stop_director();
     printf("director lobby nicks+sync ok\n");

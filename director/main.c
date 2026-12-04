@@ -15,6 +15,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
 #define DIRECTOR_DEFAULT_PORT 7420
 #define DIRECTOR_SOURCE "https://github.com/ekollof/tompouce"
 static volatile int stop_service=0;
@@ -50,6 +53,38 @@ static void sweep_cb(lws_sorted_usec_list_t *sul) {
 static void on_signal(int signum) {
     (void)signum;
     stop_service=1;
+}
+/* OpenBSD rc.d runs the daemon with stderr on /dev/null; it does not
+   forward it to syslog. Connect fd 2 to the local syslog socket instead
+   so the existing event lines (join/leave/kick/create/errors) become
+   real syslog entries. Interactive runs keep the terminal unless
+   --syslog is explicit. */
+static int syslog_stderr(void) {
+    static const char *const paths[]={"/dev/log","/var/run/log",NULL};
+    struct sockaddr_un addr;
+    unsigned i;
+    for (i=0;paths[i];i++) {
+        int fd=socket(AF_UNIX,SOCK_DGRAM,0);
+        if (fd<0) continue;
+        memset(&addr,0,sizeof(addr));
+        addr.sun_family=AF_UNIX;
+        if (strlen(paths[i])>=sizeof(addr.sun_path)) {
+            close(fd);
+            continue;
+        }
+        snprintf(addr.sun_path,sizeof(addr.sun_path),"%s",paths[i]);
+#if defined(__OpenBSD__) || defined(__FreeBSD__) || defined(__APPLE__)
+        addr.sun_len=(unsigned char)sizeof(addr);
+#endif
+        if (connect(fd,(struct sockaddr *)&addr,sizeof(addr))==0) {
+            if (dup2(fd,STDERR_FILENO)>=0) {
+                close(fd);
+                return 1;
+            }
+        }
+        close(fd);
+    }
+    return 0;
 }
 static int read_admission_key(const char *path, uint8_t *key) {
     FILE *file=fopen(path,"rb");
@@ -163,6 +198,9 @@ static void usage(const char *program) {
         "                      loopback reverse proxy for per-prefix PoW\n"
         "                      and room-creation quotas (requires a\n"
         "                      loopback --listen address)\n"
+        "  --syslog            connect stderr to the local syslog socket\n"
+        "                      (automatic on OpenBSD when stderr is not a tty)\n"
+        "  --no-syslog         keep stderr separate from syslog\n"
         "  --version           print the version and exit\n",
         program);
 }
@@ -219,6 +257,8 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
                 sizeof(busy)-1);
             return -1;
         }
+        fprintf(stderr,"tompouce-director: connect connections=%u\n",
+            director_session_count());
         break;
     case LWS_CALLBACK_RECEIVE:
         session=director_session_lookup(wsi);
@@ -244,6 +284,8 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
         if (session) {
             director_session_closed(session,1);
             director_session_free(session);
+            fprintf(stderr,"tompouce-director: disconnect connections=%u\n",
+                director_session_count());
         }
         break;
     default:
@@ -276,6 +318,8 @@ int main(int argc, char **argv) {
     const char *admin_socket_arg=NULL;
     int no_admin_socket=0;
     int trust_proxy=0;
+    int want_syslog=0;
+    int no_syslog=0;
     static char admin_socket_path[1024];
     const char *admin_path=NULL;
     int i;
@@ -383,9 +427,27 @@ int main(int argc, char **argv) {
             trust_proxy=1;
             continue;
         }
+        if (!strcmp(argv[i],"--syslog")) {
+            want_syslog=1;
+            continue;
+        }
+        if (!strcmp(argv[i],"--no-syslog")) {
+            no_syslog=1;
+            continue;
+        }
         fprintf(stderr,"tompouce-director: unknown argument %s\n",argv[i]);
         usage(argv[0]);
         return 1;
+    }
+    {
+        int use_syslog=want_syslog;
+#if defined(__OpenBSD__)
+        if (!isatty(STDERR_FILENO)) use_syslog=1;
+#endif
+        if (no_syslog) use_syslog=0;
+        if (use_syslog && !syslog_stderr())
+            fprintf(stderr,"tompouce-director: cannot connect stderr "
+                "to syslog\n");
     }
     if (!!tls_cert_file!=!!tls_key_file ||
         (tls_cert_file && !*tls_cert_file) ||

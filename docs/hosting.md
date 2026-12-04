@@ -541,28 +541,40 @@ The protocol is one newline-delimited JSON request per connection; there
 is no token, HTTP or TCP surface. The public listener continues to 404
 `/debug/*`, and the old debug listener is gone.
 
-The director also narrates sync-relevant events on stderr (same
-destination as `listening on ...`):
+The director narrates sync-relevant events on stderr. On OpenBSD the
+service has no stderr redirection from rc.d, so the director connects
+fd 2 to `/dev/log` automatically when stderr is not a tty; the shipped
+`syslog.conf` rule sends those lines to `/var/log/tompouce-director.log`.
+`--syslog` forces the connection (useful on Linux), `--no-syslog` keeps
+stderr separate, and an interactive run keeps the terminal.
 
 ```
-tompouce-director: join room=<id> lobby=tokyo member=1 role=editor
+tompouce-director: connect connections=1
+tompouce-director: create room=<id>
+tompouce-director: join room=<id> lobby=tokyo member=1 role=editor members=1
+tompouce-director: join room=<id> member=2 role=editor members=2
 tompouce-director: eval room=<id> member=2 slot=0 seq=1
 tompouce-director: tempo room=<id> cps=0.500000 clock_seq=3
-tompouce-director: leave room=<id> member=1 explicit
-tompouce-director: leave room=<id> member=2 dropped
+tompouce-director: kick room=<id> by=1 target=2 ban=0 members=1
+tompouce-director: leave room=<id> member=1 explicit members=0
+tompouce-director: leave room=<id> member=2 dropped members=0
+tompouce-director: delete room=<id> by=1
+tompouce-director: disconnect connections=0
 tompouce-director: error room=<id> member=1 code=perm msg=...
 ```
 
-Joins, explicit leaves, transport drops, resume-timeout reaps,
-replacements, evals (slot + director seq), tempo applications, room
-config changes and every refused request show up with room and member
-ids. When two clients disagree about room state ("we joined but we
-don't see each other"), compare this log against their F7 rosters:
-members present here but missing there means the client dropped the
-roster, not the join. The log carries ids, roles and counters only —
-the same rule as the operator census: never keys, tokens, sealed blobs,
-profiles, addresses or slot content. It stays on the box (journal);
-the proxy access logs keep their existing no-room-id rule.
+Connections, room creation/deletion, joins, explicit leaves, transport
+drops, resume-timeout reaps, replacements, evals (slot + director seq),
+tempo applications, kicks and bans, room config changes and every
+refused request show up with room and member ids plus live member
+counts. Nicknames are E2E sealed and never logged; `members=` and the
+member/role ids are the director's view. When two clients disagree about
+room state ("we joined but we don't see each other"), compare this log
+against their F7 rosters: members present here but missing there means
+the client dropped the roster, not the join. The log carries ids, roles
+and counters only — the same rule as the operator census: never keys,
+tokens, sealed blobs, profiles, addresses or slot content. It stays on
+the box; the proxy access logs keep their existing no-room-id rule.
 
 Rules that keep this safe, all enforced in code and covered by
 `director_admin`:

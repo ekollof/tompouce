@@ -490,7 +490,10 @@ static int handle_room_create(struct lws *wsi, const cJSON *body) {
         if (cp_b32_encode(raw,sizeof(raw),id,sizeof(id))!=26) continue;
         if (director_room_find(id)) continue;
         room=director_room_create(id,opk,director_now_us());
-        if (room) break;
+        if (room) {
+            fprintf(stderr,"tompouce-director: create room=%s\n",id);
+            break;
+        }
     }
     if (!room) return refuse(wsi);
     reply=cJSON_CreateObject();

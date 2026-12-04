@@ -3024,10 +3024,10 @@ cannot read room content either.
 Reverse proxy: see `docs/hosting.md` (Caddy, nginx, Apache, and the
 castor relayd/httpd reference). The director serves the web pages and the
 HTTP API as well as `/v1`, so a self-hosted deployment proxies everything
-through one host. Per-IP limits need real client addresses, but the
-director does not yet consume `X-Forwarded-For` (no `--trust-proxy` yet,
-`docs/hosting.md` §9) — behind any proxy every connection still looks
-loopback.
+through one host. Per-IP limits need real client addresses; `--trust-proxy`
+consumes `X-ClientIP`/`X-Forwarded-For` from a loopback proxy and enables
+the per-prefix quotas (`docs/hosting.md` §9). On OpenBSD the service also
+wires stderr to `/dev/log` for connection, room and moderation events.
 
 ### 18.2 Container
 

@@ -216,6 +216,17 @@ static const char *debug_lobby_name(const char *room_id) {
             return director_lobby_name(i);
     return NULL;
 }
+static unsigned room_member_count(const DirectorRoom *room) {
+    unsigned i, n=0;
+    if (!room) return 0;
+    for (i=0;i<DIRECTOR_MEMBERS_MAX;i++)
+        n+=(unsigned)(room->members[i].used?1:0);
+    return n;
+}
+static unsigned room_members_after(const DirectorRoom *room, int leaving) {
+    unsigned n=room_member_count(room);
+    return leaving && n?n-1:n;
+}
 static void send_error(DirectorSession *s, CpError code, const char *msg,
     int has_id, uint32_t id) {
     char *text=build_error(code,msg,has_id,id);
@@ -416,8 +427,9 @@ static void auth_success(DirectorSession *s, DirectorRoom *room,
         DirectorSession *peer=sessions[i];
         if (peer && peer!=s && peer->member==member) {
             fprintf(stderr,
-                "tompouce-director: leave room=%s member=%u replaced\n",
-                room->id,member->id);
+                "tompouce-director: leave room=%s member=%u replaced "
+                "members=%u\n",room->id,member->id,
+                room_member_count(room));
             peer->member=NULL;
             peer->room=NULL;
             peer->joined=0;
@@ -448,12 +460,14 @@ static void auth_success(DirectorSession *s, DirectorRoom *room,
         const char *lobby=debug_lobby_name(room->id);
         if (lobby)
             fprintf(stderr,"tompouce-director: join room=%s lobby=%s "
-                "member=%u role=%s\n",room->id,lobby,member->id,
-                director_member_role_name(member));
+                "member=%u role=%s members=%u\n",room->id,lobby,member->id,
+                director_member_role_name(member),
+                room_member_count(room));
         else
             fprintf(stderr,"tompouce-director: join room=%s member=%u "
-                "role=%s\n",room->id,member->id,
-                director_member_role_name(member));
+                "role=%s members=%u\n",room->id,member->id,
+                director_member_role_name(member),
+                room_member_count(room));
     }
 }
 static int room_banned(const DirectorRoom *room, const uint8_t pk[32]) {
@@ -1970,6 +1984,8 @@ static void handle_room_delete(DirectorSession *s, const CpMsg *msg) {
             close_with(peer,1000,"room deleted");
         }
     }
+    fprintf(stderr,"tompouce-director: delete room=%s by=%u\n",room->id,
+        s->member->id);
     {
         char id[27];
         memcpy(id,room->id,sizeof(id));
@@ -2217,7 +2233,8 @@ static void handle_leave(DirectorSession *s, const CpMsg *msg) {
     if (s->room) s->room->dirty=1;
     if (s->room && s->room->used && s->member)
         fprintf(stderr,"tompouce-director: leave room=%s member=%u "
-            "explicit\n",s->room->id,s->member->id);
+            "explicit members=%u\n",s->room->id,s->member->id,
+            room_members_after(s->room,1));
     director_session_closed(s,0);
     close_with(s,1000,"bye");
 }
@@ -2501,6 +2518,9 @@ static void handle_member_kick(DirectorSession *s, const CpMsg *msg,
     }
     director_member_remove(s->room,target);
     s->room->dirty=1;
+    fprintf(stderr,"tompouce-director: kick room=%s by=%u target=%u "
+        "ban=%d members=%u\n",s->room->id,s->member->id,id,ban?1:0,
+        room_member_count(s->room));
     send_ack(s,msg->has_id?msg->id:0);
 }
 /* --- dispatcher --- */
@@ -3093,7 +3113,8 @@ void director_session_closed(DirectorSession *session, int keep_member) {
         session->room=NULL;
         session->joined=0;
         fprintf(stderr,"tompouce-director: leave room=%s member=%u "
-            "dropped\n",room->id,member->id);
+            "dropped members=%u\n",room->id,member->id,
+            room_members_after(room,1));
         if (keep_member) {
             send_member_event(room,"member_left",member,NULL);
         } else {
@@ -3150,7 +3171,8 @@ void director_sweep_rooms(uint64_t now_us) {
                 now_us-member->last_seen_us>
                 (uint64_t)DIRECTOR_RESUME_SECS*1000000u) {
                 fprintf(stderr,"tompouce-director: leave room=%s member=%u "
-                    "timeout\n",room->id,member->id);
+                    "timeout members=%u\n",room->id,member->id,
+                    room_members_after(room,1));
                 send_member_event(room,"member_left",member,NULL);
                 director_member_remove(room,member);
                 room->dirty=1;

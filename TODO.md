@@ -1676,12 +1676,12 @@ green, docs updated. Milestones map to brief §19 phases.
       of the M7 list.)
 - [x] Public-instance controls: adaptive 16/18/20-bit PoW, `POST /v1/rooms`,
       `--trust-proxy` per-prefix buckets (30 PoW/min, 5 creations/day), the
-      20-active-rooms-per-prefix cap, `/about` asset hashes and director
-      event-log redaction are implemented; idle expiry, metrics and health
-      exist.
-- [x] Config file (`--config`), `store_total_bytes` backstop and unified
-      `room_creation = open-pow|closed` (`--room-creation`,
-      `--store-total-bytes`).
+      20-active-rooms-per-prefix cap, `/about` asset hashes, public `/about`
+      routing on castor, the 256 MiB store backstop and director event-log
+      redaction are implemented; idle expiry, metrics and health exist.
+- [x] Config file (`--config`, installer `--config`), `store_total_bytes`
+      backstop and unified `room_creation = open-pow|invite-only|closed`
+      (`--room-creation`, `--store-total-bytes`).
 - [x] Invite-only room creation: single-use 64-hex tokens from
       `creation_tokens_file`, enforced on `POST /v1/rooms`; the client sends
       `TOMPOUCE_COLLAB_CREATION_TOKEN`.
@@ -1703,11 +1703,11 @@ green, docs updated. Milestones map to brief §19 phases.
 - [ ] Docs stay in sync with behavior: brief first, then `docs/`, wiki (mirror
       rule in `AGENTS.md`), GitHub Pages (`site/`), `README.md`.
 - [ ] Bakery ops go through Salt only (no hand edits on castor): relayd
-      `/j /o /v1` + WebSocket routing, URL/path log redaction, response
-      headers (`Permissions-Policy`, `frame-ancestors`). Reference spec in
+      `/about /j /o /v1` + WebSocket routing is Salt-applied and live-checked;
+      URL/path log redaction and response headers (`Permissions-Policy`,
+      `frame-ancestors`) remain. Reference spec in
       §18.4 (verified against the live castor configs and the OpenBSD 8.0
-      man pages; Salt application plus the live checks there are pending).
-      Director-side headers already ship from `web_http.c`.
+      man pages). Director-side headers already ship from `web_http.c`.
 - [ ] Remaining `VERIFY` items (brief appendix B) and the audio-comparison
       gates stay green; small committed JS bundles stay out of `git diff`
       whitespace checks per `AGENTS.md`.

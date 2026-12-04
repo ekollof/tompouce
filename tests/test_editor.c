@@ -778,6 +778,12 @@ static void test_collab_origin_state(void) {
     assert(strstr(text,"local-code")!=NULL);
     assert(strstr(text,"remote-room-code")==NULL);
 
+    /* An explicit save in Jam mode is allowed, but must carry the marker. */
+    collab_editor_active=1;
+    assert(project_save(state));
+    collab_editor_active=0;
+    assert(songfile_collab_origin(state)==1);
+
     assert(songfile_save_tagged(state,"room-code-from-someone-else",
         120,1,1)==1);
     replace_code_with("keep-local");

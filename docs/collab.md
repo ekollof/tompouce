@@ -47,6 +47,12 @@ one-cell blocks in each member's director-assigned color; remote
 selections are tinted and the cursor line carries a short nick tag at its
 right edge.
 
+**Resync.** If a slot's shared document exceeds its 50 ms CRDT budget,
+the client quarantines that slot, shows `⚠resync` in the status line and
+F9 roster, and asks the director for a fresh snapshot from another
+writer. The marker clears when the snapshot applies. Local text that had
+not reached a peer is lost in this build.
+
 **Save and restore.** While you are in a Jam room, `state.json` autosave is
 skipped. Export room code explicitly with `/collab save PATH`; the song
 file is marked `collab_origin`, and loading it later logs a warning that it

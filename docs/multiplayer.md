@@ -960,6 +960,7 @@ when the room is E2E.
 | `room_update` | `locked?`, `quantum?`, `max_members?`, `solos_off?` | Owner only. `solos_off` makes every client ignore solo flags (§12.6). `locked` blocks all joins except the owner's. |
 | `room_delete` | — | Owner only. Wipes the store, invites and codes. |
 | `sealed_msg` | `enc`, `to?` (member id) | Ephemeral relay of chat, manifests and similar sealed records. Not stored. Late joiners get manifests because members re-announce on `member_joined`. |
+| `resync_req` | `slot` | Sent after a client quarantines a shared doc on its CRDT deadline (§15). The director asks another writer for a full-state `snapshot_req` (empty `upto`) and coalesces duplicate requests per slot for 5 s. |
 | `leave` | — | Clean exit. |
 
 Snapshots, doc updates and awareness travel as binary frames (§7.4), not as
@@ -991,7 +992,7 @@ client (through libcurl) before a WebSocket exists.
 | `ping_req` | `d0` (director monotonic µs, opaque to the client) | Director-sent delay sampling (§8.2): one per joined member every 2 s. The client echoes `d0` in `pong_req` immediately; the director keeps the last-32 minimum, halved and capped at 650 ms, and broadcasts the room maximum as `max_delay_ms`. |
 | `clock` | `epoch:{c:[n,d], t_us, cps}`, `next?:{c:[n,d], t_us, cps}`, `running:bool`, `seq`, `max_delay_ms?` | Broadcast on every epoch change. `next` announces a scheduled tempo change ahead of its activation. `max_delay_ms` is the director-measured maximum one-way delay over connected members; clients use it for the `lead` computation (§8.7) instead of guessing other members' delays. |
 | `eval` | `slot`, `author` (member id), `eval_seq` (room-global, monotonic), `at_cycle:[n,d]`, `q`, `enc` | The authoritative activation order. |
-| `snapshot_req` | `slot`, `upto:{member:seq,…}` | Sent to the slot owner, or the longest-connected editor for slot 0, when the log for that slot passes its threshold (§9.6). `upto` freezes the director-observed per-author high-water marks at request time; an unanswered preferred target falls back after 30 seconds (immediately when that owner is offline). |
+| `snapshot_req` | `slot`, `upto:{member:seq,…}` | Sent to the slot owner, or the longest-connected editor for slot 0, when the log for that slot passes its threshold (§9.6), or to another writer for a client `resync_req`. `upto` freezes the director-observed per-author high-water marks at request time; an unanswered preferred target falls back after 30 seconds (immediately when that owner is offline). A resync request carries an empty `upto` and asks for the responder's whole state; it never truncates the log. |
 | `member_joined` / `member_left` / `member_updated` | member object (with `cert`) | A `profile_update` fan-out is a `member_updated` whose `profile` is the new sealed type-2 record; the plaintext nick never appears. Receivers verify that record's signature against the member's `pk`, so a forged rename is dropped. |
 | `member_kicked` | `member`, `pk`, `kcert`, `epoch_next` | Relayed so every client drops the member from its trusted set before it seals anything else under the old key. |
 | `rekey` | `epoch`, `sealed` (this member's envelope), `osig` | See §14.6. |
@@ -1596,6 +1597,13 @@ per-author sequence is lower than the frozen high-water mark. If the preferred
 responder is offline, another writer is asked immediately; an unanswered live
 request falls back after 30 seconds.
 
+A client that quarantines its own document after a CRDT deadline sends
+`resync_req` for that slot. The director picks a different writer and sends
+`snapshot_req` with an empty `upto`, so the responder returns its whole state.
+The director stores and relays that `kind=3` frame like any other snapshot but
+does not truncate the log, because this request has no request-scoped cutoff.
+Duplicate resync requests for one slot are coalesced for 5 seconds.
+
 Abuse note: every snapshot is signed, and clients check the signer against
 the slot's ACL and certificate roles before applying, so a bad snapshot can
 only come from someone allowed to write that slot. On an owned slot only the
@@ -1710,8 +1718,9 @@ the author hears exactly what the room hears.
    receives the whole local doc. This carries edits made offline. The director
    treats `kind=4` exactly like `kind=1` for ACL checks, storage and relay.
    `Y.mergeUpdates` and `Y.encodeStateVectorFromUpdate` are verified in pinned
-   Yjs 13.6.33; `test_collab_flow` covers snapshot/log overlap and an
-   offline-edit roundtrip, and `test_collab_doc` covers the empty-vector
+   Yjs 13.6.33; `test_collab_flow` covers snapshot/log overlap, an
+   offline-edit roundtrip, a forced deadline quarantine and the `resync_req`
+   peer-snapshot recovery, and `test_collab_doc` covers the empty-vector
    lost-store case. Room-wide kind=2 presence is re-announced after `synced`;
    it is relay-only and never enters the snapshot/log store. The director's
    request-scoped `snapshot_req` compaction is covered by the focused collab
@@ -2635,7 +2644,7 @@ slot name, sample list or sound.
 | Web front end unavailable | HTTPS error | Rooms and links keep working through the client; `:join <link>` needs no page (§6.4). |
 | Director refuses creation (quota, PoW too hard) | `error quota` / `rate` | Show the reason; retry later or self-host. |
 | libcurl too old or no `wss` | Runtime `curl_version_info()` | Jam mode stays disabled with a clear message (§6.5). |
-| CRDT corruption or timeout in Yjs | Exception or timeout in `collab_doc` | Quarantine the slot doc, show `⚠ resyncing`, drop the local doc and replay from the director's snapshot and log. Unsent local edits are kept as text and offered back as a paste. |
+| CRDT corruption or timeout in Yjs | Exception or timeout in `collab_doc` | Quarantine the slot doc, show `⚠resync` in the status line and F9, drop the local doc, and send `resync_req`; the director asks another writer for a full snapshot, and the slot clears when it applies. Unsent local edits in that slot are lost; a paste-back offer is not implemented. |
 | Snapshot owner offline | `snapshot_req` unanswered for 30 s | Ask the next editor with access. If the log reaches its hard cap, the director refuses new updates for that slot (`error size`) until someone sends a snapshot. |
 | Missing samples | Prefetch failure or no manifest entry | The existing fallback, a visible `⚠ missing sounds` in F9. |
 | Member exceeds limits | Director buckets | Drop and error; kick when sustained. |

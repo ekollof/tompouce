@@ -2116,6 +2116,10 @@ static void draw_status(void) {
             size_t used=strlen(jamstr);
             snprintf(jamstr+used,sizeof(jamstr)-used," ⚠rotate");
         }
+        if (collab_resyncing()) {
+            size_t used=strlen(jamstr);
+            snprintf(jamstr+used,sizeof(jamstr)-used," ⚠resync");
+        }
     }
 #endif
     char buf[512];
@@ -4947,6 +4951,7 @@ static void draw_room_slots_at(int r0, int c0, int h, int w) {
     for (i=0;i<n && i<visible;i++) {
         int id=slots[i];
         int owner=collab_slot_owner(id);
+        int resyncing=collab_slot_resyncing(id);
         const char *err=collab_room_slot_error(id);
         const char *body=collab_room_slot_body(id);
         char nick[64]="?", line[128]="";
@@ -4963,10 +4968,11 @@ static void draw_room_slots_at(int r0, int c0, int h, int w) {
             line[k]=0;
         }
         muted[i]=collab_slot_muted(id);
-        snprintf(b,sizeof(b),"%c%-3d %-12.12s %s%s%s%.100s",
+        snprintf(b,sizeof(b),"%c%-3d %-12.12s %s%s%s%s%.100s",
             id==focus?'>':' ',id,nick,
             muted[i]?"[muted] ":"",
             ghost?"[ghost] ":"",
+            resyncing?"⚠resync ":"",
             err?"! ":"",err?err:line);
         terminal_move(r0+1+i,c0+1);
         if (id==focus) terminal_style_reverse();
@@ -5631,6 +5637,9 @@ static void collab_status_console(void) {
             at+=(size_t)snprintf(shares+at,sizeof(shares)-at,"%s%u",
                 k?",":"",acl[k]);
         if (e) log_console("Jam: slot %d error: %s",slots[i],e);
+        else if (collab_slot_resyncing(slots[i]))
+            log_console("Jam: slot %d resyncing from a peer snapshot",
+                slots[i]);
         else log_console("Jam: slot %d ok%s%s%s%s",slots[i],
             collab_slot_muted(slots[i])?" muted":"",
             na>0?" shared:":"",shares);

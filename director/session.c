@@ -2555,6 +2555,7 @@ static void handle_member_kick(DirectorSession *s, const CpMsg *msg,
     send_ack(s,msg->has_id?msg->id:0);
 }
 /* --- dispatcher --- */
+static void handle_resync_req(DirectorSession *s, const CpMsg *msg);
 static int is_client_type(CpType type) {
     switch (type) {
     case CP_T_HELLO: case CP_T_AUTH: case CP_T_JOIN: case CP_T_PING:
@@ -2566,6 +2567,7 @@ static int is_client_type(CpType type) {
     case CP_T_MEMBER_BAN: case CP_T_REKEY: case CP_T_REKEY_ACK:
     case CP_T_ROOM_UPDATE: case CP_T_ROOM_DELETE: case CP_T_SEALED_MSG:
     case CP_T_LEAVE: case CP_T_PROFILE_UPDATE: case CP_T_TEMPO_GRANT:
+    case CP_T_RESYNC_REQ:
         return 1;
     default:
         break;
@@ -2622,7 +2624,7 @@ static void dispatch_control(DirectorSession *s, const CpMsg *msg,
         case CP_T_PROFILE_UPDATE:
             kind=RL_PROFILE;
             break;
-        case CP_T_SEALED_MSG: case CP_T_SLIDER:
+        case CP_T_SEALED_MSG: case CP_T_SLIDER: case CP_T_RESYNC_REQ:
             kind=RL_MSG;
             break;
         case CP_T_INVITE_CREATE: case CP_T_INVITE_REVOKE:
@@ -2674,6 +2676,9 @@ static void dispatch_control(DirectorSession *s, const CpMsg *msg,
         break;
     case CP_T_SEALED_MSG:
         handle_sealed_relay(s,msg,"sealed_msg");
+        break;
+    case CP_T_RESYNC_REQ:
+        handle_resync_req(s,msg);
         break;
     case CP_T_SLIDER:
         handle_sealed_relay(s,msg,"slider");
@@ -2762,6 +2767,7 @@ static void relay_binary(DirectorRoom *room, DirectorSession *except,
     free(frame);
 }
 #define DIRECTOR_SNAPSHOT_TIMEOUT_US 30000000u
+#define DIRECTOR_RESYNC_INTERVAL_US 5000000u
 static int snapshot_target(DirectorRoom *room, unsigned slot, int fallback,
     DirectorSession **target) {
     DirectorSession *best=NULL;
@@ -2857,6 +2863,64 @@ static void snapshot_maybe_request(DirectorRoom *room, unsigned slot,
         if (!target) return;
     }
     send_snapshot_request(target,slot);
+}
+/* A client whose shared doc was quarantined asks for a fresh snapshot.
+   Pick another writer (never the requester, whose doc is unusable) and
+   send the same snapshot_req control the compaction path uses. An empty
+   upto map asks the responder for its whole state; no log truncation is
+   attempted because this request is not tied to the store's cutoff. */
+static DirectorSession *resync_target(DirectorRoom *room, unsigned slot,
+    DirectorSession *except) {
+    DirectorSession *best=NULL;
+    unsigned i;
+    if (!room || slot>=DIRECTOR_SLOTS_MAX) return NULL;
+    for (i=0;i<DIRECTOR_SESSIONS_MAX;i++) {
+        DirectorSession *s=sessions[i];
+        if (!s || s==except || s->room!=room || !s->member ||
+            s->phase<2 || !s->joined) continue;
+        if (!slot_writable(room,s->member,slot)) continue;
+        if (slot!=0 && room->slots[slot].owner==s->member->id) return s;
+        if (!best || s->connected_us<best->connected_us) best=s;
+    }
+    return best;
+}
+static void handle_resync_req(DirectorSession *s, const CpMsg *msg) {
+    const void *obj=msg->owned;
+    unsigned slot=0;
+    uint64_t now=director_now_us();
+    DirectorSession *target=NULL;
+    cJSON *out=NULL, *upto=NULL;
+    char *text=NULL;
+    if (!check_slot(obj,&slot)) {
+        send_error(s,CP_E_SCHEMA,"slot 0-15 required",msg->has_id,msg->id);
+        return;
+    }
+    if (s->room->resync_req_us[slot] &&
+        now-s->room->resync_req_us[slot]<DIRECTOR_RESYNC_INTERVAL_US)
+        return;
+    target=resync_target(s->room,slot,s);
+    if (!target) {
+        send_error(s,CP_E_NOT_FOUND,"no snapshot source",msg->has_id,msg->id);
+        return;
+    }
+    out=cJSON_CreateObject();
+    upto=cJSON_CreateObject();
+    if (!out || !upto) goto done;
+    cJSON_AddStringToObject(out,"t","snapshot_req");
+    cJSON_AddNumberToObject(out,"slot",(double)slot);
+    cJSON_AddItemToObject(out,"upto",upto);
+    upto=NULL;
+    text=json_print(out);
+    out=NULL;
+    if (!text || !director_session_send(target,text,strlen(text)))
+        director_log("resync request room=%s slot=%u failed",s->room->id,
+            slot);
+    else
+        s->room->resync_req_us[slot]=now;
+done:
+    free(text);
+    cJSON_Delete(out);
+    cJSON_Delete(upto);
 }
 static void handle_binary(DirectorSession *s, const uint8_t *frame,
     size_t len) {

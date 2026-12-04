@@ -27,6 +27,7 @@ static const CpTypeName type_names[] = {
     {"error",CP_T_ERROR},{"kicked",CP_T_KICKED},
     {"room_updated",CP_T_ROOM_UPDATED},
     {"ping_req",CP_T_PING_REQ},{"pong_req",CP_T_PONG_REQ},
+    {"resync_req",CP_T_RESYNC_REQ},
 };
 const char *cp_error_string(CpError error) {
     switch (error) {

@@ -2516,6 +2516,75 @@ int main(void) {
         }
         while (collab_doc_deltas(0,&drain)) free(drain);
     }
+    /* T8 quarantine and automatic resync: force a deadline on Alice's
+       live slot 0 doc, show the resyncing state, then have the director
+       ask Bob for a fresh snapshot and apply it. */
+    {
+        const int shadow=14;
+        uint8_t *snapshot=NULL, *enc=NULL, *frame=NULL, nonce[24];
+        size_t snapshot_len=0, enclen=0, frame_len=0, pos;
+        cJSON *req=NULL;
+        int tries, recovered=0;
+        char *text=NULL;
+        char *blob=malloc(200001);
+        CHECK(blob!=NULL,"resync fixture allocation");
+        memset(blob,'x',200000);
+        blob[200000]=0;
+        cd_set_budget_seconds(0.000000001);
+        CHECK(!collab_submit_edit(0,0,0,blob,err,sizeof(err)),
+            "deadline rejects a large local insert");
+        cd_set_budget_seconds(0.05);
+        free(blob);
+        CHECK(collab_slot_resyncing(0),"quarantined slot shows resyncing");
+        CHECK(collab_resyncing(),"resyncing aggregate is set");
+        /* The next poll sends resync_req; the director picks Bob (Alice is
+           the requester and cannot answer from her quarantined doc). */
+        for (tries=0;tries<20 && !req;tries++) {
+            cJSON *obj;
+            const cJSON *type;
+            CHECK(collab_poll(100)>=0,"resync request poll");
+            obj=raw_recv_fresh(&bob,1000);
+            if (!obj) continue;
+            type=cJSON_GetObjectItemCaseSensitive(obj,"t");
+            if (cJSON_IsString(type) &&
+                !strcmp(type->valuestring,"snapshot_req")) req=obj;
+            else cJSON_Delete(obj);
+        }
+        CHECK(req!=NULL,"director requests a peer snapshot");
+        {
+            const cJSON *item=cJSON_GetObjectItemCaseSensitive(req,"slot");
+            const cJSON *upto=cJSON_GetObjectItemCaseSensitive(req,"upto");
+            CHECK(cJSON_IsNumber(item) && item->valueint==0,
+                "resync snapshot_req slot");
+            CHECK(cJSON_IsObject(upto) && cJSON_GetArraySize(upto)==0,
+                "resync snapshot_req has no compaction marks");
+        }
+        cJSON_Delete(req);
+        req=NULL;
+        CHECK(cd_snapshot(shadow,&snapshot,&snapshot_len,err,sizeof(err)),
+            "peer resync snapshot encode");
+        for (pos=0;pos<sizeof(nonce);pos++) nonce[pos]=(uint8_t)(0xd0+pos);
+        CHECK(ccr_seal_frame_nonce(bob_frame,TEST_ROOM,0,0,3,
+            ++bob_bin_seq,bob_pk,bob_sk,nonce,snapshot,snapshot_len,&enc,
+            &enclen),"peer resync snapshot seal");
+        frame=raw_make_binary(3,0,0,bob_bin_seq,0,enc,enclen,&frame_len);
+        CHECK(frame!=NULL,"peer resync snapshot frame");
+        CHECK(raw_send(&bob,frame,frame_len,1),"peer resync snapshot send");
+        free(snapshot);
+        free(enc);
+        free(frame);
+        for (tries=0;tries<50 && !recovered;tries++) {
+            CHECK(collab_poll(1000)>=0,"resync snapshot poll");
+            if (collab_slot_resyncing(0)) continue;
+            text=collab_doc_text(0);
+            if (text && !strcmp(text,"A\303\247\360\237\230\200BS"))
+                recovered=1;
+            free(text);
+            text=NULL;
+        }
+        CHECK(recovered,"slot doc resynced from peer snapshot");
+        CHECK(!collab_resyncing(),"resyncing state cleared");
+    }
     /* M4 clock sampling: the auto-schedule (burst on synced, 2 s cadence)
        converges on its own; explicit pings exercise the public API on top.
        The pong handler feeds the §8.2 filter. Loopback shares a machine

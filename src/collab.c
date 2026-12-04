@@ -1843,6 +1843,8 @@ static uint32_t collab_bin_seq=0;
 static uint8_t collab_doc_known[CP_SLOTS_MAX];
 static uint8_t collab_doc_writable[CP_SLOTS_MAX];
 static uint8_t collab_doc_warned[CP_SLOTS_MAX];
+static uint8_t collab_doc_resyncing[CP_SLOTS_MAX];
+static double collab_doc_resync_at[CP_SLOTS_MAX];
 static uint32_t collab_doc_seen[CP_SLOTS_MAX][COLLAB_MAX_MEMBERS+1];
 typedef struct {
     uint8_t **updates;
@@ -1976,6 +1978,8 @@ static void collab_doc_drop_slot(int slot) {
     collab_doc_known[slot]=0;
     collab_doc_writable[slot]=0;
     collab_doc_warned[slot]=0;
+    collab_doc_resyncing[slot]=0;
+    collab_doc_resync_at[slot]=0.0;
     memset(collab_doc_seen[slot],0,sizeof(collab_doc_seen[slot]));
     collab_snapshot_req_at[slot]=0.0;
     collab_replay_free_slot(slot);
@@ -2020,6 +2024,8 @@ static void collab_doc_session_reset(void) {
         collab_doc_known[slot]=0;
         collab_doc_writable[slot]=0;
         collab_doc_warned[slot]=0;
+        collab_doc_resyncing[slot]=0;
+        collab_doc_resync_at[slot]=0.0;
         free(collab_doc_pending[slot]);
         collab_doc_pending[slot]=NULL;
     }
@@ -2391,6 +2397,56 @@ static int collab_send_json(cJSON *obj) {
     ok=ctr_send_text(collab_transport,text,strlen(text));
     free(text);
     return ok;
+}
+/* T8 recovery: a deadline-interrupted slot doc is quarantined in
+   collab_doc.c. Drop it, show the resyncing state, and ask the director
+   for a fresh peer snapshot. The local text is not preserved; updates
+   that already reached a peer come back in that snapshot. */
+static void collab_doc_resync_begin(int slot) {
+    if (slot<0 || slot>=CP_SLOTS_MAX) return;
+    if (!collab_doc_resyncing[slot])
+        log_console("Jam: slot %d document quarantined; resyncing",slot);
+    collab_doc_drop_slot(slot);
+    collab_doc_resyncing[slot]=1;
+    collab_doc_resync_at[slot]=0.0;
+}
+static void collab_doc_resync_done(int slot) {
+    if (slot<0 || slot>=CP_SLOTS_MAX || !collab_doc_resyncing[slot]) return;
+    collab_doc_resyncing[slot]=0;
+    collab_doc_resync_at[slot]=0.0;
+    log_console("Jam: slot %d resynced from snapshot",slot);
+}
+static void collab_doc_resync_pump(void) {
+    int slot;
+    double now;
+    if (!collab_transport || !collab_joined_flag || !collab_synced_flag)
+        return;
+    now=now_seconds();
+    for (slot=0;slot<CP_SLOTS_MAX;slot++) {
+        cJSON *req;
+        int first=collab_doc_resync_at[slot]==0.0;
+        if (!collab_doc_resyncing[slot]) continue;
+        if (!first && now-collab_doc_resync_at[slot]<5.0) continue;
+        req=cJSON_CreateObject();
+        if (!req) continue;
+        cJSON_AddStringToObject(req,"t","resync_req");
+        cJSON_AddNumberToObject(req,"slot",(double)slot);
+        if (collab_send_json(req)) {
+            collab_doc_resync_at[slot]=now;
+            if (first)
+                log_console("Jam: requested resync for slot %d",slot);
+        }
+        cJSON_Delete(req);
+    }
+}
+int collab_slot_resyncing(int slot) {
+    return slot>=0 && slot<CP_SLOTS_MAX?collab_doc_resyncing[slot]:0;
+}
+int collab_resyncing(void) {
+    int slot;
+    for (slot=0;slot<CP_SLOTS_MAX;slot++)
+        if (collab_doc_resyncing[slot]) return 1;
+    return 0;
 }
 /* malloc'd base64url of in (no padding). */
 static char *collab_b64enc(const uint8_t *in, size_t len) {
@@ -3571,7 +3627,9 @@ static int collab_handle_binary(const uint8_t *frame, size_t len) {
     }
     if (!cd_apply_remote((int)hdr.slot,plain,plainlen,&deltas,err,
             sizeof(err))) {
-        if (!collab_doc_warned[hdr.slot]) {
+        if (cd_slot_quarantined((int)hdr.slot)) {
+            collab_doc_resync_begin((int)hdr.slot);
+        } else if (!collab_doc_warned[hdr.slot]) {
             log_console("Jam: dropped invalid document update for slot %u: %s",
                 hdr.slot,err[0]?err:"no reason");
             collab_doc_warned[hdr.slot]=1;
@@ -3581,6 +3639,7 @@ static int collab_handle_binary(const uint8_t *frame, size_t len) {
         return 1;
     }
     collab_doc_warned[hdr.slot]=0;
+    if (hdr.kind==3) collab_doc_resync_done((int)hdr.slot);
     if (hdr.member>0 && hdr.member<=COLLAB_MAX_MEMBERS &&
         hdr.seq>collab_doc_seen[hdr.slot][hdr.member])
         collab_doc_seen[hdr.slot][hdr.member]=hdr.seq;
@@ -3668,6 +3727,7 @@ static int collab_finish_sync(const cJSON *obj) {
         free(diff);
         free(deltas);
         collab_replay_free_slot(slot);
+        collab_doc_resync_done(slot);
         listed[slot]=1;
         continue;
 slot_fail:
@@ -3689,6 +3749,7 @@ slot_fail:
 }
 static int collab_handle_snapshot_req(const cJSON *obj) {
     const cJSON *item=cJSON_GetObjectItemCaseSensitive(obj,"slot");
+    const cJSON *upto=cJSON_GetObjectItemCaseSensitive(obj,"upto");
     uint32_t members[CP_MEMBERS_MAX], seqs[CP_MEMBERS_MAX];
     size_t count=0, i;
     double now=now_seconds();
@@ -3701,8 +3762,12 @@ static int collab_handle_snapshot_req(const cJSON *obj) {
         item->valuedouble>=CP_SLOTS_MAX ||
         item->valuedouble!=(double)(int)item->valuedouble) return 1;
     slot=(int)item->valuedouble;
-    if (!cp_get_upto(obj,"upto",members,seqs,CP_MEMBERS_MAX,&count) ||
-        !collab_can_write(slot) || !collab_doc_known[slot]) return 1;
+    /* A resync request has no compaction marks: an empty upto asks for the
+       responder's whole state. Compaction requests still need every mark. */
+    if (cJSON_IsObject(upto) && cJSON_GetArraySize(upto)==0) count=0;
+    else if (!cp_get_upto(obj,"upto",members,seqs,CP_MEMBERS_MAX,&count))
+        return 1;
+    if (!collab_can_write(slot) || !collab_doc_known[slot]) return 1;
     for (i=0;i<count;i++)
         if (members[i]>COLLAB_MAX_MEMBERS ||
             !collab_doc_seen[slot][members[i]] ||
@@ -3710,8 +3775,10 @@ static int collab_handle_snapshot_req(const cJSON *obj) {
     if (now-collab_snapshot_req_at[slot]<30.0) return 1;
     collab_snapshot_req_at[slot]=now;
     if (!cd_snapshot(slot,&snapshot,&len,err,sizeof(err))) {
-        log_console("Jam: snapshot request for slot %d failed: %s",slot,
-            err[0]?err:"no reason");
+        if (cd_slot_quarantined(slot)) collab_doc_resync_begin(slot);
+        else
+            log_console("Jam: snapshot request for slot %d failed: %s",slot,
+                err[0]?err:"no reason");
         return 1;
     }
     if (!collab_send_doc_frame(3,slot,snapshot,len))
@@ -5479,12 +5546,14 @@ int collab_poll(int timeout_ms) {
     if (!collab_transport) return -1;
     collab_clock_pump();
     collab_awareness_pump();
+    collab_doc_resync_pump();
     rc=collab_recv_frame(&text,&bin,&binlen,timeout_ms);
     if (rc<=0) {
         free(text);
         free(bin);
         collab_clock_pump();
         collab_awareness_pump();
+        collab_doc_resync_pump();
         return rc;
     }
     if (bin) {
@@ -6723,7 +6792,10 @@ int collab_submit_edit(int slot, size_t a_byte, size_t b_byte,
     }
     if (!collab_doc_ensure_slot(slot,err,errlen)) return 0;
     current=cd_text(slot,err,errlen);
-    if (!current) return 0;
+    if (!current) {
+        if (cd_slot_quarantined(slot)) collab_doc_resync_begin(slot);
+        return 0;
+    }
     current_len=strlen(current);
     text_len=strlen(text_utf8);
     if (a_byte>current_len) a_byte=current_len;
@@ -6745,6 +6817,7 @@ int collab_submit_edit(int slot, size_t a_byte, size_t b_byte,
             slot);
     ok=1;
 done:
+    if (cd_slot_quarantined(slot)) collab_doc_resync_begin(slot);
     if (update) sodium_memzero(update,update_len);
     free(update);
     free(current);
@@ -6759,9 +6832,15 @@ int collab_doc_deltas(int slot, char **json_out) {
     return 1;
 }
 char *collab_doc_text(int slot) {
+    char *text;
     if (slot<0 || slot>=CP_SLOTS_MAX) return NULL;
     if (!collab_doc_known[slot]) return strdup("");
-    return cd_text(slot,NULL,0);
+    text=cd_text(slot,NULL,0);
+    if (!text && cd_slot_quarantined(slot)) {
+        collab_doc_resync_begin(slot);
+        return strdup("");
+    }
+    return text;
 }
 int collab_session_remembered(void) {
     return collab_last.valid?1:0;
@@ -6784,7 +6863,10 @@ static int collab_doc_undo_redo(int slot, int redo, char *err, size_t errlen) {
         return 0;
     }
     if (!(redo?cd_redo(slot,&update,&update_len,err,errlen):
-            cd_undo(slot,&update,&update_len,err,errlen))) return 0;
+            cd_undo(slot,&update,&update_len,err,errlen))) {
+        if (cd_slot_quarantined(slot)) collab_doc_resync_begin(slot);
+        return 0;
+    }
     if (!update || !update_len) {
         collab_fail(err,errlen,redo?"nothing to redo":"nothing to undo");
         free(update);

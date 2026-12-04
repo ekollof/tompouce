@@ -119,6 +119,10 @@ void collab_room_reset(void);
 int collab_room_set_slot(int slot, const char *body, size_t bodylen,
     int remote);
 const char *collab_room_slot_error(int slot);
+/* 1 while a deadline-quarantined slot is waiting for a fresh peer
+   snapshot; the F9 roster and status line show the resyncing state. */
+int collab_slot_resyncing(int slot);
+int collab_resyncing(void);
 int collab_room_apply(double at_cycle, unsigned eval_seq, char *err,
     size_t errlen);
 /* Slot roster (M3): owner member id or -1 when unknown, room-wide mute,
@@ -468,6 +472,10 @@ static inline int collab_room_set_slot(int slot, const char *body,
 static inline const char *collab_room_slot_error(int slot) {
     (void)slot; return NULL;
 }
+static inline int collab_slot_resyncing(int slot) {
+    (void)slot; return 0;
+}
+static inline int collab_resyncing(void) { return 0; }
 static inline void collab_room_note_author(int slot, uint32_t author) {
     (void)slot; (void)author;
 }

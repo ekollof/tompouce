@@ -127,6 +127,15 @@ static cJSON *admin_bans(const DirectorRoom *room) {
             cJSON_Delete(resp);
             return admin_error("out_of_memory");
         }
+        if (room->has_banned_prefix[i]) {
+            char prefix_b64[32];
+            if (cp_b64_encode(room->banned_prefix[i],16,prefix_b64,
+                    sizeof(prefix_b64))==0 ||
+                !cJSON_AddStringToObject(entry,"prefix",prefix_b64)) {
+                cJSON_Delete(resp);
+                return admin_error("out_of_memory");
+            }
+        }
     }
     return resp;
 }
@@ -135,7 +144,9 @@ static cJSON *admin_bans(const DirectorRoom *room) {
 static cJSON *admin_unban(DirectorRoom *room, const uint8_t pk[CCR_PK_BYTES]) {
     unsigned i, at=room->banned_n;
     uint8_t saved_pk[CCR_PK_BYTES];
+    uint8_t saved_prefix[16];
     uint16_t saved_until;
+    int saved_has_prefix=0;
     int persisted=0;
     cJSON *resp;
     for (i=0;i<room->banned_n;i++)
@@ -146,9 +157,13 @@ static cJSON *admin_unban(DirectorRoom *room, const uint8_t pk[CCR_PK_BYTES]) {
     if (at==room->banned_n) return admin_error("not_banned");
     memcpy(saved_pk,room->banned_pk[at],sizeof(saved_pk));
     saved_until=room->banned_until[at];
+    saved_has_prefix=room->has_banned_prefix[at];
+    memcpy(saved_prefix,room->banned_prefix[at],sizeof(saved_prefix));
     for (i=at;i+1<room->banned_n;i++) {
         memcpy(room->banned_pk[i],room->banned_pk[i+1],CCR_PK_BYTES);
         room->banned_until[i]=room->banned_until[i+1];
+        room->has_banned_prefix[i]=room->has_banned_prefix[i+1];
+        memcpy(room->banned_prefix[i],room->banned_prefix[i+1],16);
     }
     room->banned_n--;
     room->dirty=1;
@@ -158,9 +173,14 @@ static cJSON *admin_unban(DirectorRoom *room, const uint8_t pk[CCR_PK_BYTES]) {
                 memcpy(room->banned_pk[i],room->banned_pk[i-1],
                     CCR_PK_BYTES);
                 room->banned_until[i]=room->banned_until[i-1];
+                room->has_banned_prefix[i]=room->has_banned_prefix[i-1];
+                memcpy(room->banned_prefix[i],room->banned_prefix[i-1],16);
             }
             memcpy(room->banned_pk[at],saved_pk,sizeof(saved_pk));
             room->banned_until[at]=saved_until;
+            room->has_banned_prefix[at]=saved_has_prefix;
+            memcpy(room->banned_prefix[at],saved_prefix,
+                sizeof(saved_prefix));
             room->banned_n++;
             room->dirty=1;
             return admin_error("save_failed");

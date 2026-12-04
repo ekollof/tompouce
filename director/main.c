@@ -6,6 +6,7 @@
 #include "config.h"
 #include "creation_token.h"
 #include "blob_store.h"
+#include "client_limit.h"
 #include "codes.h"
 #include "log.h"
 #include "web_api.h"
@@ -220,10 +221,14 @@ static void usage(const char *program) {
         "  --version           print the version and exit\n",
         program);
 }
+typedef struct {
+    uint8_t prefix[16];
+    int has_prefix;
+} DirectorPeerCapture;
 static int callback(struct lws *wsi, enum lws_callback_reasons reason,
     void *user, void *in, size_t len) {
     DirectorSession *session;
-    (void)user;
+    DirectorPeerCapture *capture=(DirectorPeerCapture *)user;
     switch (reason) {
     case LWS_CALLBACK_HTTP:
     case LWS_CALLBACK_HTTP_BODY:
@@ -255,6 +260,20 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
            the certificate even when OpenSSL preverify failed. Enforce the
            CA result explicitly for --client-ca. */
         return len?0:1;
+    case LWS_CALLBACK_FILTER_PROTOCOL_CONNECTION:
+        /* Headers are guaranteed present here. Capture the normalized
+           client prefix before the HTTP upgrade state is released; the
+           ESTABLISHED fallback keeps direct connections working if the
+           per-session capture is unavailable. */
+        if (capture) {
+            DirectorClientAddr client_addr;
+            if (director_client_addr_wsi(wsi,config.trust_proxy,
+                    &client_addr)) {
+                director_client_prefix(&client_addr,capture->prefix);
+                capture->has_prefix=1;
+            }
+        }
+        break;
     case LWS_CALLBACK_ESTABLISHED:
         session=director_session_create(wsi);
         if (!session) {
@@ -262,6 +281,18 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
             lws_close_reason(wsi,(enum lws_close_status)1013,busy,
                 sizeof(busy)-1);
             return -1;
+        }
+        if (capture && capture->has_prefix) {
+            memcpy(session->peer_prefix,capture->prefix,
+                sizeof(session->peer_prefix));
+            session->has_peer_prefix=1;
+        } else {
+            DirectorClientAddr client_addr;
+            if (director_client_addr_wsi(wsi,config.trust_proxy,
+                    &client_addr)) {
+                director_client_prefix(&client_addr,session->peer_prefix);
+                session->has_peer_prefix=1;
+            }
         }
         director_log("connect connections=%u",director_session_count());
         break;
@@ -306,6 +337,7 @@ static void protocols_init(void) {
     protocols[0].name=CP_SUBPROTOCOL;
     protocols[0].callback=callback;
     protocols[0].rx_buffer_size=16384;
+    protocols[0].per_session_data_size=sizeof(DirectorPeerCapture);
 }
 static void director_transport_log(int level, const char *line) {
     /* Library diagnostics can include peer addresses and HTTP metadata. */
@@ -558,6 +590,7 @@ int main(int argc, char **argv) {
         }
     }
     director_web_api_set_trust_proxy(trust_proxy);
+    config.trust_proxy=trust_proxy;
     director_web_api_set_room_creation(room_creation);
     director_store_set_total_limit(store_total_bytes);
     if (no_admin_socket && admin_socket_arg) {

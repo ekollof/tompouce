@@ -26,6 +26,10 @@ typedef struct {
     uint8_t challenge[32];
     DirectorRoom *room;
     DirectorMember *member;
+    /* Normalized source prefix captured at the WS upgrade, used only for
+       ban policy. Never logged. */
+    uint8_t peer_prefix[16];
+    int has_peer_prefix;
     uint8_t *rx;
     size_t rx_len;
     size_t rx_cap;
@@ -56,6 +60,9 @@ typedef struct {
     /* Opt-in user-sound blob store (§11.2, D6). Off unless --blob-store:
        the public instance never enables it. */
     int blob_store;
+    /* Match the HTTP quota path: only a loopback peer's X-ClientIP /
+       X-Forwarded-For is trusted for WS admission prefixes. */
+    int trust_proxy;
 } DirectorConfig;
 void director_sessions_init(void);
 unsigned director_session_count(void);

@@ -1661,7 +1661,8 @@ green, docs updated. Milestones map to brief §19 phases.
 
 - [ ] Kick/ban with key rotation, `/collab rotate`, snapshot re-upload,
       pending-rotation UX; complete consent UX; strike rule; `state.json` and
-      save-file protections; `/collab lock`; ban by key/IP prefix. (doing:
+      save-file protections; `/collab lock`; ban by key and source prefix.
+      (doing:
       `/collab rotate` now mints a fresh room key, seals one envelope per
       member, signs the sorted entries with the owner key, bumps the
       director epoch, broadcasts the rekey, clears old-epoch ciphertext
@@ -1672,8 +1673,11 @@ green, docs updated. Milestones map to brief §19 phases.
       in-memory removal/ban list persisted in the room store, and kick
       admission is blocked until the next epoch. A 30 s grace keeps the
       previous frame key accepted after rotation; old-epoch frames are
-      relayed but not persisted. Remaining: ban by IP prefix and the rest
-      of the M7 list.)
+      relayed but not persisted. Permanent bans record the target's
+      normalized `/24` or `/56` source prefix; new keys from it are
+      refused while the owner key, current members and owner-used
+      prefixes are exempt. Remaining: strike rule, state/save protections,
+      complete consent UX and the rest of the M7 list.)
 - [x] Public-instance controls: adaptive 16/18/20-bit PoW, `POST /v1/rooms`,
       `--trust-proxy` per-prefix buckets (30 PoW/min, 5 creations/day), the
       20-active-rooms-per-prefix cap, `/about` asset hashes, public `/about`

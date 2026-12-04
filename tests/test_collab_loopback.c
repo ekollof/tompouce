@@ -3,6 +3,7 @@
    missing the test skips (TOMPOUCE_DIRECTOR_BIN overrides the path). */
 #include "../src/collab_proto.c"
 #include "../director/rate_limits.c"
+#include "../director/blob_store.c"
 #include "../director/room.c"
 #include <arpa/inet.h>
 #include <assert.h>

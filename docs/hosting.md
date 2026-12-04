@@ -575,7 +575,8 @@ tompouce-directorctl rooms`) or as root. The client defaults to
 ids, certificate roles, listener flags, seconds since last activity,
 used slots, pending invites, epoch, clock/key epochs, quantum and lock
 state. `bans` lists permanent bans and temporary kick bans (with the
-rekey epoch at which they expire). `unban` removes one matching ban and
+rekey epoch at which they expire); permanent entries also show the source
+prefix captured with the key, if any. `unban` removes one matching ban and
 persists immediately when a state directory is configured; a failed save
 is reported and the in-memory change is reverted. Unbanning does not
 admit the member: they still need an owner or invite proof to join.

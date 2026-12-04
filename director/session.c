@@ -438,6 +438,13 @@ static void auth_success(DirectorSession *s, DirectorRoom *room,
     }
     s->member=member;
     s->joined=0;
+    if (s->has_peer_prefix) {
+        memcpy(member->peer_prefix,s->peer_prefix,
+            sizeof(member->peer_prefix));
+        member->has_peer_prefix=1;
+    }
+    if (member->is_owner && s->has_peer_prefix)
+        director_room_note_owner_prefix(room,s->peer_prefix);
     member->last_seen_us=director_now_us();
     randombytes_buf(member->resume.key,sizeof(member->resume.key));
     member->resume.present=1;
@@ -469,14 +476,6 @@ static void auth_success(DirectorSession *s, DirectorRoom *room,
                 room_member_count(room));
     }
 }
-static int room_banned(const DirectorRoom *room, const uint8_t pk[32]) {
-    unsigned i;
-    if (!room || !pk) return 0;
-    for (i=0;i<room->banned_n;i++)
-        if ((!room->banned_until[i] || room->key_epoch<room->banned_until[i]) &&
-            !memcmp(room->banned_pk[i],pk,CCR_PK_BYTES)) return 1;
-    return 0;
-}
 static int room_epoch_allowed(const DirectorRoom *room, uint16_t epoch) {
     return director_room_epoch_allowed(room,epoch,director_now_us());
 }
@@ -504,7 +503,8 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
         return;
     }
     room=director_room_find(room_id);
-    if (room_banned(room,pk)) {
+    if (!director_room_admit(room,pk,
+            s->has_peer_prefix?s->peer_prefix:NULL)) {
         send_error(s,CP_E_BANNED,"member is banned",msg->has_id,msg->id);
         return;
     }
@@ -2484,6 +2484,14 @@ static void handle_member_kick(DirectorSession *s, const CpMsg *msg,
     if (!text) { free(notice); return; }
     memcpy(s->room->banned_pk[record],target->pk,CCR_PK_BYTES);
     s->room->banned_until[record]=(ban||permanent)?0:epoch_next;
+    if (ban||permanent) {
+        if (target->has_peer_prefix) {
+            memcpy(s->room->banned_prefix[record],target->peer_prefix,16);
+            s->room->has_banned_prefix[record]=1;
+        }
+    } else {
+        s->room->has_banned_prefix[record]=0;
+    }
     if (record==s->room->banned_n) s->room->banned_n++;
     for (i=0;i<DIRECTOR_SESSIONS_MAX;i++) {
         DirectorSession *peer=sessions[i];

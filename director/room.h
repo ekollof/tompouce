@@ -15,6 +15,8 @@
 /* Public-instance cap per /24 or /56 source. Counted live, so deleting
    or expiring a room releases its slot. */
 #define DIRECTOR_ROOMS_PER_PREFIX_MAX 20
+/* Owner networks remembered for prefix-ban exemptions. */
+#define DIRECTOR_OWNER_PREFIXES_MAX 4
 /* Reap memberless rooms after this long without a connection (section
    18.4 room_idle_days). Until the config system lands this is fixed. */
 #define DIRECTOR_ROOM_IDLE_US ((uint64_t)1209600*1000000u)
@@ -61,6 +63,10 @@ typedef struct {
     /* Next director ping_req for this member (2 s cadence, swept). */
     uint64_t ping_req_next_us;
     uint64_t last_seen_us;
+    /* Normalized source prefix of the last authenticated connection.
+       Runtime-only; copied into a ban record if the owner bans this key. */
+    uint8_t peer_prefix[16];
+    int has_peer_prefix;
     DirectorResume resume;
     /* Malformed-frame strikes for the 1008 policy. */
     unsigned strikes;
@@ -189,7 +195,20 @@ typedef struct {
        the kick expires at that key epoch. */
     uint8_t banned_pk[DIRECTOR_MEMBERS_MAX][CCR_PK_BYTES];
     uint16_t banned_until[DIRECTOR_MEMBERS_MAX]; /* 0 is a ban, otherwise rekey */
+    /* Permanent bans also record the target's normalized source prefix
+       (/24 IPv4, /56 IPv6) when known. Prefix bans are never standalone:
+       entry i always has a pk. New keys from that prefix are refused, but
+       the owner key, existing members and the owner's own prefixes are
+       exempt (see director_room_admit). */
+    uint8_t banned_prefix[DIRECTOR_MEMBERS_MAX][16];
+    uint8_t has_banned_prefix[DIRECTOR_MEMBERS_MAX];
     unsigned banned_n;
+    /* Last few prefixes the owner authenticated from. A prefix ban must
+       not shut out the owner's second client on the same network, so any
+       new key from an owner-used prefix stays admissible. Persisted with
+       the room; bounded FIFO keeps the most recent entries. */
+    uint8_t owner_prefixes[DIRECTOR_OWNER_PREFIXES_MAX][16];
+    unsigned owner_prefix_n;
     uint64_t created_us;
     /* Room policy (room_update, owner only). Quantum [0,1] means live. */
     uint64_t quantum_num;
@@ -247,6 +266,19 @@ DirectorMember *director_member_add(DirectorRoom *room, const uint8_t *pk,
     int is_owner, uint64_t now_us);
 DirectorMember *director_member_by_pk(DirectorRoom *room, const uint8_t *pk);
 DirectorMember *director_member_by_id(DirectorRoom *room, uint32_t id);
+/* Admission against the persisted removal list. A permanent ban entry
+   carries both the member key and, when known, its source prefix. A
+   matching prefix refuses new keys only: the owner key, existing members
+   and prefixes the owner has authenticated from are exempt. Kicks expire
+   by key epoch and never contribute a prefix. `prefix` may be NULL when
+   the peer address was unavailable. */
+int director_room_banned(const DirectorRoom *room, const uint8_t pk[32]);
+int director_room_admit(const DirectorRoom *room, const uint8_t pk[32],
+    const uint8_t prefix[16]);
+/* Record an owner source prefix (deduped, bounded FIFO) and mark the room
+   dirty when it changes. */
+void director_room_note_owner_prefix(DirectorRoom *room,
+    const uint8_t prefix[16]);
 /* Role label for rosters and diagnostics: owner, listener or editor. */
 const char *director_member_role_name(const DirectorMember *m);
 void director_member_remove(DirectorRoom *room, DirectorMember *member);

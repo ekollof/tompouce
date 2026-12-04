@@ -139,6 +139,9 @@ if(WITH_COLLAB AND TARGET tompouce-director)
     set_tests_properties(director_quota PROPERTIES TIMEOUT 120)
     tompouce_test(creation_token)
     target_link_libraries(test_creation_token PRIVATE PkgConfig::LIBSODIUM_COLLAB)
+    tompouce_test(director_ban_prefix)
+    target_include_directories(test_director_ban_prefix PRIVATE director include)
+    target_link_libraries(test_director_ban_prefix PRIVATE PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB PkgConfig::LIBCJSON m)
 endif()
 # Lobby nick exchange: two concurrent bare-link clients must see each
 # other's nicks (needs openssl for the throwaway TLS fixture).

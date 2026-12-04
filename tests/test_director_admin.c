@@ -558,8 +558,9 @@ static void check_live(void) {
     char template[]="/tmp/tompouce-admin-XXXXXX";
     char *dir=mkdtemp(template);
     char addr[64], statedir[1096], sockpath[1200], out[65536];
-    char b64[64], req[512];
+    char b64[64], req[512], prefix_b64[32];
     uint8_t seed_pk[32];
+    uint8_t seed_prefix[16]={0,0,0,0,0,0,0,0,0,0,0xff,0xff,203,0,113,0};
     char *args[16];
     int n=0, port, status=0;
     pid_t pid;
@@ -591,10 +592,14 @@ static void check_live(void) {
         seed->max_members=DIRECTOR_MEMBERS_MAX;
         memcpy(seed->banned_pk[0],seed_pk,sizeof(seed_pk));
         seed->banned_until[0]=0;
+        memcpy(seed->banned_prefix[0],seed_prefix,sizeof(seed_prefix));
+        seed->has_banned_prefix[0]=1;
         seed->banned_n=1;
         assert(director_store_save(seed));
     }
     assert(cp_b64_encode(seed_pk,sizeof(seed_pk),b64,sizeof(b64))>0);
+    assert(cp_b64_encode(seed_prefix,sizeof(seed_prefix),prefix_b64,
+        sizeof(prefix_b64))>0);
     pid=fork();
     assert(pid>=0);
     if (pid==0) {
@@ -629,7 +634,8 @@ static void check_live(void) {
     }
     snprintf(req,sizeof(req),"{\"op\":\"bans\",\"room\":\"%s\"}",ROOM2);
     assert(admin_request(sockpath,req,out,sizeof(out)));
-    assert(strstr(out,"\"ok\":true") && strstr(out,b64));
+    assert(strstr(out,"\"ok\":true") && strstr(out,b64) &&
+        strstr(out,prefix_b64));
     snprintf(req,sizeof(req),"{\"op\":\"unban\",\"room\":\"%s\","
         "\"pk\":\"%s\"}",ROOM2,b64);
     assert(admin_request(sockpath,req,out,sizeof(out)));

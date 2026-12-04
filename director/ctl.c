@@ -272,8 +272,13 @@ static int cmd_bans(const char *socket_path, const char *room, int json) {
     cJSON_ArrayForEach(entry,bans) {
         const cJSON *pk=cJSON_GetObjectItemCaseSensitive(entry,"pk");
         const cJSON *until=cJSON_GetObjectItemCaseSensitive(entry,"until");
+        const cJSON *prefix=cJSON_GetObjectItemCaseSensitive(entry,"prefix");
         if (!cJSON_IsString(pk)) continue;
-        if (cJSON_IsNumber(until) && until->valuedouble>0)
+        if (cJSON_IsString(prefix))
+            printf("%s\t%s\tprefix %s\n",pk->valuestring,
+                cJSON_IsNumber(until) && until->valuedouble>0?
+                    "until epoch":"permanent",prefix->valuestring);
+        else if (cJSON_IsNumber(until) && until->valuedouble>0)
             printf("%s\tuntil epoch %d\n",pk->valuestring,
                 (int)until->valuedouble);
         else

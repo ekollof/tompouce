@@ -2539,8 +2539,14 @@ osig  = Ed25519_sign(osk, "tpc-rekey-v1" ‖ room_id ‖ epoch(u16) ‖ BLAKE2b(
   member. Rotation protects **future** content.
 - **Ban list.** The director keeps bans by member public key in memory and
   persists them in the opaque room store, so a director restart keeps them.
-  A kick blocks that key until rotation; a ban does not expire. IP-prefix
-  bans are not implemented yet.
+  A kick blocks that key until rotation; a ban does not expire. A permanent
+  ban also records the member's last normalized source prefix (`/24` IPv4,
+  `/56` IPv6) when the director saw one. That prefix refuses **new** member
+  keys only: the owner key, current members, and prefixes the owner has
+  authenticated from remain admissible. The owner's second client on the
+  same NAT therefore survives a ban of an unrelated member. Kicks carry no
+  prefix, and there is no IP-only ban entry: every removal starts from a
+  member key and its signed certificate.
 - **Grace.** For 30 seconds after a rotation the director still accepts and
   relays the previous epoch's binary frames, and clients keep the previous
   frame key to decrypt them. Old-epoch frames are not persisted; after the

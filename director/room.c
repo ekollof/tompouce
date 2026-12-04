@@ -35,6 +35,54 @@ unsigned director_room_count_prefix(const uint8_t prefix[16]) {
     }
     return n;
 }
+int director_room_banned(const DirectorRoom *room, const uint8_t pk[32]) {
+    unsigned i;
+    if (!room || !pk) return 0;
+    for (i=0;i<room->banned_n;i++)
+        if ((!room->banned_until[i] ||
+                room->key_epoch<room->banned_until[i]) &&
+            !memcmp(room->banned_pk[i],pk,CCR_PK_BYTES)) return 1;
+    return 0;
+}
+int director_room_admit(const DirectorRoom *room, const uint8_t pk[32],
+    const uint8_t prefix[16]) {
+    unsigned i;
+    if (!room || !pk) return 1;
+    if (director_room_banned(room,pk)) return 0;
+    if (!prefix || !room->banned_n) return 1;
+    /* Never let a prefix ban remove the owner or anyone already in the
+       room. This also keeps the owner's second client on the same NAT
+       alive when an unrelated member is banned. */
+    if (room->has_opk && !sodium_memcmp(room->opk,pk,CCR_PK_BYTES))
+        return 1;
+    for (i=0;i<DIRECTOR_MEMBERS_MAX;i++)
+        if (room->members[i].used &&
+            !memcmp(room->members[i].pk,pk,CCR_PK_BYTES)) return 1;
+    for (i=0;i<room->owner_prefix_n && i<DIRECTOR_OWNER_PREFIXES_MAX;i++)
+        if (!memcmp(room->owner_prefixes[i],prefix,16)) return 1;
+    for (i=0;i<room->banned_n;i++) {
+        if (room->banned_until[i] || !room->has_banned_prefix[i]) continue;
+        if (!memcmp(room->banned_prefix[i],prefix,16)) return 0;
+    }
+    return 1;
+}
+void director_room_note_owner_prefix(DirectorRoom *room,
+    const uint8_t prefix[16]) {
+    unsigned i;
+    if (!room || !prefix) return;
+    for (i=0;i<room->owner_prefix_n && i<DIRECTOR_OWNER_PREFIXES_MAX;i++)
+        if (!memcmp(room->owner_prefixes[i],prefix,16)) return;
+    if (room->owner_prefix_n<DIRECTOR_OWNER_PREFIXES_MAX) {
+        memcpy(room->owner_prefixes[room->owner_prefix_n],prefix,16);
+        room->owner_prefix_n++;
+    } else {
+        memmove(room->owner_prefixes[0],room->owner_prefixes[1],
+            16*(DIRECTOR_OWNER_PREFIXES_MAX-1));
+        memcpy(room->owner_prefixes[DIRECTOR_OWNER_PREFIXES_MAX-1],prefix,
+            16);
+    }
+    room->dirty=1;
+}
 DirectorRoom *director_room_claim(const char *id) {
     unsigned i;
     size_t len;

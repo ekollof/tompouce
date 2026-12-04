@@ -253,6 +253,20 @@ int director_store_save(const DirectorRoom *room) {
             goto done;
         }
         cJSON_Delete(pk);
+        if (room->has_banned_prefix[i]) {
+            cJSON *prefix=store_b64(room->banned_prefix[i],16);
+            if (!prefix) {
+                cJSON_Delete(entry);
+                goto done;
+            }
+            if (!cJSON_AddStringToObject(entry,"prefix",
+                    prefix->valuestring)) {
+                cJSON_Delete(prefix);
+                cJSON_Delete(entry);
+                goto done;
+            }
+            cJSON_Delete(prefix);
+        }
         if (!cJSON_AddItemToArray(bans,entry)) {
             cJSON_Delete(entry);
             goto done;
@@ -260,6 +274,20 @@ int director_store_save(const DirectorRoom *room) {
     }
     cJSON_AddItemToObject(root,"bans",bans);
     bans=NULL;
+    if (room->owner_prefix_n>0) {
+        cJSON *owner=cJSON_CreateArray();
+        if (!owner) goto done;
+        for (i=0;i<room->owner_prefix_n &&
+                i<DIRECTOR_OWNER_PREFIXES_MAX;i++) {
+            cJSON *prefix=store_b64(room->owner_prefixes[i],16);
+            if (!prefix || !cJSON_AddItemToArray(owner,prefix)) {
+                cJSON_Delete(prefix);
+                cJSON_Delete(owner);
+                goto done;
+            }
+        }
+        cJSON_AddItemToObject(root,"owner_prefixes",owner);
+    }
     {
         cJSON *epoch=cJSON_CreateArray();
         if (!epoch) goto done;
@@ -596,10 +624,13 @@ static int store_load_room(const char *room_id, const char *path,
             const cJSON *pk_item=cJSON_GetObjectItemCaseSensitive(entry,"pk");
             const cJSON *until_item=cJSON_GetObjectItemCaseSensitive(entry,
                 "until");
-            uint8_t *raw=NULL;
-            size_t rawlen=0;
+            const cJSON *prefix_item=cJSON_GetObjectItemCaseSensitive(entry,
+                "prefix");
+            uint8_t *raw=NULL, *prefix_raw=NULL;
+            size_t rawlen=0, prefix_len=0;
             double until;
             unsigned k;
+            int has_prefix=0;
             if (!cJSON_IsString(pk_item) || !pk_item->valuestring ||
                 !store_unb64(pk_item,&raw,&rawlen,CCR_PK_BYTES) ||
                 rawlen!=CCR_PK_BYTES ||
@@ -612,19 +643,56 @@ static int store_load_room(const char *room_id, const char *path,
                 free(raw);
                 goto done;
             }
+            if (prefix_item) {
+                if (!store_unb64(prefix_item,&prefix_raw,&prefix_len,16) ||
+                    prefix_len!=16 || until!=0) {
+                    free(raw);
+                    free(prefix_raw);
+                    goto done;
+                }
+                has_prefix=1;
+            }
             for (k=0;k<room->banned_n;k++)
                 if (!memcmp(room->banned_pk[k],raw,CCR_PK_BYTES)) {
                     free(raw);
+                    free(prefix_raw);
                     goto done;
                 }
             memcpy(room->banned_pk[room->banned_n],raw,CCR_PK_BYTES);
             room->banned_until[room->banned_n]=(uint16_t)until;
+            if (has_prefix) {
+                memcpy(room->banned_prefix[room->banned_n],prefix_raw,16);
+                room->has_banned_prefix[room->banned_n]=1;
+            }
             room->banned_n++;
             free(raw);
+            free(prefix_raw);
         }
     }
     if (!store_get_u64(root,"eval_seq",&v,9007199254740992ULL)) goto done;
     room->eval_seq=v;
+    item=cJSON_GetObjectItemCaseSensitive(root,"owner_prefixes");
+    if (item) {
+        const cJSON *entry;
+        if (!cJSON_IsArray(item) ||
+            cJSON_GetArraySize(item)>DIRECTOR_OWNER_PREFIXES_MAX) goto done;
+        cJSON_ArrayForEach(entry,item) {
+            uint8_t *raw=NULL;
+            size_t rawlen=0;
+            unsigned k;
+            if (!store_unb64(entry,&raw,&rawlen,16) || rawlen!=16) {
+                free(raw);
+                goto done;
+            }
+            for (k=0;k<room->owner_prefix_n;k++)
+                if (!memcmp(room->owner_prefixes[k],raw,16)) break;
+            if (k==room->owner_prefix_n) {
+                memcpy(room->owner_prefixes[room->owner_prefix_n],raw,16);
+                room->owner_prefix_n++;
+            }
+            free(raw);
+        }
+    }
     /* Absent on pre-lobby files; a missing flag means a normal room. */
     item=cJSON_GetObjectItemCaseSensitive(root,"lobby");
     room->is_lobby=cJSON_IsTrue(item);

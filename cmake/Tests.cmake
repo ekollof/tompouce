@@ -124,6 +124,12 @@ if(WITH_COLLAB AND TARGET tompouce-director)
         "TOMPOUCE_DIRECTOR_BIN=\"$<TARGET_FILE:tompouce-director>\""
         "TOMPOUCE_DIRECTORCTL_BIN=\"$<TARGET_FILE:tompouce-directorctl>\"")
     set_tests_properties(director_admin PROPERTIES TIMEOUT 120)
+    tompouce_test(director_quota)
+    target_include_directories(test_director_quota PRIVATE director include)
+    target_link_libraries(test_director_quota PRIVATE PkgConfig::LIBWEBSOCKETS)
+    add_dependencies(test_director_quota tompouce-director)
+    target_compile_definitions(test_director_quota PRIVATE "TOMPOUCE_DIRECTOR_BIN=\"$<TARGET_FILE:tompouce-director>\"")
+    set_tests_properties(director_quota PROPERTIES TIMEOUT 120)
 endif()
 # Lobby nick exchange: two concurrent bare-link clients must see each
 # other's nicks (needs openssl for the throwaway TLS fixture).

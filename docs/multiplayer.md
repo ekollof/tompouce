@@ -3226,11 +3226,14 @@ Notes that stay here because they constrain the deployment:
   Phase 6 hardening item
   (TODO); until then a restart is required for cert rotation and clients
   reconnect with backoff and resume (§10.4).
-- The director does not yet consume `X-Forwarded-For` (no `--trust-proxy`
-  yet, `docs/hosting.md` §9): behind any proxy every connection still looks
-  loopback, so per-IP quotas and IP-based moderation cannot bite until that
-  flag lands. Required before the M7 controls below mean anything on a
-  proxied instance.
+- `--trust-proxy` (loopback peers and a loopback `--listen` only) consumes
+  `X-ClientIP`, then the last `X-Forwarded-For` token, and applies
+  per-prefix token buckets: `/24` IPv4, `/56` IPv6. `GET /v1/pow` is
+  30/min with burst 30; `POST /v1/rooms` is 5/day with burst 5. Without
+  the flag, headers are ignored and the buckets stay off rather than
+  treating every proxied client as loopback. The 20-active-rooms-per-
+  prefix cap, adaptive PoW difficulty and IP-based moderation remain
+  open.
 
 **Quotas and abuse controls** (`director.public.conf.example`, public
 overrides of the §18.3 self-hosted defaults above):

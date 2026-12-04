@@ -7378,7 +7378,7 @@ static size_t collab_http_write(void *contents, size_t size, size_t nmemb,
     return collab_blob_write(contents,size,nmemb,userp);
 }
 static int collab_http_json(const char *url, const char *post, char **out,
-    size_t *outlen) {
+    size_t *outlen, long *status_out) {
     CURL *h=NULL;
     struct curl_slist *hdrs=NULL;
     CollabBlobBody body={0};
@@ -7387,6 +7387,7 @@ static int collab_http_json(const char *url, const char *post, char **out,
     int ok=0;
     if (out) *out=NULL;
     if (outlen) *outlen=0;
+    if (status_out) *status_out=0;
     if (!url || !out || !outlen) return 0;
     h=curl_easy_init();
     if (!h) return 0;
@@ -7421,6 +7422,7 @@ static int collab_http_json(const char *url, const char *post, char **out,
     code=curl_easy_perform(h);
     if (code==CURLE_OK)
         curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&status);
+    if (status_out) *status_out=status;
     if (code==CURLE_OK && status==200 && body.data &&
         body.len<=65536) {
         *out=(char *)body.data;
@@ -7449,7 +7451,7 @@ static int collab_pow_ok(const uint8_t hash[32], unsigned bits) {
 }
 static int collab_public_room_create(char room[27], uint8_t key[32],
     uint8_t owner_seed[32], uint8_t owner_sk[64], uint8_t owner_pk[32],
-    char *err, size_t errlen) {
+    int *fallback, char *err, size_t errlen) {
     char base[640], url[768], *text=NULL, *post=NULL;
     size_t textlen=0;
     cJSON *pow=NULL, *body=NULL;
@@ -7458,14 +7460,24 @@ static int collab_public_room_create(char room[27], uint8_t key[32],
     size_t saltlen=0;
     uint64_t nonce, limit, i;
     unsigned bits;
+    long status=0;
     int ok=0;
+    if (fallback) *fallback=0;
     if (!collab_http_origin(base,sizeof(base))) {
         collab_fail(err,errlen,"collab: no HTTP origin for PoW");
         return 0;
     }
     snprintf(url,sizeof(url),"%s/v1/pow",base);
-    if (!collab_http_json(url,NULL,&text,&textlen)) {
-        collab_fail(err,errlen,"collab: proof-of-work challenge unavailable");
+    if (!collab_http_json(url,NULL,&text,&textlen,&status)) {
+        if (status==429) {
+            collab_fail(err,errlen,"collab: room creation rate-limited");
+        } else {
+            collab_fail(err,errlen,
+                "collab: proof-of-work challenge unavailable");
+            if (fallback && (status==0 || status==404 || status==405 ||
+                    status==501))
+                *fallback=1;
+        }
         return 0;
     }
     pow=cJSON_ParseWithLength(text,textlen);
@@ -7528,8 +7540,15 @@ static int collab_public_room_create(char room[27], uint8_t key[32],
     text=NULL;
     textlen=0;
     snprintf(url,sizeof(url),"%s/v1/rooms",base);
-    if (!collab_http_json(url,post,&text,&textlen)) {
-        collab_fail(err,errlen,"collab: room creation refused");
+    if (!collab_http_json(url,post,&text,&textlen,&status)) {
+        if (status==429) {
+            collab_fail(err,errlen,"collab: room creation rate-limited");
+        } else {
+            collab_fail(err,errlen,"collab: room creation refused");
+            if (fallback && (status==0 || status==404 || status==405 ||
+                    status==501))
+                *fallback=1;
+        }
         goto done;
     }
     {
@@ -7561,7 +7580,7 @@ int collab_host_room(char *err, size_t errlen) {
     char room_id[CCR_ROOM_ID_LEN+1];
     uint8_t key[32], owner_seed[32], owner_sk[CCR_SK_BYTES];
     uint8_t owner_pk[CCR_PK_BYTES];
-    int ok=0, public_room=0;
+    int ok=0, public_room=0, fallback=0;
     if (!collab_transport || collab_current_state!=COLLAB_CONNECTED) {
         collab_fail(err,errlen,"collab: connect first");
         return 0;
@@ -7572,9 +7591,11 @@ int collab_host_room(char *err, size_t errlen) {
     memset(owner_sk,0,sizeof(owner_sk));
     memset(owner_pk,0,sizeof(owner_pk));
     if (collab_public_room_create(room_id,key,owner_seed,owner_sk,owner_pk,
-            err,errlen))
+            &fallback,err,errlen))
         public_room=1;
-    else if (!collab_generate_room(room_id,key)) {
+    else if (!fallback) {
+        goto done;
+    } else if (!collab_generate_room(room_id,key)) {
         collab_fail(err,errlen,"collab: no randomness available");
         goto done;
     }

@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import fcntl
 import hashlib
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -40,9 +41,10 @@ DIRECTOR_PACKAGES = {
 }
 # Service templates rendered by --director. Placeholders are @BIN@ (installed
 # binary), @LISTEN@, @STATE_DIR@, @SERVICE_USER@, @LOBBY_ARGS@ (empty or
-# ' --lobby name=id ... --lobby-idle SECONDS') and @ADMIN_ARGS@
-# (' --admin-socket PATH'); render_template refuses to write while any
-# @NAME@ placeholder remains.
+# ' --lobby name=id ... --lobby-idle SECONDS'), @ADMIN_ARGS@
+# (' --admin-socket PATH') and @TRUST_PROXY_ARGS@ (' --trust-proxy' or
+# empty); render_template refuses to write while any @NAME@ placeholder
+# remains.
 DIRECTOR_TEMPLATES = ('tompouce-director.service.in', 'tompouce-director.user.service.in',
                       'tompouce_director.openbsd', 'tompouce_director.freebsd', 'tompouce-director.sysv')
 # Top-level files CMake reads while configuring the temporary build tree.
@@ -103,6 +105,29 @@ def parse_admin_socket(value, state):
     if len(str(path)) >= 100:
         raise ValueError(f'admin socket path is too long: {path}')
     return path
+
+
+def listen_is_loopback(value):
+    """True only for an explicit numeric loopback host or localhost."""
+    if not isinstance(value, str) or not value:
+        return False
+    host = ''
+    if value.startswith('['):
+        end = value.find(']')
+        if end > 0:
+            host = value[1:end]
+    elif value.count(':') == 1:
+        host = value.rsplit(':', 1)[0]
+    elif ':' not in value:
+        host = '' if value.isdecimal() else value
+    else:
+        host = value
+    if host == 'localhost':
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def install_director_binaries(binary, ctl_binary, built, built_ctl):
@@ -698,6 +723,9 @@ def run_director(args, parser, prefix):
     except ValueError as error:
         parser.error(str(error))
     admin_args = f' --admin-socket {admin_socket}'
+    if args.trust_proxy and not listen_is_loopback(args.listen):
+        parser.error('--trust-proxy requires a loopback --listen address')
+    trust_proxy_args = ' --trust-proxy' if args.trust_proxy else ''
     xxd = None
     if args.xxd:
         xxd = args.xxd.expanduser().absolute()
@@ -715,6 +743,7 @@ def run_director(args, parser, prefix):
     support = prefix / 'share' / 'tompouce-director'
     for relative in ('CMakeLists.txt', 'cmake/Embed.cmake', 'director/main.c',
                      'director/admin.c', 'director/census.c', 'director/ctl.c',
+                     'director/client_limit.c',
                      'src/collab_proto.c', 'src/collab_crypto.c') + tuple(f'packaging/director/{name}' for name in DIRECTOR_TEMPLATES):
         if not (SOURCE / relative).is_file():
             raise ValueError(f'missing distribution file: {relative}; use the complete project tree')
@@ -739,6 +768,8 @@ def run_director(args, parser, prefix):
         print(f'Lobby: {name} = {room}')
     if lobbies:
         print(f'Lobby idle reset: {args.lobby_idle}s')
+    if args.trust_proxy:
+        print('Client address: trusted loopback proxy headers (per-prefix quotas)')
     if xxd:
         print(f'xxd override: {xxd}')
     if lws_prefix:
@@ -774,7 +805,8 @@ def run_director(args, parser, prefix):
         run([str(built), '--version'])
         install_director_binaries(binary, ctl_binary, built, built_ctl)
     mapping = {'@BIN@': str(binary), '@LISTEN@': args.listen, '@STATE_DIR@': str(state), '@SERVICE_USER@': user,
-               '@LOBBY_ARGS@': lobby_args, '@ADMIN_ARGS@': admin_args}
+               '@LOBBY_ARGS@': lobby_args, '@ADMIN_ARGS@': admin_args,
+               '@TRUST_PROXY_ARGS@': trust_proxy_args}
     rendered = {}
     for name in DIRECTOR_TEMPLATES:
         rendered[name] = render_template((SOURCE / 'packaging/director' / name).read_text(), mapping)
@@ -897,6 +929,7 @@ def main(argv=None):
                         help='public lobby as NAME=ID or bare ID (repeatable, max 8; baked into the service files, see docs/hosting.md section 4)')
     parser.add_argument('--lobby-idle', type=int, default=300, help='lobby empty-room reset timeout in seconds (default: 300, range 60..86400)')
     parser.add_argument('--admin-socket', default=None, help='operator Unix socket for tompouce-directorctl (default: <state-dir>/admin.sock; baked into the service files, see docs/hosting.md section 10)')
+    parser.add_argument('--trust-proxy', action='store_true', help='honor X-ClientIP/X-Forwarded-For from a loopback reverse proxy for per-prefix PoW/creation quotas (requires a loopback --listen; see docs/hosting.md section 9)')
     parser.add_argument('--xxd', type=Path, help='xxd binary for asset embedding (default: first xxd on PATH; only "xxd -i -n SYMBOL" is used, so a minimal shim suffices)')
     parser.add_argument('--lws-prefix', type=Path, help='prefix of a hand-built libwebsockets >= 4.5.8 (adds <prefix>/lib/pkgconfig to PKG_CONFIG_PATH and CMAKE_PREFIX_PATH)')
     parser.add_argument('--jobs', type=int, default=min(os.cpu_count() or 2, 4), help='parallel build/download jobs, 1..16')

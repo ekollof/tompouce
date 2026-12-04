@@ -159,6 +159,10 @@ static void usage(const char *program) {
         "                      (default: <state-dir>/admin.sock when a state\n"
         "                      directory is set; created mode 0600, never TCP)\n"
         "  --no-admin-socket   disable the operator socket\n"
+        "  --trust-proxy       honor X-ClientIP/X-Forwarded-For from a\n"
+        "                      loopback reverse proxy for per-prefix PoW\n"
+        "                      and room-creation quotas (requires a\n"
+        "                      loopback --listen address)\n"
         "  --version           print the version and exit\n",
         program);
 }
@@ -271,6 +275,7 @@ int main(int argc, char **argv) {
     const char *state_dir_arg=NULL;
     const char *admin_socket_arg=NULL;
     int no_admin_socket=0;
+    int trust_proxy=0;
     static char admin_socket_path[1024];
     const char *admin_path=NULL;
     int i;
@@ -374,6 +379,10 @@ int main(int argc, char **argv) {
             no_admin_socket=1;
             continue;
         }
+        if (!strcmp(argv[i],"--trust-proxy")) {
+            trust_proxy=1;
+            continue;
+        }
         fprintf(stderr,"tompouce-director: unknown argument %s\n",argv[i]);
         usage(argv[0]);
         return 1;
@@ -400,6 +409,12 @@ int main(int argc, char **argv) {
             "mode)\n",listen_host?listen_host:"*",listen_port);
         return 1;
     }
+    if (trust_proxy && !listen_is_loopback(listen_host)) {
+        fprintf(stderr,"tompouce-director: --trust-proxy requires a "
+            "loopback --listen address\n");
+        return 1;
+    }
+    director_web_api_set_trust_proxy(trust_proxy);
     if (no_admin_socket && admin_socket_arg) {
         fprintf(stderr,"tompouce-director: --admin-socket and "
             "--no-admin-socket are exclusive\n");

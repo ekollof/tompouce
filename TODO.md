@@ -1674,10 +1674,11 @@ green, docs updated. Milestones map to brief §19 phases.
       previous frame key accepted after rotation; old-epoch frames are
       relayed but not persisted. Remaining: ban by IP prefix and the rest
       of the M7 list.)
-- [ ] Public-instance controls: fixed 16-bit PoW + `POST /v1/rooms` now
-      implemented with one-use challenges; adaptive difficulty, per-IP
-      quotas, idle expiry, metrics, health, log redaction and asset hashes
-      on `/about` remain.
+- [ ] Public-instance controls: fixed 16-bit PoW, `POST /v1/rooms` and
+      `--trust-proxy` per-prefix buckets (30 PoW/min, 5 creations/day on a
+      /24 or /56) now implemented. Adaptive difficulty, the 20-active-
+      rooms-per-prefix cap, log redaction and asset hashes on `/about`
+      remain; idle expiry, metrics and health already exist.
 - [ ] Config system + store accounting (`store_total_bytes` backstop, unified
       `room_creation`), `rc.d` + systemd units, SIGHUP reload, director
       load-shedding, container build.

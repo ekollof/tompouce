@@ -377,6 +377,28 @@ class InstallerTest(unittest.TestCase):
                 result = subprocess.run(base + extra, capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0, extra)
 
+    def test_director_trust_proxy(self):
+        for good in ('127.0.0.1:7420', '127.9.9.9:1', 'localhost:7420',
+                     '[::1]:7420'):
+            self.assertTrue(installer.listen_is_loopback(good), good)
+        for bad in ('0.0.0.0:7420', '192.168.1.1:7420', 'example.com:1',
+                    '7420', '', None):
+            self.assertFalse(installer.listen_is_loopback(bad), bad)
+        room = 'mbrwwopp2isntkwmqcu6hvzhsm'
+        with tempfile.TemporaryDirectory() as root:
+            base = ['bash', 'install.sh', '--director', '--dry-run',
+                    '--skip-deps', '--prefix', root + '/uncreated',
+                    '--trust-proxy', '--lobby', f'tokyo={room}']
+            result = subprocess.run(base, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('trusted loopback proxy headers', result.stdout)
+            self.assertFalse((Path(root) / 'uncreated').exists())
+            for listen in ('0.0.0.0:7420', '192.168.1.1:7420',
+                           'example.com:7420', '7420'):
+                result = subprocess.run(base + ['--listen', listen],
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0, listen)
+
     def test_director_binaries_replace_existing(self):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
@@ -414,7 +436,8 @@ class InstallerTest(unittest.TestCase):
         mapping = {'@BIN@': '/usr/local/bin/tompouce-director', '@LISTEN@': '127.0.0.1:7420',
                    '@STATE_DIR@': '/var/lib/tompouce-director', '@SERVICE_USER@': 'tompouce-director',
                    '@LOBBY_ARGS@': ' --lobby tokyo=mbrwwopp2isntkwmqcu6hvzhsm --lobby-idle 120',
-                   '@ADMIN_ARGS@': ' --admin-socket /var/lib/tompouce-director/admin.sock'}
+                   '@ADMIN_ARGS@': ' --admin-socket /var/lib/tompouce-director/admin.sock',
+                   '@TRUST_PROXY_ARGS@': ' --trust-proxy'}
         for name in installer.DIRECTOR_TEMPLATES:
             text = installer.render_template((root / name).read_text(), mapping)
             self.assertIsNone(re.search(r'@[A-Z_]+@', text), name)
@@ -429,6 +452,7 @@ class InstallerTest(unittest.TestCase):
             text = installer.render_template((root / target).read_text(), mapping)
             self.assertIn('--lobby tokyo=mbrwwopp2isntkwmqcu6hvzhsm --lobby-idle 120', text, name)
             self.assertIn('--admin-socket /var/lib/tompouce-director/admin.sock', text, name)
+            self.assertIn('--trust-proxy', text, name)
         with self.assertRaises(ValueError):
             installer.render_template('ExecStart=@BIN@ --x @MISSING@', mapping)
 

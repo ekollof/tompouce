@@ -2,6 +2,7 @@
    Ed25519 signatures over fixed domain-separated messages prove owner
    key possession without ever exposing the owner seed to the director. */
 #include "web_api.h"
+#include "client_limit.h"
 #include "collab_proto.h"
 #include "room.h"
 #include <cjson/cJSON.h>
@@ -31,9 +32,15 @@ typedef struct {
     uint64_t issued;
 } ApiChallenge;
 static ApiChallenge challenges[API_CHALLENGES];
+static int trust_proxy=0;
+void director_web_api_set_trust_proxy(int on) {
+    trust_proxy=on?1:0;
+    director_quota_reset();
+}
 void director_web_api_reset(void) {
     memset(challenges,0,sizeof(challenges));
     memset(pow_challenges,0,sizeof(pow_challenges));
+    director_quota_reset();
 }
 static ApiChallenge *challenge_find(const char *room) {
     unsigned i;
@@ -167,6 +174,21 @@ static int refuse(struct lws *wsi) {
     rc=send_json(wsi,HTTP_STATUS_FORBIDDEN,obj);
     cJSON_Delete(obj);
     return rc;
+}
+static int refuse_rate(struct lws *wsi) {
+    cJSON *obj=cJSON_CreateObject();
+    int rc;
+    if (!obj) return -1;
+    cJSON_AddStringToObject(obj,"error","rate_limited");
+    rc=send_json(wsi,429,obj);
+    cJSON_Delete(obj);
+    return rc;
+}
+static int quota_allows(struct lws *wsi, int kind) {
+    DirectorClientAddr addr;
+    if (!trust_proxy) return 1;
+    if (!director_client_addr_wsi(wsi,trust_proxy,&addr)) return 0;
+    return director_quota_take(&addr,kind,director_now_us());
 }
 static struct {
     struct lws *wsi;
@@ -409,6 +431,7 @@ static int handle_pow(struct lws *wsi) {
     char salt_b64[64];
     cJSON *reply;
     unsigned i;
+    if (!quota_allows(wsi,DIRECTOR_QUOTA_POW)) return refuse_rate(wsi);
     for (i=0;i<API_POW_CHALLENGES;i++) {
         if (!pow_challenges[i].used ||
             director_now_us()-pow_challenges[i].issued>API_CHALLENGE_TTL_US) {
@@ -460,6 +483,8 @@ static int handle_room_create(struct lws *wsi, const cJSON *body) {
     nv=nonce->valuedouble;
     if (!pow_consume(opk,salt->valuestring,(uint64_t)nv))
         return refuse(wsi);
+    if (!quota_allows(wsi,DIRECTOR_QUOTA_ROOM_CREATE))
+        return refuse_rate(wsi);
     for (tries=0;tries<32;tries++) {
         randombytes_buf(raw,sizeof(raw));
         if (cp_b32_encode(raw,sizeof(raw),id,sizeof(id))!=26) continue;

@@ -9,6 +9,9 @@
 int director_web_api(struct lws *wsi, enum lws_callback_reasons reason,
     const char *uri, const void *in, size_t len);
 void director_web_api_reset(void);
+/* Honor X-ClientIP / X-Forwarded-For only from a loopback TCP peer and
+   apply per-prefix PoW/creation quotas. Off unless --trust-proxy. */
+void director_web_api_set_trust_proxy(int on);
 int director_web_api_verify_invite(const uint8_t opk[32],
     const uint8_t challenge[32], const char *room, const char *id,
     const uint8_t ipk[32], int role, uint64_t ttl, uint32_t uses,

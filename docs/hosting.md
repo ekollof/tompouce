@@ -30,10 +30,10 @@ door on httpd.
   in clear. No `Referer` logging either (it leaks the visited room).
   Kept deliberately: client IPs (abuse control, ≤ 7-day retention),
   `Host`, `User-Agent`.
-- **Client address passthrough**: set `X-Forwarded-For` (or equivalent)
-  so per-IP quotas see real addresses once the director consumes it
-  (no `--trust-proxy` yet — until then every connection still looks
-  loopback; see §9).
+- **Client address passthrough**: set `X-ClientIP` and append
+  `X-Forwarded-For`. The director consumes them with `--trust-proxy`
+  and then applies per-prefix quotas (see §9). Both headers must be set
+  by the proxy, not trusted from the client.
 - **TLS**: 1.2+ with 1.3 preferred, HSTS, automatic ACME certificates.
 - **No TLS-terminating third party** (CDN/"proxy" mode) in front of the
   public instance: it could serve altered pages and sees metadata (T20).
@@ -144,7 +144,8 @@ automatically:
 ```
 ./install.sh --director [--prefix /usr/local] [--listen 127.0.0.1:7420] \
   [--state-dir /var/lib/tompouce-director] [--service auto] \
-  [--lobby NAME=ID ...] [--lobby-idle SECONDS]
+  [--lobby NAME=ID ...] [--lobby-idle SECONDS] \
+  [--admin-socket PATH] [--trust-proxy]
 ```
 
 Re-running the installer is the upgrade path. It replaces both
@@ -156,7 +157,10 @@ it is restarted, so a failed upgrade never leaves a missing binary.
 `lobby-N`); `--lobby-idle` sets the empty-room reset timeout. Both are
 baked into the installed service files (systemd `ExecStart`,
 rc.d `daemon_flags`/`command_args`, SysV `ARGS`), so a reinstall after
-changing them is enough — or edit the service file in place:
+changing them is enough — or edit the service file in place.
+`--trust-proxy` is valid only with a loopback `--listen`; enable it when
+the local proxy sets `X-ClientIP`/`X-Forwarded-For` and you want the
+per-prefix quotas from §9.
 
 ```
 tompouce-director --listen 127.0.0.1:7420 \
@@ -471,10 +475,15 @@ CSP (header plus the `<meta>` sync note there); the proxied paths never do.
 
 ## 9. Known gaps
 
-- The director does not consume `X-Forwarded-For` yet (no `--trust-proxy`):
-  behind any proxy every connection still looks loopback, so per-IP quotas
-  and IP-based moderation cannot bite. Required before the M7 controls mean
-  anything on a proxied instance.
+- `--trust-proxy` consumes `X-ClientIP` (preferred) or the last
+  `X-Forwarded-For` token only when the TCP peer is loopback, and only
+  with a loopback `--listen`. It then applies per-prefix token buckets:
+  `/24` for IPv4, `/56` for IPv6. `GET /v1/pow` allows 30 per minute
+  (burst 30); `POST /v1/rooms` allows 5 per day (burst 5). Without the
+  flag the headers are ignored and these quotas stay off rather than
+  throttling every client under the loopback address. Relayd on castor
+  already sets both headers. The 20-active-rooms-per-prefix cap and
+  adaptive PoW difficulty remain.
 - Caddy/nginx/Apache configs above are reference-grade, checked against
   documentation rather than a live `caddy validate` / `nginx -t` /
   `apachectl configtest`; relayd/httpd are validated against castor plus

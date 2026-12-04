@@ -902,26 +902,35 @@ int ccr_rekey_digest(const CcrRekeyEntry *entries, size_t n,
     crypto_generichash_state st;
     unsigned i;
     uint8_t id[4];
-    if (!entries || !out || n>16) return 0;
-    crypto_generichash_init(&st,NULL,0,32);
+    if (!entries || !out || !n || n>16) return 0;
     for (i=0;i<n;i++) {
-        if (entries[i].len!=CCR_REKEY_SEALED_BYTES) return 0;
+        if (!entries[i].member || entries[i].len!=CCR_REKEY_SEALED_BYTES)
+            return 0;
+        for (unsigned j=0;j<i;j++)
+            if (entries[j].member==entries[i].member) return 0;
+    }
+    if (crypto_generichash_init(&st,NULL,0,32)!=0) return 0;
+    for (i=0;i<n;i++) {
         id[0]=(uint8_t)(entries[i].member>>24);
         id[1]=(uint8_t)(entries[i].member>>16);
         id[2]=(uint8_t)(entries[i].member>>8);
         id[3]=(uint8_t)entries[i].member;
-        crypto_generichash_update(&st,id,sizeof(id));
-        crypto_generichash_update(&st,entries[i].sealed,entries[i].len);
+        if (crypto_generichash_update(&st,id,sizeof(id))!=0 ||
+            crypto_generichash_update(&st,entries[i].sealed,entries[i].len)!=0) {
+            sodium_memzero(&st,sizeof(st));
+            return 0;
+        }
     }
-    crypto_generichash_final(&st,out,32);
-    return 1;
+    int ok=crypto_generichash_final(&st,out,32)==0;
+    sodium_memzero(&st,sizeof(st));
+    return ok;
 }
 static int rekey_message(const char *room_id, uint16_t epoch,
     const uint8_t digest[32], uint8_t **msg_out, size_t *len_out) {
     static const char context[]="tpc-rekey-v1";
     uint8_t room[16];
     uint8_t *msg;
-    if (!ccr_room_bytes(room_id,room) || !digest) return 0;
+    if (!epoch || !digest || !ccr_room_bytes(room_id,room)) return 0;
     msg=malloc(sizeof(context)-1+sizeof(room)+2+32);
     if (!msg) return 0;
     memcpy(msg,context,sizeof(context)-1);
@@ -965,62 +974,66 @@ int ccr_rekey_seal(const uint8_t room_key[CCR_KEY_BYTES],
     if (!room_key || !member_pk || !out) return 0;
     if (crypto_sign_ed25519_pk_to_curve25519(curve,member_pk)!=0)
         return 0;
-    crypto_box_seal(out,room_key,CCR_KEY_BYTES,curve);
+    int ok=crypto_box_seal(out,room_key,CCR_KEY_BYTES,curve)==0;
     sodium_memzero(curve,sizeof(curve));
-    return 1;
+    return ok;
 }
 int ccr_rekey_open(const uint8_t sk[CCR_SK_BYTES],
     const uint8_t sealed[CCR_REKEY_SEALED_BYTES],
     uint8_t out[CCR_KEY_BYTES]) {
     uint8_t curve_pk[crypto_box_PUBLICKEYBYTES];
     uint8_t curve_sk[crypto_box_SECRETKEYBYTES];
-    uint8_t pk[CCR_PK_BYTES];
+    uint8_t pk[CCR_PK_BYTES], key[CCR_KEY_BYTES];
     int ok=0;
     if (!sk || !sealed || !out) return 0;
-    crypto_sign_ed25519_sk_to_pk(pk,sk);
-    if (crypto_sign_ed25519_pk_to_curve25519(curve_pk,pk)!=0 ||
+    if (crypto_sign_ed25519_sk_to_pk(pk,sk)!=0 ||
+        crypto_sign_ed25519_pk_to_curve25519(curve_pk,pk)!=0 ||
         crypto_sign_ed25519_sk_to_curve25519(curve_sk,sk)!=0)
         goto done;
-    ok=crypto_box_seal_open(out,sealed,CCR_REKEY_SEALED_BYTES,
+    ok=crypto_box_seal_open(key,sealed,CCR_REKEY_SEALED_BYTES,
         curve_pk,curve_sk)==0;
+    if (ok) memcpy(out,key,sizeof(key));
 done:
+    sodium_memzero(key,sizeof(key));
     sodium_memzero(pk,sizeof(pk));
     sodium_memzero(curve_pk,sizeof(curve_pk));
     sodium_memzero(curve_sk,sizeof(curve_sk));
     return ok;
 }
 static int kick_message(const char *room_id, const uint8_t pk[32],
-    uint16_t epoch_next, uint8_t msg[static 11+16+32+2]) {
-    static const char context[]="tpc-kick-v1";
+    uint16_t epoch_next, int ban, uint8_t msg[static 11+16+32+2+1]) {
+    static const char context[]="tpc-kick-v2";
     uint8_t room[16];
-    if (!pk || !ccr_room_bytes(room_id,room)) return 0;
+    if (!pk || !epoch_next || (ban!=0 && ban!=1) ||
+        !ccr_room_bytes(room_id,room)) return 0;
     memcpy(msg,context,sizeof(context)-1);
     memcpy(msg+sizeof(context)-1,room,sizeof(room));
     memcpy(msg+sizeof(context)-1+sizeof(room),pk,32);
     put_u16be(msg+sizeof(context)-1+sizeof(room)+32,epoch_next);
+    msg[sizeof(context)-1+sizeof(room)+32+2]=(uint8_t)ban;
+    sodium_memzero(room,sizeof(room));
     return 1;
 }
 int ccr_kick_sign(const uint8_t osk[CCR_SK_BYTES], const char *room_id,
-    const uint8_t pk[CCR_PK_BYTES], uint16_t epoch_next,
+    const uint8_t pk[CCR_PK_BYTES], uint16_t epoch_next, int ban,
     uint8_t sig[CCR_SIG_BYTES]) {
-    uint8_t msg[11+16+32+2];
+    uint8_t msg[11+16+32+2+1], signed_msg[CCR_SIG_BYTES];
     unsigned long long siglen=0;
     if (!osk || !sig ||
-        !kick_message(room_id,pk,epoch_next,msg)) return 0;
-    if (crypto_sign_detached(sig,&siglen,msg,sizeof(msg),osk)!=0 ||
-        siglen!=CCR_SIG_BYTES) {
-        sodium_memzero(msg,sizeof(msg));
-        return 0;
-    }
+        !kick_message(room_id,pk,epoch_next,ban,msg)) return 0;
+    int ok=crypto_sign_detached(signed_msg,&siglen,msg,sizeof(msg),osk)==0 &&
+        siglen==CCR_SIG_BYTES;
+    if (ok) memcpy(sig,signed_msg,sizeof(signed_msg));
+    sodium_memzero(signed_msg,sizeof(signed_msg));
     sodium_memzero(msg,sizeof(msg));
-    return 1;
+    return ok;
 }
 int ccr_kick_verify(const uint8_t opk[CCR_PK_BYTES], const char *room_id,
-    const uint8_t pk[CCR_PK_BYTES], uint16_t epoch_next,
+    const uint8_t pk[CCR_PK_BYTES], uint16_t epoch_next, int ban,
     const uint8_t sig[CCR_SIG_BYTES]) {
-    uint8_t msg[11+16+32+2];
+    uint8_t msg[11+16+32+2+1];
     if (!opk || !sig ||
-        !kick_message(room_id,pk,epoch_next,msg)) return 0;
+        !kick_message(room_id,pk,epoch_next,ban,msg)) return 0;
     if (crypto_sign_verify_detached(sig,msg,sizeof(msg),opk)!=0) {
         sodium_memzero(msg,sizeof(msg));
         return 0;

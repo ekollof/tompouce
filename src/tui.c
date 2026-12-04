@@ -5467,13 +5467,18 @@ static int collab_member_from_arg(const char *arg, uint32_t *out) {
     char *end=NULL;
     unsigned long value;
     uint32_t ids[16];
+    uint32_t match=0;
     int n, i;
     if (!arg || !*arg || !out) return 0;
-    if (isdigit((unsigned char)*arg)) {
+    size_t length=strnlen(arg,64);
+    if (length==64) return 0;
+    if (strspn(arg,"0123456789")==length) {
+        errno=0;
         value=strtoul(arg,&end,10);
-        if (*end || !value || value>0xffffffffUL) return 0;
+        if (errno || *end || !value || value>UINT32_MAX ||
+            !collab_member_present((uint32_t)value)) return 0;
         *out=(uint32_t)value;
-        return collab_member_present(*out);
+        return 1;
     }
     n=collab_member_ids(ids,16);
     for (i=0;i<n;i++) {
@@ -5481,11 +5486,13 @@ static int collab_member_from_arg(const char *arg, uint32_t *out) {
         if (collab_member_present(ids[i]) &&
             collab_member_nick(ids[i],nick,sizeof(nick)) &&
             !strcasecmp(nick,arg)) {
-            *out=ids[i];
-            return 1;
+            if (match) return 0;
+            match=ids[i];
         }
     }
-    return 0;
+    if (!match) return 0;
+    *out=match;
+    return 1;
 }
 static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
@@ -5556,14 +5563,12 @@ static void collab_command(char *save) {
         int ban=!strcmp(sub,"ban");
         if (!who || strtok_r(NULL," \t",&save) ||
             !collab_member_from_arg(who,&member)) {
-            log_console("usage: /collab %s <member-id|nick>",sub);
+            log_console("usage: /collab %s <member-id|unique-nick>",sub);
             return;
         }
         if (collab_kick(member,ban,err,sizeof(err))) {
-            snprintf(status_msg,sizeof(status_msg),"%s %u",
-                ban?"banned":"kicked",member);
-            log_console("Jam: %s member %u (rotate the room key now)",
-                ban?"banned":"kicked",member);
+            snprintf(status_msg,sizeof(status_msg),"%s request sent for %u",
+                sub,member);
         } else log_console("%s failed: %s",sub,err[0]?err:"no reason");
         return;
     }

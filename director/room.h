@@ -174,6 +174,7 @@ typedef struct {
     /* Banned member keys for this room (§14.6). Bounded in memory; a
        restart clears them until durable policy lands. */
     uint8_t banned_pk[DIRECTOR_MEMBERS_MAX][CCR_PK_BYTES];
+    uint16_t banned_until[DIRECTOR_MEMBERS_MAX]; /* 0 is a ban, otherwise rekey */
     unsigned banned_n;
     uint64_t created_us;
     /* Room policy (room_update, owner only). Quantum [0,1] means live. */

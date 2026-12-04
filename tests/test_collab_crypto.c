@@ -602,6 +602,9 @@ static void test_rekey(void) {
     assert(ccr_rekey_seal(k2,pk,entries[1].sealed));
     entries[0].len=entries[1].len=CCR_REKEY_SEALED_BYTES;
     assert(ccr_rekey_digest(entries,2,digest));
+    CcrRekeyEntry duplicate[2]={entries[0],entries[0]};
+    assert(!ccr_rekey_digest(duplicate,2,digest));
+    assert(!ccr_rekey_digest(entries,0,digest));
     assert(ccr_rekey_sign(osk,room_id,8,digest,sig));
     assert(ccr_rekey_verify(opk,room_id,8,digest,sig));
     assert(!ccr_rekey_verify(other_opk,room_id,8,digest,sig));
@@ -614,6 +617,7 @@ static void test_rekey(void) {
     memcpy(wrong,entries[0].sealed,CCR_REKEY_SEALED_BYTES);
     wrong[10]^=1;
     assert(!ccr_rekey_open(sk,wrong,opened));
+    assert(!memcmp(opened,k1,32));
     puts("crypto rekey ok");
 }
 static void test_kick_cert(void) {
@@ -622,12 +626,18 @@ static void test_kick_cert(void) {
     assert(ccr_owner_generate(osk,opk));
     assert(ccr_owner_generate(other_osk,other_opk));
     assert(crypto_sign_seed_keypair(pk,sk,master_seed)==0);
-    assert(ccr_kick_sign(osk,room_id,pk,9,sig));
-    assert(ccr_kick_verify(opk,room_id,pk,9,sig));
-    assert(!ccr_kick_verify(other_opk,room_id,pk,9,sig));
-    assert(!ccr_kick_verify(opk,room_id,pk,8,sig));
+    assert(ccr_kick_sign(osk,room_id,pk,9,0,sig));
+    assert(ccr_kick_verify(opk,room_id,pk,9,0,sig));
+    assert(!ccr_kick_verify(other_opk,room_id,pk,9,0,sig));
+    assert(!ccr_kick_verify(opk,room_id,pk,8,0,sig));
+    assert(!ccr_kick_verify(opk,room_id,pk,9,1,sig));
+    assert(!ccr_kick_verify(opk,"aaaaaaaaaaaaaaaaaaaaaaaaaa",pk,9,0,sig));
+    assert(!ccr_kick_sign(osk,room_id,pk,0,0,sig));
+    assert(!ccr_kick_sign(osk,room_id,pk,9,2,sig));
+    assert(!ccr_kick_sign(osk,"short",pk,9,0,sig));
+    assert(ccr_kick_verify(opk,room_id,pk,9,0,sig));
     pk[0]^=1;
-    assert(!ccr_kick_verify(opk,room_id,pk,9,sig));
+    assert(!ccr_kick_verify(opk,room_id,pk,9,0,sig));
     puts("crypto kick ok");
 }
 static void test_tempo_grants(void) {

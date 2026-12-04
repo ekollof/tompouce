@@ -460,7 +460,8 @@ static int room_banned(const DirectorRoom *room, const uint8_t pk[32]) {
     unsigned i;
     if (!room || !pk) return 0;
     for (i=0;i<room->banned_n;i++)
-        if (!memcmp(room->banned_pk[i],pk,CCR_PK_BYTES)) return 1;
+        if ((!room->banned_until[i] || room->key_epoch<room->banned_until[i]) &&
+            !memcmp(room->banned_pk[i],pk,CCR_PK_BYTES)) return 1;
     return 0;
 }
 static void handle_auth(DirectorSession *s, const CpMsg *msg,
@@ -1063,11 +1064,16 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
         }
         cJSON_Delete(clock_holder);
     }
-    if (room->pending_rekey.used) {
+    if (!room->is_lobby && room->pending_rekey.used &&
+        room->pending_rekey.epoch==room->key_epoch) {
         cJSON *pr=rekey_object(room->pending_rekey.entries,
             room->pending_rekey.n,room->pending_rekey.epoch,
             room->pending_rekey.osig);
-        if (pr) cJSON_AddItemToObject(out,"pending_rekey",pr);
+        if (!pr || !cJSON_AddItemToObject(out,"pending_rekey",pr)) {
+            cJSON_Delete(pr);
+            cJSON_Delete(out);
+            return;
+        }
     }
     text=json_print(out);
     if (!text) return;
@@ -2237,7 +2243,7 @@ static void clear_old_ciphertext(DirectorRoom *room) {
 }
 static void snapshot_maybe_request(DirectorRoom *room, unsigned slot,
     uint64_t now_us);
-static int rekey_send(struct lws *wsi, DirectorRoom *room, uint16_t epoch,
+static char *rekey_text(uint16_t epoch,
     const CcrRekeyEntry *entries, size_t n, const uint8_t osig[64]);
 static void handle_rekey(DirectorSession *s, const CpMsg *msg) {
     const cJSON *epoch_item, *entries_item, *osig_item, *entry;
@@ -2246,14 +2252,18 @@ static void handle_rekey(DirectorSession *s, const CpMsg *msg) {
     CcrRekeyEntry parsed[DIRECTOR_MEMBERS_MAX];
     size_t outlen=0, n=0, i;
     int epoch;
-    if (!s->member->is_owner) {
+    if (s->room->is_lobby || !s->room->has_opk || !s->member->is_owner ||
+        sodium_memcmp(s->member->pk,s->room->opk,CCR_PK_BYTES)!=0) {
         send_error(s,CP_E_PERM,"owner only",msg->has_id,msg->id);
         return;
     }
     epoch_item=cJSON_GetObjectItemCaseSensitive(obj,"epoch");
     entries_item=cJSON_GetObjectItemCaseSensitive(obj,"entries");
     osig_item=cJSON_GetObjectItemCaseSensitive(obj,"osig");
-    if (!cJSON_IsNumber(epoch_item) || !cJSON_IsArray(entries_item) ||
+    if (!cJSON_IsNumber(epoch_item) || !(epoch_item->valuedouble>=1) ||
+        epoch_item->valuedouble>65535 ||
+        floor(epoch_item->valuedouble)!=epoch_item->valuedouble ||
+        !cJSON_IsArray(entries_item) ||
         !cJSON_IsString(osig_item) ||
         !cp_b64_decode(osig_item->valuestring,osig,sizeof(osig),
             &outlen) || outlen!=sizeof(osig)) {
@@ -2267,11 +2277,11 @@ static void handle_rekey(DirectorSession *s, const CpMsg *msg) {
         return;
     }
     cJSON_ArrayForEach(entry,entries_item) {
-        const cJSON *member_item=cJSON_GetObjectItemCaseSensitive(entry,
-            "member");
+        uint32_t member;
         const cJSON *sealed_item=cJSON_GetObjectItemCaseSensitive(entry,
             "sealed");
-        if (n>=DIRECTOR_MEMBERS_MAX || !cJSON_IsNumber(member_item) ||
+        if (n>=DIRECTOR_MEMBERS_MAX || !cp_get_u32(entry,"member",&member) ||
+            !member ||
             !cJSON_IsString(sealed_item) ||
             !cp_b64_decode(sealed_item->valuestring,sealed,sizeof(sealed),
                 &outlen) || outlen!=sizeof(sealed)) {
@@ -2279,7 +2289,7 @@ static void handle_rekey(DirectorSession *s, const CpMsg *msg) {
             return;
         }
         memset(&parsed[n],0,sizeof(parsed[n]));
-        parsed[n].member=(uint32_t)member_item->valuedouble;
+        parsed[n].member=member;
         memcpy(parsed[n].sealed,sealed,sizeof(sealed));
         parsed[n].len=sizeof(sealed);
         n++;
@@ -2305,6 +2315,13 @@ static void handle_rekey(DirectorSession *s, const CpMsg *msg) {
                 return;
             }
     }
+    for (i=0;i<n && parsed[i].member!=s->member->id;i++) {}
+    if (i==n) {
+        send_error(s,CP_E_SCHEMA,"owner rekey envelope required",msg->has_id,msg->id);
+        return;
+    }
+    char *text=rekey_text((uint16_t)epoch,parsed,n,osig);
+    if (!text) return;
     s->room->key_epoch=(uint16_t)epoch;
     s->room->dirty=1;
     memset(&s->room->pending_rekey,0,sizeof(s->room->pending_rekey));
@@ -2315,7 +2332,8 @@ static void handle_rekey(DirectorSession *s, const CpMsg *msg) {
         n*sizeof(parsed[0]));
     memcpy(s->room->pending_rekey.osig,osig,sizeof(osig));
     clear_old_ciphertext(s->room);
-    (void)rekey_send(s->wsi,s->room,(uint16_t)epoch,parsed,n,osig);
+    director_broadcast_text(s->room,NULL,text,strlen(text));
+    free(text);
     /* Old ciphertext is gone: request fresh snapshots for every slot so
        the room can rebuild under the new epoch (§14.6). */
     for (i=0;i<DIRECTOR_SLOTS_MAX;i++)
@@ -2327,7 +2345,8 @@ static cJSON *rekey_object(const CcrRekeyEntry *entries, size_t n,
     cJSON *out=cJSON_CreateObject(), *array=cJSON_CreateArray();
     char b64[CCR_REKEY_SEALED_BYTES*2], sig[128];
     size_t i;
-    if (!out || !array) goto fail;
+    if (!out || !array || !entries || !n || n>DIRECTOR_MEMBERS_MAX ||
+        !epoch || !osig) goto fail;
     if (!cJSON_AddNumberToObject(out,"epoch",(double)epoch)) goto fail;
     for (i=0;i<n;i++) {
         cJSON *item=cJSON_CreateObject();
@@ -2354,21 +2373,15 @@ fail:
     cJSON_Delete(out);
     return NULL;
 }
-static int rekey_send(struct lws *wsi, DirectorRoom *room, uint16_t epoch,
+static char *rekey_text(uint16_t epoch,
     const CcrRekeyEntry *entries, size_t n, const uint8_t osig[64]) {
     cJSON *out=rekey_object(entries,n,epoch,osig);
-    char *text;
-    (void)wsi;
-    if (!out) return 0;
+    if (!out) return NULL;
     if (!cJSON_AddStringToObject(out,"t","rekey")) {
         cJSON_Delete(out);
-        return 0;
+        return NULL;
     }
-    text=json_print(out);
-    if (!text) return 0;
-    director_broadcast_text(room,NULL,text,strlen(text));
-    free(text);
-    return 1;
+    return json_print(out);
 }
 static void handle_member_kick(DirectorSession *s, const CpMsg *msg,
     int ban) {
@@ -2378,12 +2391,12 @@ static void handle_member_kick(DirectorSession *s, const CpMsg *msg,
     char pk_b64[64], sig_b64[128];
     size_t outlen=0;
     DirectorMember *target;
-    DirectorSession *peer=NULL;
     cJSON *out;
-    char *text;
+    char *text, *notice;
     uint16_t epoch_next;
-    unsigned i;
-    if (!s->member->is_owner) {
+    unsigned i, record=s->room->banned_n;
+    if (s->room->is_lobby || !s->room->has_opk || !s->member->is_owner ||
+        sodium_memcmp(s->member->pk,s->room->opk,CCR_PK_BYTES)!=0) {
         send_error(s,CP_E_PERM,"owner only",msg->has_id,msg->id);
         return;
     }
@@ -2395,7 +2408,8 @@ static void handle_member_kick(DirectorSession *s, const CpMsg *msg,
         return;
     }
     target=director_member_by_id(s->room,id);
-    if (!target || target==s->member || target->is_owner) {
+    if (!target || target==s->member || target->is_owner ||
+        sodium_memcmp(target->pk,s->room->opk,CCR_PK_BYTES)==0) {
         send_error(s,CP_E_NOT_FOUND,"member not found",msg->has_id,msg->id);
         return;
     }
@@ -2404,28 +2418,23 @@ static void handle_member_kick(DirectorSession *s, const CpMsg *msg,
         return;
     }
     epoch_next=(uint16_t)(s->room->key_epoch+1);
-    if (!ccr_kick_verify(s->room->opk,s->room->id,target->pk,epoch_next,sig)) {
+    if (!ccr_kick_verify(s->room->opk,s->room->id,target->pk,epoch_next,ban,sig)) {
         send_error(s,CP_E_AUTH,"bad kick certificate",msg->has_id,msg->id);
         return;
     }
-    if (ban) {
-        if (s->room->banned_n>=DIRECTOR_MEMBERS_MAX) {
-            send_error(s,CP_E_ROOM_FULL,"ban list full",msg->has_id,msg->id);
-            return;
-        }
-        for (i=0;i<s->room->banned_n;i++)
-            if (!memcmp(s->room->banned_pk[i],target->pk,CCR_PK_BYTES))
-                break;
-        if (i==s->room->banned_n) {
-            memcpy(s->room->banned_pk[i],target->pk,CCR_PK_BYTES);
-            s->room->banned_n++;
-        }
+    for (i=0;i<s->room->banned_n;i++)
+        if (s->room->banned_until[i] &&
+            s->room->banned_until[i]<=s->room->key_epoch) record=i;
+    if (record>=DIRECTOR_MEMBERS_MAX) {
+        send_error(s,CP_E_ROOM_FULL,"removal list full",msg->has_id,msg->id);
+        return;
     }
     out=cJSON_CreateObject();
     if (!out) return;
-    cp_b64_encode(target->pk,sizeof(target->pk),pk_b64,sizeof(pk_b64));
-    cp_b64_encode(sig,sizeof(sig),sig_b64,sizeof(sig_b64));
-    if (!cJSON_AddStringToObject(out,"t","member_kicked") ||
+    if (!cp_b64_encode(target->pk,sizeof(target->pk),pk_b64,sizeof(pk_b64)) ||
+        !cp_b64_encode(sig,sizeof(sig),sig_b64,sizeof(sig_b64)) ||
+        !cJSON_AddStringToObject(out,"t","member_kicked") ||
+        !cJSON_AddBoolToObject(out,"ban",ban) ||
         !cJSON_AddNumberToObject(out,"member",(double)id) ||
         !cJSON_AddStringToObject(out,"pk",pk_b64) ||
         !cJSON_AddStringToObject(out,"kcert",sig_b64) ||
@@ -2433,27 +2442,46 @@ static void handle_member_kick(DirectorSession *s, const CpMsg *msg,
         cJSON_Delete(out);
         return;
     }
-    text=json_print(out);
-    if (!text) return;
-    for (i=0;i<DIRECTOR_SESSIONS_MAX;i++)
-        if (sessions[i] && sessions[i]->member==target) {
-            peer=sessions[i];
-            break;
-        }
-    director_broadcast_text(s->room,peer,text,strlen(text));
-    free(text);
-    if (peer) {
-        cJSON *kick=cJSON_CreateObject();
-        if (kick) {
-            cJSON_AddStringToObject(kick,"t","kicked");
-            cJSON_AddBoolToObject(kick,"ban",ban?1:0);
-            char *note=json_print(kick);
-            if (note) {
-                director_session_send(peer,note,strlen(note));
-                free(note);
-            }
-        }
+    text=cJSON_PrintUnformatted(out);
+    cJSON *type=cJSON_GetObjectItemCaseSensitive(out,"t");
+    if (!text || !cJSON_SetValuestring(type,"kicked")) {
+        cJSON_Delete(out);
+        free(text);
+        return;
+    }
+    notice=json_print(out);
+    if (!notice) {
+        free(text);
+        return;
+    }
+    if (!text) { free(notice); return; }
+    memcpy(s->room->banned_pk[record],target->pk,CCR_PK_BYTES);
+    s->room->banned_until[record]=ban?0:epoch_next;
+    if (record==s->room->banned_n) s->room->banned_n++;
+    for (i=0;i<DIRECTOR_SESSIONS_MAX;i++) {
+        DirectorSession *peer=sessions[i];
+        if (!peer || peer->member!=target || peer->room!=s->room) continue;
+        peer->member=NULL;
+        peer->room=NULL;
+        peer->joined=0;
+        director_session_send(peer,notice,strlen(notice));
         close_with(peer,ban?4003:4001,"kicked");
+    }
+    free(notice);
+    director_broadcast_text(s->room,NULL,text,strlen(text));
+    free(text);
+    for (i=0;i<DIRECTOR_SLOTS_MAX;i++) {
+        DirectorSlot *slot=&s->room->slots[i];
+        unsigned kept=0;
+        if (slot->owner==id) slot->owner=0;
+        for (unsigned j=0;j<slot->acl_n;j++)
+            if (slot->acl[j]!=id) slot->acl[kept++]=slot->acl[j];
+        slot->acl_n=kept;
+        if (slot->snapshot_req_pending && slot->snapshot_req_member==id) {
+            slot->snapshot_req_pending=0;
+            slot->snapshot_req_fresh=0;
+            slot->snapshot_req_member=0;
+        }
     }
     director_member_remove(s->room,target);
     s->room->dirty=1;
@@ -2899,7 +2927,7 @@ void director_session_receive(DirectorSession *s, const uint8_t *data,
     size_t cap;
     uint64_t now;
     (void)config;
-    if (!s || !data) return;
+    if (!s || !data || s->close_requested || s->tx_failed) return;
     now=director_now_us();
     s->last_rx_us=now;
     {

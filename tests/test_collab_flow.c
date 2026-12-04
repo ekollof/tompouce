@@ -4180,7 +4180,13 @@ int main(void) {
         int tries;
         const cJSON *ban;
         CHECK(collab_member_present(2),"bob present before kick");
+        CHECK(!collab_kick(collab_self_id(),0,err,sizeof(err)),
+            "owner cannot kick their own key");
+        CHECK(!collab_kick(2,2,err,sizeof(err)) && collab_member_present(2),
+            "invalid kick action leaves member present");
         CHECK(collab_kick(2,0,err,sizeof(err)),err);
+        CHECK(!collab_rotate(err,sizeof(err)),
+            "rotation waits for verified removal");
         msg=RAW_EXPECT(&bob,"kicked",10000);
         ban=cJSON_GetObjectItemCaseSensitive(msg,"ban");
         CHECK(cJSON_IsFalse(ban) || !ban,"kicked is not a ban");
@@ -4188,6 +4194,12 @@ int main(void) {
         for (tries=0;tries<50 && collab_member_present(2);tries++)
             CHECK(collab_poll(2000)>=0,"kick roster poll");
         CHECK(!collab_member_present(2),"bob removed from roster");
+        uint16_t before=collab_key_epoch();
+        CHECK(collab_rotate(err,sizeof(err)),err);
+        for (tries=0;tries<50 && collab_key_rotation_pending();tries++)
+            CHECK(collab_poll(1000)>=0,"post-kick rotation poll");
+        CHECK(collab_key_epoch()==before+1 && !collab_member_present(2),
+            "rotation completes with removed member excluded");
         fprintf(stderr,"flow: kick ok\n");
     }
     /* Room id generation: shape-checked, distinct, valid. */

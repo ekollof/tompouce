@@ -452,6 +452,31 @@ int main(void) {
             "owner admission fallback after restart");
         CHECK(collab_invite_create(1,1,60,invite_id,invite_isk,err,
             sizeof(err)),"fallback owner can invite");
+        {
+            uint16_t before=collab_key_epoch();
+            int status;
+            collab_disconnect();
+            pid_t rotator=fork();
+            CHECK(rotator>=0,"offline rotation fixture fork");
+            if (rotator==0) {
+                if (!collab_reconnect(err,sizeof(err)) ||
+                    !collab_rotate(err,sizeof(err))) _exit(1);
+                for (int tries=0;tries<50 && collab_key_rotation_pending();tries++)
+                    if (collab_poll(100)>=0) continue;
+                    else _exit(1);
+                int ok=collab_key_epoch()==before+1 &&
+                    !collab_key_rotation_pending();
+                collab_disconnect();
+                _exit(ok?0:1);
+            }
+            CHECK(waitpid(rotator,&status,0)==rotator && WIFEXITED(status) &&
+                WEXITSTATUS(status)==0,"director stored signed rotation");
+            CHECK(collab_reconnect(err,sizeof(err)) &&
+                collab_key_epoch()==before+1,"offline join installs verified envelope");
+            collab_disconnect();
+            CHECK(collab_reconnect(err,sizeof(err)) &&
+                collab_key_epoch()==before+1,"same-epoch join stays current");
+        }
         collab_leave_room();
         stop_director();
         sodium_memzero(admission,sizeof(admission));

@@ -2510,37 +2510,35 @@ sequenceDiagram
   participant M as Remaining members (online)
   participant X as Offline member
   O->>D: member_kick {member, kcert}
-  D->>D: ban pk, close the connection, epoch_next = e+1
-  D-->>M: member_kicked {member, pk, kcert, epoch_next}
+  D->>D: block pk until rotation (kick) or until room reset (ban)
+  D-->>M: member_kicked {member, pk, kcert, epoch_next, ban}
+  D-->>O: same signed removal confirmation
   M->>M: drop pk from the trusted set, stop sealing *to* it
-  O->>O: new K_(e+1); for each remaining member verify cert, crypto_box_seal(K_(e+1) ‖ e+1, X25519(pk))
+  O->>O: new K_(e+1); seal the key for each remaining member
   O->>D: rekey {epoch: e+1, entries[], osig}
   D-->>M: rekey {epoch, sealed, osig}
   D-->>X: stored; delivered in `joined.pending_rekey` on reconnect
-  M->>M: verify osig, open envelope, seal new frames under e+1, keep K_e to read stragglers
+  M->>M: verify osig, open envelope, use e+1 for room frames
   M->>D: rekey_ack {epoch}
   D->>M: snapshot_req for every slot (to the holder), re-sealed under e+1
-  D->>D: after grace (30 s) reject frames with epoch < e+1; delete old-epoch ciphertext when a new snapshot arrives
+  D->>D: reject older epochs and retire the old ciphertext
 ```
 
 ```text
-kcert = Ed25519_sign(osk, "tpc-kick-v1" ‖ room_id ‖ pk ‖ epoch_next(u16))
+kcert = Ed25519_sign(osk, "tpc-kick-v2" ‖ room_id(16 raw bytes) ‖ pk ‖ epoch_next(u16 BE) ‖ ban(u8))
 osig  = Ed25519_sign(osk, "tpc-rekey-v1" ‖ room_id ‖ epoch(u16) ‖ BLAKE2b(entries))
 ```
 
 - **Invites are invalidated** on rotation (epoch binding, §14.3). The owner
   re-issues the ones still needed.
 - **Pending rotation.** If the owner disappears between the kick and the
-  `rekey`, the room continues on `K_e` (availability), the ex-member is banned
-  and disconnected, and clients show `⚠ key rotation pending`.
+  `rekey`, the room continues on `K_e` and the removed member's connection
+  closes. The owner waits for signed removal confirmation before rotating.
 - **What rotation does not do.** The ex-member keeps `K_e` and everything they
-  saw; there is no forward secrecy for the past. A colluding operator could
-  feed an ex-member the 30-second grace window of old-epoch frames. Rotation
-  protects **future** content.
-- **Ban list.** Bans are by `pk` (and optionally IP prefix). The per-room key
-  is derived deterministically from the master seed, so a ban sticks unless
-  the person makes a new master seed **and** gets a fresh invite, which only
-  the owner can issue.
+  saw. A director can retain old-epoch frames and share them with the removed
+  member. Rotation protects **future** content.
+- **Ban list.** The director keeps bans by member public key in memory.
+  A restart clears the list. A kick blocks that key until rotation.
 - **Cost.** One sealed 64-byte envelope per member, so 16 members is about
   1 KiB. Snapshot re-upload is up to 16 × 256 KiB.
 - **Revoke an invite without a kick:** `invite_revoke` (§14.3). Use it first

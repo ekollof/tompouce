@@ -47,6 +47,12 @@ one-cell blocks in each member's director-assigned color; remote
 selections are tinted and the cursor line carries a short nick tag at its
 right edge.
 
+**Save and restore.** While you are in a Jam room, `state.json` autosave is
+skipped. Export room code explicitly with `/collab save PATH`; the song
+file is marked `collab_origin`, and loading it later logs a warning that it
+contains room-authored code. MCP session saves made while joined are
+marked the same way.
+
 **Safety and limits.** An invite secret is equivalent to a link: anyone
 holding it can join until revoked, expired or exhausted. Links that reach
 chat history or logs should be treated as leaked; revoke the invite and

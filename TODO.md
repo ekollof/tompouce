@@ -1719,7 +1719,11 @@ green, docs updated. Milestones map to brief §19 phases.
       written rationale, with the remaining partial/open rows called out.
 - [x] 30-minute director soak: 2,250,180,166 frames (1.25M frames/s),
       RSS high-water delta 4,992 KiB, exit 0.
-- [ ] Close the remaining §13.7 test gaps (T6, T8, T20/T31, T23, T35);
+- [x] T6 collab-origin persistence: `state.json` is skipped in Jam
+      rooms; `/collab save` and joined MCP saves write the marker;
+      autoloaded tagged state is skipped and explicit loads warn.
+      `test_songfile` and `test_editor` cover the markers/restore path.
+- [ ] Close the remaining §13.7 test gaps (T8, T20/T31, T23, T35);
       then staging deploy behind relayd with TLS/header/quota checks.
 
 ### M8 — Flok bridge (later, stretch, brief Phase 7)

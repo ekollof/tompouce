@@ -5262,7 +5262,11 @@ static int project_save(const char *path) {
         snprintf(status_msg, sizeof(status_msg), "out of memory");
         return 0;
     }
-    int n = songfile_save(target, code, audio_get_bpm(), 0);
+    int origin=0;
+#ifdef HAVE_COLLAB
+    origin=collab_editor_active?1:0;
+#endif
+    int n = songfile_save_tagged(target, code, audio_get_bpm(), 0, origin);
     if (n > 0) {
         if (target!=project_path) snprintf(project_path,sizeof(project_path),"%s",target);
         free(editor_written); editor_written=code; code=NULL;
@@ -5282,13 +5286,22 @@ static int code_has_bpm(const char *code) {
     return strstr(code, "\nbpm ") != NULL || strstr(code, "\nbpm\t") != NULL;
 }
 
-static int project_load(const char *path, int quiet) {
+static int project_load_ex(const char *path, int quiet, int autoload) {
     const char *target=path && *path?path:project_path;
     if (strlen(target)>=sizeof(project_path)) { snprintf(status_msg,sizeof(status_msg),"load failed: path too long"); return 0; }
+    if (autoload && songfile_collab_origin(target)) {
+        log_console("skipped room-origin saved state; use /load %.200s to review", target);
+        snprintf(status_msg,sizeof(status_msg),
+            "skipped room-origin state; /load to review");
+        return 0;
+    }
     char *code = NULL;
     double b = 0;
-    int n = songfile_load(target, &code, &b, quiet);
+    int origin = 0;
+    int n = songfile_load_tagged(target, &code, &b, quiet, &origin);
     if (n < 0) { snprintf(status_msg,sizeof(status_msg),"load failed"); return 0; }
+    if (origin)
+        log_console("warning: %.200s contains room-authored code; review it before evaluating (remote-profile restrictions do not apply to a local load)", target);
     int apply_bpm = (b > 0 && !code_has_bpm(code));
     if (!replace_code_with(code ? code : "")) { free(code); return 0; }
     free(code);
@@ -5303,6 +5316,9 @@ static int project_load(const char *path, int quiet) {
     }
     log_console("loaded %s (%d track%s)", project_path, n, n == 1 ? "" : "s");
     return 1;
+}
+static int project_load(const char *path, int quiet) {
+    return project_load_ex(path,quiet,0);
 }
 
 /* Publish a complete private copy without replacing existing lesson progress. */
@@ -5401,13 +5417,20 @@ void tui_load_state(void) {
     if (!p[0]) return;
     snprintf(keep, sizeof(keep), "%s", project_path);
     undo_suspend++;
-    project_load(p, 1);
+    project_load_ex(p, 1, 1);
     undo_suspend--;
     snprintf(project_path, sizeof(project_path), "%s", keep);
 }
 
 static void state_save(void) {
     char p[1024], keep[1024];
+#ifdef HAVE_COLLAB
+    if (collab_editor_active || collab_joined()) {
+        snprintf(status_msg,sizeof(status_msg),
+            "state not saved while in a Jam room; use /collab save");
+        return;
+    }
+#endif
     state_path(p, sizeof(p));
     if (!p[0]) return;
     snprintf(keep, sizeof(keep), "%s", project_path);
@@ -5673,7 +5696,32 @@ static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
     if (!sub) {
-        log_console("usage: /collab status|join <link>|host [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
+        log_console("usage: /collab status|join <link>|host [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate|save <path>");
+        return;
+    }
+    if (!strcmp(sub,"save")) {
+        char *path=strtok_r(NULL," \t",&save);
+        char *code;
+        int n;
+        if (!path || strtok_r(NULL," \t",&save)) {
+            log_console("usage: /collab save <path>");
+            return;
+        }
+        code=editor_flatten();
+        if (!code) {
+            log_console("save failed: out of memory");
+            return;
+        }
+        n=songfile_save_tagged(path,code,audio_get_bpm(),0,1);
+        free(code);
+        if (n>0) {
+            log_console("saved room code to %s (%d track%s)",path,n,
+                n==1?"":"s");
+            snprintf(status_msg,sizeof(status_msg),
+                "saved room code to %.180s",path);
+        } else {
+            log_console("save failed: %.200s",path);
+        }
         return;
     }
     if (!strcmp(sub,"status")) {

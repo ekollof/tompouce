@@ -10,7 +10,7 @@ function(tompouce_test name)
     endif()
 endfunction()
 foreach(name ai websamp editor terminal_render javascript dsp examples csound js_worker rational signal_wave
-        audio audio_performance prep_profile prep_deadlines prep_cpu stretch convolution_prepare room duck_onset terminal_graphics audio_output native_synth live_sliders user_sounds midi gm_webaudiofont mcp_security websamp_security lv2 lv2_worker live_lv2 carla_host collab_proto collab_limits collab_doc collab_clock scheduler_collab)
+        audio audio_performance prep_profile prep_deadlines prep_cpu stretch convolution_prepare room duck_onset terminal_graphics audio_output native_synth live_sliders user_sounds midi gm_webaudiofont mcp_security websamp_security lv2 lv2_worker live_lv2 carla_host collab_proto collab_limits collab_doc collab_clock scheduler_collab songfile)
     tompouce_test(${name})
 endforeach()
 target_include_directories(test_collab_limits PRIVATE director)

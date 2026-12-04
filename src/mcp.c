@@ -267,13 +267,19 @@ static void handle_session(cJSON *args, char *out, size_t outlen, int *iserr) {
         return;
     }
     if (strcmp(act, "save") == 0) {
-        int n = songfile_save(path, current_code, audio_get_bpm(), 1);
+        int origin=0;
+#ifdef HAVE_COLLAB
+        origin=collab_joined()?1:0;
+#endif
+        int n = songfile_save_tagged(path, current_code, audio_get_bpm(), 1,
+            origin);
         if (n > 0) snprintf(out, outlen, "saved %s (%d track%s)", name, n, n == 1 ? "" : "s");
         else { snprintf(out, outlen, "%s", "save failed"); *iserr = 1; }
     } else if (strcmp(act, "load") == 0) {
         char *tmp = NULL;
         double b = 0;
-        int n = songfile_load(path, &tmp, &b, 1);
+        int origin=0;
+        int n = songfile_load_tagged(path, &tmp, &b, 1, &origin);
         if (n < 0) { snprintf(out, outlen, "%s", "load failed"); *iserr = 1; return; }
         int apply = (b > 0);
         if (apply && tmp) {
@@ -284,7 +290,13 @@ static void handle_session(cJSON *args, char *out, size_t outlen, int *iserr) {
         /* songfile_load already replaced the list + engine; follow in UI */
         scheduler_song_follow();
         if (apply) audio_set_bpm(b);
-        snprintf(out, outlen, "loaded %s (%d track%s)", name, n, n == 1 ? "" : "s");
+        if (origin)
+            snprintf(out, outlen, "loaded %s (%d track%s); warning: "
+                "room-authored code, review before evaluating", name, n,
+                n == 1 ? "" : "s");
+        else
+            snprintf(out, outlen, "loaded %s (%d track%s)", name, n,
+                n == 1 ? "" : "s");
     } else if (strcmp(act, "delete") == 0) {
         if (unlink(path) == 0) snprintf(out, outlen, "deleted %s", name);
         else { snprintf(out, outlen, "%s", "not found"); *iserr = 1; }

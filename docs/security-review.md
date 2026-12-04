@@ -19,7 +19,7 @@ Status meanings:
 | T3 | Remote code triggers sample fetches that leak IP or SSRF | `test_websamp_security` public-address/redirect checks; `test_websamp` cache and URL handling. | Covered. Approved hosts still see the client IP. |
 | T4 | CPU or memory exhaustion through code | `director_load` strike window; `test_collab_limits` rate buckets; JS memory/stack/instruction limits in `src/javascript.c`. | Partial. No dedicated QuickJS CPU/memory-exhaustion test; short dropouts before a strike remain. |
 | T5 | Remote code runs in Chromium through `/hydra` | `test_collab_cap`, `test_collab_room` Hydra consent/source rules; `test_companion` opaque iframe/CSP. | Covered. Opt-in browser execution remains sandbox-bounded by design. |
-| T6 | Remote code autoloaded later without the profile | `state.json` is loaded by `tui_load_state`; there is no `collab_origin` marker or autoload warning yet. | Open. This is the remaining T6 design item; no test claims it. |
+| T6 | Remote code autoloaded later without the profile | `state_save` refuses to persist while in a Jam room; `/collab save` and MCP saves while joined write `"collab_origin": true`; `tui_load_state` skips a tagged state file and explicit loads log a warning. `test_songfile` and `test_editor` cover the marker and restore skip. | Covered for autosave/restore. A manual `/load` still evaluates after the warning; `/trust` consent is not implemented. |
 | T7 | Malformed frames crash client or director | `test_collab_proto` parser/size/depth rejection; `director_fuzz` mutated control/binary frames, queue and RSS bounds; 30-minute soak at 1.25M frames/s (2.25B frames) with a 4,992 KiB RSS high-water delta. | Partial. A director ASan/UBSan fuzz run is still manual. |
 | T8 | Malicious Yjs updates crash or hang the CRDT | `test_collab_doc` QuickJS/C host updates and malformed paths; `cd_*` deadline in `src/collab_doc.c`. | Partial. No timeout/quarantine test; a timed-out slot is still lost until its owner supplies a snapshot. |
 | T9 | Forged edits to another member's slot | `test_collab_crypto` signatures/AD; `test_collab_flow` signed eval/ACL, duplicate-seq and ghost drops. | Covered. Shared slot 0 and operator ACL widening remain accepted residuals. |
@@ -53,9 +53,8 @@ Status meanings:
 ## Remaining review work
 
 - Add a director build under ASan/UBSan and run the frame-level harness.
-- Add focused tests for T6 (`collab_origin` autoload warning), T8
-  (CD deadline/quarantine), T20/T31 (landing-page CSP/SRI and XSS), T23
-  (Argon2id parameter refusal) and T35 (duplicate-nick fingerprint
-  display) as those items land.
+- Add focused tests for T8 (CD deadline/quarantine), T20/T31
+  (landing-page CSP/SRI and XSS), T23 (Argon2id parameter refusal) and T35
+  (duplicate-nick fingerprint display) as those items land.
 - T4/T16/T20/T26/T32 remain partially dependent on operator policy,
   long-running tests or inherent metadata exposure.

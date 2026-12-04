@@ -8,7 +8,8 @@
 #include <string.h>
 #include <math.h>
 
-int songfile_save(const char *path, const char *editor_code, double bpm, int quiet) {
+int songfile_save_tagged(const char *path, const char *editor_code,
+    double bpm, int quiet, int collab_origin) {
     if (!path || !path[0] || !editor_code) {
         if (!quiet) log_console("save failed: bad args");
         return -1;
@@ -41,6 +42,8 @@ int songfile_save(const char *path, const char *editor_code, double bpm, int qui
         cJSON_AddItemToArray(arr, item);
     }
     cJSON_AddNumberToObject(root, "active", pos);
+    if (collab_origin)
+        cJSON_AddBoolToObject(root, "collab_origin", 1);
     char *txt = cJSON_Print(root);
     cJSON_Delete(root);
     if (!txt) { if (!quiet) log_console("save failed"); return -1; }
@@ -53,11 +56,16 @@ int songfile_save(const char *path, const char *editor_code, double bpm, int qui
     if (!ok) { if (!quiet) log_console("save failed: %.200s", path); return -1; }
     return total;
 }
-
-int songfile_load(const char *path, char **editor_out, double *bpm_out,
+int songfile_save(const char *path, const char *editor_code, double bpm,
     int quiet) {
+    return songfile_save_tagged(path,editor_code,bpm,quiet,0);
+}
+
+int songfile_load_tagged(const char *path, char **editor_out,
+    double *bpm_out, int quiet, int *collab_origin_out) {
     if (editor_out) *editor_out = NULL;
     if (bpm_out) *bpm_out = 0;
+    if (collab_origin_out) *collab_origin_out = 0;
     if (!path || !path[0]) {
         if (!quiet) log_console("load failed: bad path");
         return -1;
@@ -94,6 +102,9 @@ int songfile_load(const char *path, char **editor_out, double *bpm_out,
     double b = 0;
     if (bpm && cJSON_IsNumber(bpm) && isfinite(bpm->valuedouble)) b = bpm->valuedouble;
     if (bpm_out) *bpm_out = b;
+    if (collab_origin_out &&
+        cJSON_IsTrue(cJSON_GetObjectItem(root, "collab_origin")))
+        *collab_origin_out = 1;
     /* gather tracks (v2) or fall back to the single code buffer (v1) */
     cJSON *arr = cJSON_GetObjectItem(root, "tracks");
     int m = (arr && cJSON_IsArray(arr)) ? cJSON_GetArraySize(arr) : 0;
@@ -162,4 +173,37 @@ int songfile_load(const char *path, char **editor_out, double *bpm_out,
     free(tracks);
     free(ptrs);
     return n;
+}
+int songfile_load(const char *path, char **editor_out, double *bpm_out,
+    int quiet) {
+    return songfile_load_tagged(path,editor_out,bpm_out,quiet,NULL);
+}
+int songfile_collab_origin(const char *path) {
+    FILE *f;
+    long sz;
+    char *buf;
+    size_t got;
+    cJSON *root;
+    int origin=0;
+    if (!path || !*path) return 0;
+    f=fopen(path,"r");
+    if (!f) return 0;
+    if (fseek(f,0,SEEK_END)!=0) { fclose(f); return 0; }
+    sz=ftell(f);
+    if (sz<0 || (unsigned long)sz>(unsigned long)SIZE_MAX-1) {
+        fclose(f);
+        return 0;
+    }
+    if (fseek(f,0,SEEK_SET)!=0) { fclose(f); return 0; }
+    buf=malloc((size_t)sz+1);
+    if (!buf) { fclose(f); return 0; }
+    got=fread(buf,1,(size_t)sz,f);
+    fclose(f);
+    buf[got]=0;
+    root=cJSON_Parse(buf);
+    free(buf);
+    if (!root) return 0;
+    origin=cJSON_IsTrue(cJSON_GetObjectItem(root,"collab_origin"))?1:0;
+    cJSON_Delete(root);
+    return origin;
 }

@@ -742,6 +742,69 @@ static void test_console_log_file(void) {
     printf("console log file ok\n");
 }
 
+#ifdef HAVE_COLLAB
+static void test_collab_origin_state(void) {
+    char root[]="/tmp/tompouce-origin-XXXXXX";
+    char state[1024], text[4096];
+    const char *original=getenv("XDG_CONFIG_HOME");
+    char *saved=original?strdup_safe(original):NULL;
+    FILE *f;
+    size_t got;
+    assert(mkdtemp(root)!=NULL);
+    assert(setenv("XDG_CONFIG_HOME",root,1)==0);
+    state_path(state,sizeof(state));
+    assert(state[0]!=0);
+    unlink(state);
+    replace_code_with("local-code");
+    collab_editor_active=0;
+    state_save();
+    f=fopen(state,"r");
+    assert(f);
+    got=fread(text,1,sizeof(text)-1,f);
+    fclose(f);
+    text[got]=0;
+    assert(strstr(text,"local-code")!=NULL);
+    assert(songfile_collab_origin(state)==0);
+
+    replace_code_with("remote-room-code");
+    collab_editor_active=1;
+    state_save();
+    collab_editor_active=0;
+    f=fopen(state,"r");
+    assert(f);
+    got=fread(text,1,sizeof(text)-1,f);
+    fclose(f);
+    text[got]=0;
+    assert(strstr(text,"local-code")!=NULL);
+    assert(strstr(text,"remote-room-code")==NULL);
+
+    assert(songfile_save_tagged(state,"room-code-from-someone-else",
+        120,1,1)==1);
+    replace_code_with("keep-local");
+    assert(project_load_ex(state,1,1)==0);
+    {
+        char *flat=editor_flatten();
+        assert(flat && !strcmp(flat,"keep-local\n"));
+        free(flat);
+    }
+    assert(project_load_ex(state,1,0)==1);
+    {
+        char *flat=editor_flatten();
+        assert(flat && strstr(flat,"room-code-from-someone-else"));
+        free(flat);
+    }
+    unlink(state);
+    {
+        char dir[1024];
+        snprintf(dir,sizeof(dir),"%s/tompouce",root);
+        assert(rmdir(dir)==0);
+    }
+    assert(rmdir(root)==0);
+    assert(saved?setenv("XDG_CONFIG_HOME",saved,1)==0:
+        unsetenv("XDG_CONFIG_HOME")==0);
+    free(saved);
+}
+#endif
 int main(void) {
     test_console_log_file();
     graphics_supported = 1;
@@ -1019,6 +1082,7 @@ int main(void) {
 #ifdef HAVE_COLLAB
     test_shared_document_editing();
     test_collab_host_label();
+    test_collab_origin_state();
 #endif
     puts("editor, vi motions and inline braille layout ok");
     return 0;

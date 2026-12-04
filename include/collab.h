@@ -60,6 +60,15 @@ typedef enum {
     /* Per-user display choice; stored as "render". */
     COLLAB_CAP_HYDRA=5
 } CollabCap;
+/* Ephemeral remote cursor/selection state published over the kind=2
+   awareness doc. Offsets are bytes in the focused slot's source. */
+typedef struct {
+    uint32_t member;
+    int slot;
+    int color_idx; /* -1 when the director did not assign one */
+    uint32_t cursor;
+    uint32_t anchor;
+} CollabRemoteCursor;
 #ifdef HAVE_COLLAB
 int collab_capability_allowed(uint16_t slot, CollabCap cap,
     const char *target);
@@ -311,6 +320,11 @@ int collab_member_nick(uint32_t id, char *buf, size_t cap);
 /* Certificate role for a member ("owner", "editor" or "listener").
    Returns 1 on a known member, 0 leaving buf as "?" otherwise. */
 int collab_member_role(uint32_t id, char *buf, size_t cap);
+/* Director-assigned palette index (0..7), or -1 when unknown. */
+int collab_member_color(uint32_t id);
+/* Ephemeral remote cursor state; returns the number of live remote
+   members written (self excluded). */
+int collab_remote_cursors(CollabRemoteCursor *out, int cap);
 /* User-facing session actions (M2). All require a joined room unless
    noted; they return nonzero on send. */
 int collab_send_profile_update(char *err, size_t errlen);
@@ -609,6 +623,12 @@ static inline int collab_member_nick(uint32_t id, char *buf, size_t cap) {
 }
 static inline int collab_member_role(uint32_t id, char *buf, size_t cap) {
     (void)id; (void)buf; (void)cap; return 0;
+}
+static inline int collab_member_color(uint32_t id) {
+    (void)id; return -1;
+}
+static inline int collab_remote_cursors(CollabRemoteCursor *out, int cap) {
+    (void)out; (void)cap; return 0;
 }
 static inline int collab_send_profile_update(char *err, size_t errlen) {
     (void)err; (void)errlen; return 0;

@@ -350,6 +350,20 @@ static void check_visual_edit_highlights(void) {
     audio_toggle_play(0); tracks[0].javascript=NULL; track_count=0; javascript_free(program);
 }
 
+static void check_remote_cursor_cell(void) {
+    int cell=-1;
+    editor_wrap=1;
+    assert(remote_cursor_cell("abcdef",3,5,0,&cell) && cell==3);
+    assert(!remote_cursor_cell("abcdef",3,5,1,&cell));
+    assert(remote_cursor_cell("abcdef",4,4,1,&cell) && cell==0);
+    assert(!remote_cursor_cell("abcdef",5,5,0,&cell));
+    editor_wrap=0;
+    view_col=2;
+    assert(remote_cursor_cell("abcdef",3,5,0,&cell) && cell==1);
+    assert(!remote_cursor_cell("abcdef",3,5,1,&cell));
+    view_col=0;
+    editor_wrap=1;
+}
 int main(void) {
     terminal_init_locale();
     assert(terminal_startup() == 0);
@@ -363,6 +377,7 @@ int main(void) {
     terminal_define_role(3,NULL,"brightcyan","black");
     terminal_define_role(5,NULL,"brightblue","black");
     terminal_define_role(6,NULL,"gray","black");
+    check_remote_cursor_cell();
     terminal_define_role(8,NULL,"brightgreen","black");
     terminal_define_role(10,NULL,"black","yellow");
     terminal_define_role(11,NULL,"black","brightcyan");

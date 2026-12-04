@@ -1634,6 +1634,8 @@ typedef struct {
     char role[8];
     char nick[64];
     int has_nick;
+    unsigned color_idx;
+    int has_color;
     int verified; /* member key or certificate chain checks out */
     uint32_t awareness_client;
     int has_awareness;
@@ -2492,6 +2494,15 @@ static int collab_member_add(uint32_t id, const uint8_t *pk,
     if (profile_b64) collab_member_profile(at,profile_b64);
     return 1;
 }
+static void collab_member_set_color(int at, const cJSON *obj) {
+    const cJSON *color=cJSON_IsObject(obj)?
+        cJSON_GetObjectItemCaseSensitive(obj,"color_idx"):NULL;
+    if (at<0 || at>=collab_nmembers || !cJSON_IsNumber(color)) return;
+    if (color->valuedouble<0 || color->valuedouble>=8 ||
+        floor(color->valuedouble)!=color->valuedouble) return;
+    collab_members[at].color_idx=(unsigned)color->valuedouble;
+    collab_members[at].has_color=1;
+}
 /* Trust decision per member (§14.2, §14.7, §14.11): the owner (pk matches
    the room opk) and holders of a certificate chain that verifies against
    the pinned root are verified. Preshared members without certificates
@@ -3023,6 +3034,49 @@ char *collab_awareness_states(char *err, size_t errlen) {
     }
     if (!cd_awareness_states(CD_AWARENESS_SLOT,&json,err,errlen)) return NULL;
     return json;
+}
+int collab_remote_cursors(CollabRemoteCursor *out, int cap) {
+    char err[128]="";
+    char *json;
+    cJSON *root;
+    int i, n=0;
+    if (!out || cap<=0 || !collab_joined_flag || !cd_is_open()) return 0;
+    json=collab_awareness_states(err,sizeof(err));
+    if (!json) return 0;
+    root=cJSON_Parse(json);
+    free(json);
+    if (!root) return 0;
+    for (i=0;i<collab_nmembers && n<cap;i++) {
+        char key[16];
+        const cJSON *state, *slot, *cursor, *anchor;
+        CollabMember *member=&collab_members[i];
+        if (member->left || member->id==collab_self_member ||
+            !member->has_awareness) continue;
+        snprintf(key,sizeof(key),"%u",member->awareness_client);
+        state=cJSON_GetObjectItemCaseSensitive(root,key);
+        if (!cJSON_IsObject(state)) continue;
+        slot=cJSON_GetObjectItemCaseSensitive(state,"slot");
+        cursor=cJSON_GetObjectItemCaseSensitive(state,"cursor");
+        anchor=cJSON_GetObjectItemCaseSensitive(state,"anchor");
+        if (!cJSON_IsNumber(slot) || !cJSON_IsNumber(cursor) ||
+            !cJSON_IsNumber(anchor)) continue;
+        if (slot->valuedouble<0 || slot->valuedouble>=CP_SLOTS_MAX ||
+            cursor->valuedouble<0 ||
+            cursor->valuedouble>(double)CP_COMPOSITE_MAX ||
+            anchor->valuedouble<0 ||
+            anchor->valuedouble>(double)CP_COMPOSITE_MAX ||
+            floor(slot->valuedouble)!=slot->valuedouble ||
+            floor(cursor->valuedouble)!=cursor->valuedouble ||
+            floor(anchor->valuedouble)!=anchor->valuedouble) continue;
+        out[n].member=member->id;
+        out[n].slot=(int)slot->valuedouble;
+        out[n].color_idx=member->has_color?(int)member->color_idx:-1;
+        out[n].cursor=(uint32_t)cursor->valuedouble;
+        out[n].anchor=(uint32_t)anchor->valuedouble;
+        n++;
+    }
+    cJSON_Delete(root);
+    return n;
 }
 /* M4 clock sampling (§8.2): one explicit ping round. The director stamps
    t1 on receipt and t2 on send; the pong handler stamps t3 and feeds the
@@ -5218,6 +5272,7 @@ static int collab_handle_text(cJSON *obj) {
                 collab_member_set_cert(at,cert);
             else if (at>=0)
                 collab_verify_member(at);
+            if (at>=0) collab_member_set_color(at,member);
         }
         if (id==collab_self_member) {
             collab_have_self=1;
@@ -5498,6 +5553,11 @@ int collab_member_role(uint32_t id, char *buf, size_t cap) {
     }
     snprintf(buf,cap,"%s",collab_members[at].role);
     return 1;
+}
+int collab_member_color(uint32_t id) {
+    int at=collab_member_find(id);
+    if (at<0 || !collab_members[at].has_color) return -1;
+    return (int)collab_members[at].color_idx;
 }
 /* Sends auth with a fresh member keypair, a proof when claiming, and
    returns after auth_ok. The challenge comes from the welcome frame. */
@@ -5954,6 +6014,10 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         collab_have_self=1;
         collab_am_owner=collab_have_opk &&
             sodium_memcmp(collab_self_pk,collab_opk,CCR_PK_BYTES)==0;
+        {
+            int at=collab_member_find(collab_self_member);
+            if (at>=0) collab_member_set_color(at,you);
+        }
     }
     {
         const cJSON *pr=cJSON_GetObjectItemCaseSensitive(joined,
@@ -5997,8 +6061,13 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
                     collab_member_set_cert(at,cert);
                 else if (at>=0)
                     collab_verify_member(at);
+                if (at>=0) collab_member_set_color(at,entry);
             }
         }
+    }
+    {
+        int at=collab_member_find(collab_self_member);
+        if (at>=0) collab_member_set_color(at,you);
     }
     /* Anchor the provisional room→local mapping (M4 owns the real
        filter): the epoch start is adopted at the join instant. The M4

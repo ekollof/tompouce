@@ -1047,6 +1047,15 @@ int main(void) {
         CHECK(collab_member_count()==2,"two members");
         CHECK(!collab_member_nick(2,nick,sizeof(nick)),"fallback nick");
         CHECK(!strcmp(nick,"member-2"),"fallback text");
+        {
+            int c1=collab_member_color(collab_self_id());
+            int c2=collab_member_color(2);
+            CollabRemoteCursor rc[16];
+            CHECK(c1>=0 && c1<8 && c2>=0 && c2<8 && c1!=c2,
+                "distinct member colors");
+            CHECK(collab_remote_cursors(rc,16)==0,
+                "no remote cursors before awareness");
+        }
         /* Live sliders (§9.4): Alice's signed record reaches Bob with the
            director-supplied author, and Bob's reply is queued locally. */
         {

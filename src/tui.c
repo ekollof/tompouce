@@ -53,6 +53,12 @@ static char *last_synced_code;
 static char *editor_clean;
 static char *editor_written; /* File/initial-buffer baseline, independent of F5. */
 static int editor_wrap = 1; /* 1 = wrap long lines, 0 = scroll with the cursor */
+#ifdef HAVE_COLLAB
+static const char *const collab_cursor_colors[8]={
+    "#30bced", "#6eeb83", "#ffbc42", "#ecd444",
+    "#ee6352", "#9ac2c9", "#8acb88", "#1be7ff"
+};
+#endif
 static int view_col;
 /* Hardware cursor, in screen cells, set by draw_code. 0 when the editor is not showing it. */
 static int editor_cur_r, editor_cur_c, editor_cur_on;
@@ -1254,6 +1260,10 @@ void tui_init(void) {
     terminal_define_role(9, NULL, "red", "black");          /* error marker */
     terminal_define_role(10, NULL, "black", "yellow");      /* sounding now */
     terminal_define_role(11, NULL, "black", "brightcyan"); /* selection */
+#ifdef HAVE_COLLAB
+    for (int i=0;i<8;i++)
+        terminal_define_role(208+i,NULL,"black",collab_cursor_colors[i]);
+#endif
     theme_init();
     rows = terminal_rows;
     cols = terminal_cols;
@@ -3150,6 +3160,24 @@ static void editor_move_rows(int delta) {
 
 #include "tui_vi.h"
 
+/* Map a slot-local byte offset to a cell in the current visual row. */
+#ifdef HAVE_COLLAB
+static int remote_cursor_cell(const char *line, int byte, int textw, int sub,
+    int *cell) {
+    if (!line || !cell) return 0;
+    if (editor_wrap) {
+        int row=0, col=0;
+        editor_place(line,byte,textw,&row,&col);
+        if (row!=sub) return 0;
+        *cell=col;
+    } else {
+        int col=editor_visual_col(line,byte)-view_col;
+        if (sub!=0) return 0;
+        *cell=col;
+    }
+    return *cell>=0 && *cell<textw;
+}
+#endif
 static void draw_code(void) {
     int mid, h, rw, sh, th;
     editor_cur_on = 0;
@@ -3167,6 +3195,12 @@ static void draw_code(void) {
     if (visible < 1) visible = 1;
     editor_reveal(visible, w);
     fill_play_mask(audio_time_now());
+#ifdef HAVE_COLLAB
+    CollabRemoteCursor remote[16];
+    int nremote=0;
+    if (collab_editor_active)
+        nremote=collab_remote_cursors(remote,16);
+#endif
     hl_quote = 0;
     hl_block_comment = 0;
     int acc = 0, first = 0;
@@ -3236,6 +3270,35 @@ static void draw_code(void) {
             }
             int gap = (w - 2) - chip - used;
             if (gap > 0) blank_inner(r + 2, 1 + used, gap);
+#ifdef HAVE_COLLAB
+            for (int ri=0;ri<nremote;ri++) {
+                int rl=0, rc=0, cell=0, color;
+                char glyph[8];
+                int glen=1;
+                const char *s=code_lines[ln];
+                if (remote[ri].slot!=collab_ui_slot) continue;
+                if (!editor_point_at((int)remote[ri].cursor,&rl,&rc) ||
+                    rl!=ln) continue;
+                if (!remote_cursor_cell(s,rc,textw,sub,&cell)) continue;
+                glyph[0]=' ';
+                glyph[1]=0;
+                if (rc>=0 && rc<(int)strlen(s)) {
+                    int len=0;
+                    unsigned cp=utf8_decode(s+rc,&len);
+                    if (len>0 && len<8 && cp>=0x20 && cp!=0x7f) {
+                        memcpy(glyph,s+rc,(size_t)len);
+                        glyph[len]=0;
+                        glen=len;
+                    }
+                }
+                (void)glen;
+                color=remote[ri].color_idx;
+                terminal_move(r + 2, 6 + cell);
+                terminal_use_role(208+(color>=0?color%8:0));
+                terminal_write(glyph);
+                terminal_style_reset();
+            }
+#endif
             if (chip && sub == 0)
                 draw_slider_chip(r + 2, 1 + (w - 2) - chip, chip, sidx);
         }
@@ -4464,6 +4527,10 @@ static void draw_state_at(int r0, int c0, int h, int w) {
 
 #ifdef HAVE_COLLAB
 static int collab_focus_slot=0;
+static char collab_pub_state[192];
+static int collab_pub_valid=0;
+static int collab_pub_warned=0;
+static double collab_pub_at=0.0;
 static CollabLink collab_join_pending;
 static int collab_join_prompt_active=0;
 static char collab_invite_display[sizeof("Invite ") + 26 + 1 + 87];
@@ -4715,6 +4782,33 @@ static int collab_editor_redo(void) {
     snprintf(status_msg,sizeof(status_msg),"redo");
     return 1;
 }
+static void collab_editor_publish_cursor(void) {
+    char state[192], err[128]="";
+    int cursor, anchor;
+    double now;
+    if (!collab_editor_active || !collab_joined() || collab_ui_slot<0)
+        return;
+    if (cur_line<0 || cur_line>=code_line_count) return;
+    cursor=editor_offset(cur_line,cur_col);
+    if (cursor<0) return;
+    anchor=sel_active?editor_offset(sel_line,sel_col):cursor;
+    if (anchor<0) anchor=cursor;
+    snprintf(state,sizeof(state),
+        "{\"slot\":%d,\"cursor\":%d,\"anchor\":%d}",
+        collab_ui_slot,cursor,anchor);
+    now=now_seconds();
+    if (collab_pub_valid && !strcmp(state,collab_pub_state)) return;
+    if (now-collab_pub_at<0.1) return;
+    if (collab_awareness_set(state,err,sizeof(err))) {
+        snprintf(collab_pub_state,sizeof(collab_pub_state),"%s",state);
+        collab_pub_valid=1;
+        collab_pub_at=now;
+    } else if (!collab_pub_warned) {
+        log_console("Jam: %s",err[0]?err:"awareness publish failed");
+        collab_pub_warned=1;
+    }
+    collab_pub_at=now;
+}
 static void collab_editor_sync(void) {
     int wanted=collab_joined() || collab_session_remembered();
     if (collab_editor_active && collab_joined() &&
@@ -4726,6 +4820,7 @@ static void collab_editor_sync(void) {
         collab_shadow=NULL;
         collab_editor_restore_local();
         collab_editor_restore_history();
+        collab_pub_valid=0;
     }
     if (wanted && !collab_editor_active) {
         if (!collab_editor_stash_local()) {
@@ -4734,6 +4829,7 @@ static void collab_editor_sync(void) {
         }
         collab_editor_stash_history();
         collab_editor_active=1;
+        collab_pub_valid=0;
         snprintf(collab_ui_room,sizeof(collab_ui_room),"%s",collab_room_id());
         collab_editor_load_slot(collab_focus_slot);
     } else if (!wanted && collab_editor_active) {
@@ -4744,9 +4840,11 @@ static void collab_editor_sync(void) {
         collab_shadow=NULL;
         collab_editor_restore_local();
         collab_editor_restore_history();
+        collab_pub_valid=0;
     } else if (collab_editor_active && collab_ui_slot!=collab_focus_slot) {
         collab_editor_flush_local();
         collab_editor_load_slot(collab_focus_slot);
+        collab_pub_valid=0;
     }
     if (!collab_editor_active) return;
     editor_read_only=!collab_editor_can_write(collab_ui_slot);
@@ -4757,6 +4855,7 @@ static void collab_editor_sync(void) {
     }
     collab_editor_apply_deltas();
     editor_read_only=!collab_editor_can_write(collab_ui_slot);
+    collab_editor_publish_cursor();
 }
 /* Room slot roster for the F9 pane: id, owner, focus, mute/error and the
    first body line. Single slots stay local-only; remote bodies render

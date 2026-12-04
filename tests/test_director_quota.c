@@ -126,6 +126,13 @@ static void check_quota(void) {
         assert(director_quota_take(&v6a,DIRECTOR_QUOTA_ROOM_CREATE,now));
     assert(!director_quota_take(&v6b,DIRECTOR_QUOTA_ROOM_CREATE,now));
     assert(director_quota_take(&v6c,DIRECTOR_QUOTA_ROOM_CREATE,now));
+    /* Join-code lookups: five immediately, then one per 12 s. */
+    for (i=0;i<5;i++)
+        assert(director_quota_take(&a,DIRECTOR_QUOTA_CODE_LOOKUP,now));
+    assert(!director_quota_take(&a,DIRECTOR_QUOTA_CODE_LOOKUP,now));
+    assert(!director_quota_take(&b,DIRECTOR_QUOTA_CODE_LOOKUP,now));
+    now+=12ULL*1000000ULL;
+    assert(director_quota_take(&a,DIRECTOR_QUOTA_CODE_LOOKUP,now));
     /* The bounded table evicts rather than failing. */
     for (i=0;i<400;i++) {
         char text[32];

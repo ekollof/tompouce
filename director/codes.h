@@ -32,5 +32,8 @@ int director_code_valid(const char *code);
    indistinguishable decoy. Returns nonzero when the path was handled. */
 int director_codes_http(struct lws *wsi, enum lws_callback_reasons reason,
     const char *uri);
+/* Match the HTTP quota path: honor X-ClientIP/X-Forwarded-For only when
+   the TCP peer is a trusted loopback proxy. */
+void director_codes_set_trust_proxy(int on);
 void director_codes_reset(void);
 #endif

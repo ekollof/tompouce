@@ -5,13 +5,24 @@
 #include "codes.h"
 #include <cjson/cJSON.h>
 #include <libwebsockets.h>
+#include "client_limit.h"
 #include "collab_proto.h"
 #include <sodium.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 static DirectorCode codes[DIRECTOR_CODE_MAX];
+static int codes_trust_proxy=0;
 static const char alphabet[]="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+void director_codes_set_trust_proxy(int on) {
+    codes_trust_proxy=on?1:0;
+}
+static uint64_t codes_now_us(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC,&now);
+    return (uint64_t)now.tv_sec*1000000u+(uint64_t)now.tv_nsec/1000u;
+}
 int director_code_valid(const char *code) {
     size_t i;
     if (!code || strlen(code)!=DIRECTOR_CODE_LEN) return 0;
@@ -109,6 +120,15 @@ int director_codes_http(struct lws *wsi, enum lws_callback_reasons reason,
     if (reason!=LWS_CALLBACK_HTTP || !uri ||
         strncmp(uri,prefix,sizeof(prefix)-1)!=0)
         return 0;
+    if (codes_trust_proxy) {
+        DirectorClientAddr addr;
+        if (!director_client_addr_wsi(wsi,1,&addr)) return -1;
+        if (!director_quota_take(&addr,DIRECTOR_QUOTA_CODE_LOOKUP,
+                codes_now_us())) {
+            lws_return_http_status(wsi,429u,NULL);
+            return -1;
+        }
+    }
     found=director_code_find(uri+sizeof(prefix)-1);
     if (found) {
         blob=found->w;

@@ -717,6 +717,7 @@ int main(int argc, char **argv) {
         }
     }
     director_web_api_set_trust_proxy(trust_proxy);
+    director_codes_set_trust_proxy(trust_proxy);
     config.trust_proxy=trust_proxy;
     director_web_api_set_room_creation(room_creation);
     director_store_set_total_limit(store_total_bytes);

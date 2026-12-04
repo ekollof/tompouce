@@ -11,12 +11,15 @@
 #define QUOTA_POW_INTERVAL_US (2ULL*1000000ULL)
 #define QUOTA_CREATE_BURST 5u
 #define QUOTA_CREATE_INTERVAL_US (17280ULL*1000000ULL)
+#define QUOTA_CODE_BURST 5u
+#define QUOTA_CODE_INTERVAL_US (12ULL*1000000ULL)
 typedef struct {
     int used;
     uint8_t prefix[16];
     uint64_t last_us;
     uint64_t pow_credit;
     uint64_t create_credit;
+    uint64_t code_credit;
 } QuotaEntry;
 static QuotaEntry quotas[QUOTA_CLIENTS_MAX];
 static int addr_is_v4(const uint8_t addr[16]) {
@@ -145,6 +148,7 @@ init:
     quotas[slot].last_us=now_us;
     quotas[slot].pow_credit=QUOTA_POW_BURST*QUOTA_POW_INTERVAL_US;
     quotas[slot].create_credit=QUOTA_CREATE_BURST*QUOTA_CREATE_INTERVAL_US;
+    quotas[slot].code_credit=QUOTA_CODE_BURST*QUOTA_CODE_INTERVAL_US;
     return &quotas[slot];
 }
 static void quota_refill(QuotaEntry *entry, uint64_t now_us) {
@@ -157,13 +161,16 @@ static void quota_refill(QuotaEntry *entry, uint64_t now_us) {
         QUOTA_POW_BURST*QUOTA_POW_INTERVAL_US);
     entry->create_credit=credit_add(entry->create_credit,elapsed,
         QUOTA_CREATE_BURST*QUOTA_CREATE_INTERVAL_US);
+    entry->code_credit=credit_add(entry->code_credit,elapsed,
+        QUOTA_CODE_BURST*QUOTA_CODE_INTERVAL_US);
 }
 int director_quota_take(const DirectorClientAddr *addr, int kind,
     uint64_t now_us) {
     uint8_t prefix[16];
     QuotaEntry *entry;
     if (!addr || (kind!=DIRECTOR_QUOTA_POW &&
-            kind!=DIRECTOR_QUOTA_ROOM_CREATE))
+            kind!=DIRECTOR_QUOTA_ROOM_CREATE &&
+            kind!=DIRECTOR_QUOTA_CODE_LOOKUP))
         return 0;
     director_client_prefix(addr,prefix);
     entry=quota_find(prefix);
@@ -173,6 +180,11 @@ int director_quota_take(const DirectorClientAddr *addr, int kind,
     if (kind==DIRECTOR_QUOTA_POW) {
         if (entry->pow_credit<QUOTA_POW_INTERVAL_US) return 0;
         entry->pow_credit-=QUOTA_POW_INTERVAL_US;
+        return 1;
+    }
+    if (kind==DIRECTOR_QUOTA_CODE_LOOKUP) {
+        if (entry->code_credit<QUOTA_CODE_INTERVAL_US) return 0;
+        entry->code_credit-=QUOTA_CODE_INTERVAL_US;
         return 1;
     }
     if (entry->create_credit<QUOTA_CREATE_INTERVAL_US) return 0;

@@ -8,7 +8,8 @@ typedef struct {
 } DirectorClientAddr;
 enum {
     DIRECTOR_QUOTA_POW=0,
-    DIRECTOR_QUOTA_ROOM_CREATE=1
+    DIRECTOR_QUOTA_ROOM_CREATE=1,
+    DIRECTOR_QUOTA_CODE_LOOKUP=2
 };
 /* Resolve the effective client address. Proxy headers are honored only
    for a loopback TCP peer when trust_proxy is nonzero: X-ClientIP first,

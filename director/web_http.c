@@ -3,6 +3,7 @@
    Only a fixed allowlist of paths is served, with the full CSP header set
    and no-store on every response. No user input reaches a file path. */
 #include "web_http.h"
+#include "load.h"
 #include "rate_limits.h"
 #include "room.h"
 #include "session.h"
@@ -128,7 +129,8 @@ size_t director_web_health(char *out, size_t cap, unsigned rooms,
    token fails closed so a future caller cannot inject metric lines. */
 size_t director_web_metrics(char *out, size_t cap, const char *version,
     uint64_t uptime_s, unsigned rooms, unsigned members,
-    unsigned connections, const uint64_t *drops) {
+    unsigned connections, int shedding, uint64_t lag_us,
+    uint64_t refused_joins, const uint64_t *drops) {
     static const char head[]=
         "# HELP tompouce_uptime_seconds Seconds since the director started.\n"
         "# TYPE tompouce_uptime_seconds counter\n"
@@ -138,6 +140,12 @@ size_t director_web_metrics(char *out, size_t cap, const char *version,
         "# TYPE tompouce_members gauge\n"
         "# HELP tompouce_connections Open transports.\n"
         "# TYPE tompouce_connections gauge\n"
+        "# HELP tompouce_event_loop_lag_microseconds Last sweep lateness.\n"
+        "# TYPE tompouce_event_loop_lag_microseconds gauge\n"
+        "# HELP tompouce_load_shedding New joins refused for overload.\n"
+        "# TYPE tompouce_load_shedding gauge\n"
+        "# HELP tompouce_shed_joins_total Joins refused while overloaded.\n"
+        "# TYPE tompouce_shed_joins_total counter\n"
         "# HELP tompouce_build_info Director build version.\n"
         "# TYPE tompouce_build_info gauge\n"
         "# HELP tompouce_rate_limit_drops_total Dropped frames by rate-limit kind.\n"
@@ -157,9 +165,13 @@ size_t director_web_metrics(char *out, size_t cap, const char *version,
         "tompouce_rooms %u\n"
         "tompouce_members %u\n"
         "tompouce_connections %u\n"
+        "tompouce_event_loop_lag_microseconds %llu\n"
+        "tompouce_load_shedding %d\n"
+        "tompouce_shed_joins_total %llu\n"
         "tompouce_build_info{version=\"%s\"} 1\n",
         head,(unsigned long long)uptime_s,rooms,members,connections,
-        version);
+        (unsigned long long)lag_us,shedding?1:0,
+        (unsigned long long)refused_joins,version);
     if (n<0 || (size_t)n>=cap-used) return 0;
     used+=(size_t)n;
     for (k=0;k<RL_NKINDS;k++) {
@@ -351,7 +363,8 @@ int director_web_http(struct lws *wsi, enum lws_callback_reasons reason,
             drops[k]=rl_drops_total((RateKind)k);
         n=director_web_metrics(body,sizeof(body),DIRECTOR_VERSION,
             director_uptime_s(),rooms,members,
-            director_session_count(),drops);
+            director_session_count(),director_load_shedding(),
+            director_load_lag_us(),director_load_refused_joins(),drops);
         if (!n) {
             lws_return_http_status(wsi,
                 HTTP_STATUS_INTERNAL_SERVER_ERROR,NULL);

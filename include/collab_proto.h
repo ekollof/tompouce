@@ -46,7 +46,7 @@ typedef enum {
     CP_E_PROTO, CP_E_TYPE, CP_E_SCHEMA, CP_E_AUTH, CP_E_PERM, CP_E_RATE,
     CP_E_SIZE, CP_E_ROOM_FULL, CP_E_LOCKED, CP_E_BANNED, CP_E_NOT_FOUND,
     CP_E_E2E_REQUIRED, CP_E_INVITE_INVALID, CP_E_EPOCH, CP_E_QUOTA,
-    CP_E_INTERNAL
+    CP_E_BUSY, CP_E_INTERNAL
 } CpError;
 const char *cp_error_string(CpError error);
 CpType cp_type_from_string(const char *name);

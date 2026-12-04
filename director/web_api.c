@@ -6,6 +6,7 @@
 #include "collab_proto.h"
 #include "config.h"
 #include "creation_token.h"
+#include "load.h"
 #include "log.h"
 #include "room.h"
 #include <cjson/cJSON.h>
@@ -230,6 +231,15 @@ static int refuse_invite(struct lws *wsi) {
     if (!obj) return -1;
     cJSON_AddStringToObject(obj,"error","invite_required");
     rc=send_json(wsi,HTTP_STATUS_FORBIDDEN,obj);
+    cJSON_Delete(obj);
+    return rc;
+}
+static int refuse_busy(struct lws *wsi) {
+    cJSON *obj=cJSON_CreateObject();
+    int rc;
+    if (!obj) return -1;
+    cJSON_AddStringToObject(obj,"error","busy");
+    rc=send_json(wsi,HTTP_STATUS_SERVICE_UNAVAILABLE,obj);
     cJSON_Delete(obj);
     return rc;
 }
@@ -627,6 +637,8 @@ int director_web_api(struct lws *wsi, enum lws_callback_reasons reason,
             if (method!=LWSHUMETH_POST) return refuse(wsi);
             if (room_creation_mode==DIRECTOR_ROOM_CREATION_CLOSED)
                 return refuse_closed(wsi);
+            if (director_load_shedding())
+                return refuse_busy(wsi);
             if (create_pending.wsi) return refuse(wsi);
             memset(&create_pending,0,sizeof(create_pending));
             create_pending.wsi=wsi;

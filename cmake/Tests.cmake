@@ -142,6 +142,20 @@ if(WITH_COLLAB AND TARGET tompouce-director)
     tompouce_test(director_ban_prefix)
     target_include_directories(test_director_ban_prefix PRIVATE director include)
     target_link_libraries(test_director_ban_prefix PRIVATE PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB PkgConfig::LIBCJSON m)
+    add_executable(test_director_load tests/test_director_load.c
+        director/load.c director/room.c director/rate_limits.c
+        director/blob_store.c director/store.c director/log.c
+        src/collab_proto.c src/collab_crypto.c)
+    set_target_properties(test_director_load PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+    target_compile_options(test_director_load PRIVATE -UNDEBUG)
+    target_include_directories(test_director_load PRIVATE director include)
+    target_link_libraries(test_director_load PRIVATE
+        PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB
+        PkgConfig::LIBCJSON m)
+    add_test(NAME director_load COMMAND test_director_load)
+    set_tests_properties(director_load PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120)
 endif()
 # Lobby nick exchange: two concurrent bare-link clients must see each
 # other's nicks (needs openssl for the throwaway TLS fixture).

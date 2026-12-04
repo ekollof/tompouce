@@ -92,7 +92,7 @@ if(WITH_DIRECTOR)
         director/codes.c director/web_api.c director/web_http.c director/census.c
         director/admin.c director/client_limit.c director/config.c
         director/creation_token.c director/log.c director/rate_limits.c
-        src/collab_proto.c src/collab_crypto.c)
+        director/load.c src/collab_proto.c src/collab_crypto.c)
     target_include_directories(tompouce-director PRIVATE include director
         "${CMAKE_CURRENT_BINARY_DIR}/generated")
     add_dependencies(tompouce-director embedded_web_assets)

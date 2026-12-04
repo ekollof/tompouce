@@ -46,6 +46,7 @@ const char *cp_error_string(CpError error) {
     case CP_E_INVITE_INVALID: return "invite_invalid";
     case CP_E_EPOCH: return "epoch";
     case CP_E_QUOTA: return "quota";
+    case CP_E_BUSY: return "busy";
     default: break;
     }
     return "internal";

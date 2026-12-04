@@ -519,7 +519,11 @@ CSP (header plus the `<meta>` sync note there); the proxied paths never do.
    (`{"status":"ok","rooms":N,"members":N,"connections":N}` — aggregate
    counts, no ids or names). `GET https://host/metrics` returns 200
    Prometheus text (same gauges plus uptime, build version, per-kind
-   rate-limit drops); both send `Access-Control-Allow-Origin: *`.
+   rate-limit drops, event-loop lag, load-shedding state and refused
+   joins); both send `Access-Control-Allow-Origin: *`.
+   When the 1 Hz sweep is more than 50 ms late, new `auth`/`join` frames
+   get `error busy` and `POST /v1/rooms` gets 503 `{"error":"busy"}`;
+   existing rooms and frames keep flowing until the next on-time sweep.
 2. A WebSocket handshake against `/v1` upgrades (101).
 3. ACME still green (the challenge path is untouched by the jam rules).
 4. Logs: no room id and no `Referer` anywhere in the proxy logs after a

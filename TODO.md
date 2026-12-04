@@ -1693,8 +1693,13 @@ green, docs updated. Milestones map to brief §19 phases.
       token-file rotation, used tokens stay used, invalid reloads are
       rejected without changing live settings; OpenBSD rc.d and systemd
       templates send `SIGHUP` on reload.
+- [x] Director load shedding: the 1 Hz sweep samples event-loop lag;
+      above 50 ms new `auth`/`join` frames get `error busy` and
+      `POST /v1/rooms` gets 503 `busy` while existing rooms continue.
+      `/metrics` exposes lag, shedding and refused joins; per-connection
+      TX queues stay capped at 64 MiB and the session table at 4096.
 - [ ] Remaining config/ops work: the rest of the planned keys, `rc.d` +
-      systemd units, director load-shedding, container build.
+      systemd units, container build.
 - [ ] Fuzz client (30 min, bounded memory), load test, §13.7 review pass
       (every row: test or written rationale), staging deploy behind relayd
       with TLS/header/quota checks.

@@ -1001,7 +1001,7 @@ client (through libcurl) before a WebSocket exists.
 | `slider` | as the client message, plus `author` | |
 | `invites` | `invites:[{id, role, expires, uses, max_uses, revoked}]` | Reply to `invite_list`. |
 | `ack` | `ref`, `late_by?` (ms) | For requests without a richer reply. Also relays a member's late-activation notice to the author. |
-| `error` | `code`, `msg`, `ref?` | Codes: `proto`, `type`, `schema`, `auth`, `perm`, `rate`, `size`, `room_full`, `locked`, `banned`, `not_found`, `e2e_required`, `invite_invalid`, `epoch`, `quota`, `internal`. |
+| `error` | `code`, `msg`, `ref?` | Codes: `proto`, `type`, `schema`, `auth`, `perm`, `rate`, `size`, `room_full`, `locked`, `banned`, `not_found`, `e2e_required`, `invite_invalid`, `epoch`, `quota`, `busy`, `internal`. |
 | `kicked` | `reason?`, `ban:bool` | The director closes the connection with 4001 or 4003 afterwards. |
 
 ### 7.4 Binary frames
@@ -2636,7 +2636,7 @@ slot name, sample list or sound.
 | Snapshot owner offline | `snapshot_req` unanswered for 30 s | Ask the next editor with access. If the log reaches its hard cap, the director refuses new updates for that slot (`error size`) until someone sends a snapshot. |
 | Missing samples | Prefetch failure or no manifest entry | The existing fallback, a visible `⚠ missing sounds` in F9. |
 | Member exceeds limits | Director buckets | Drop and error; kick when sustained. |
-| Director overloaded | Event loop lag above 50 ms measured by the director | Shed load: stop accepting joins, log, and keep serving existing rooms. |
+| Director overloaded | Event loop lag above 50 ms measured by the director | Shed load: `error busy` refuses new auth/join, `POST /v1/rooms` returns 503 `busy`, existing rooms keep flowing; the next on-time sweep clears it. `/metrics` reports lag, shedding state and refused joins. |
 | libcurl without WebSocket support | `curl_version_info()` | `/collab` reports it clearly and does nothing else. |
 
 ## 16. Flok interoperability (stretch, Phase 7)

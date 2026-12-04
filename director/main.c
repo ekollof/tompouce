@@ -8,6 +8,7 @@
 #include "blob_store.h"
 #include "client_limit.h"
 #include "codes.h"
+#include "load.h"
 #include "log.h"
 #include "web_api.h"
 #include "web_http.h"
@@ -92,6 +93,13 @@ static void sweep_cb(lws_sorted_usec_list_t *sul) {
     (void)sul;
     if (stop_service || !service_context) return;
     now=director_now_us();
+    {
+        int was=director_load_shedding();
+        uint64_t lag=director_load_tick(now);
+        if (director_load_shedding()!=was)
+            director_log("overload shed=%d lag_us=%llu",
+                director_load_shedding()?1:0,(unsigned long long)lag);
+    }
     if (reload_requested) {
         reload_requested=0;
         reload_config();
@@ -721,6 +729,7 @@ int main(int argc, char **argv) {
     director_store_load_all();
     director_lobbies_reconcile(director_now_us());
     service_context=context;
+    director_load_reset(director_now_us());
     lws_sul_schedule(context,0,&sweep_sul,sweep_cb,1000000u);
     while (!stop_service) {
         lws_service(context,50);

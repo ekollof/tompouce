@@ -1,6 +1,7 @@
 #include "session.h"
 #include "collab_proto.h"
 #include "collab_crypto.h"
+#include "load.h"
 #include "log.h"
 #include "store.h"
 #include <cjson/cJSON.h>
@@ -42,6 +43,9 @@ uint64_t director_uptime_s(void) {
    health endpoint reports it without exposing who is connected. */
 unsigned director_session_count(void) {
     return session_count;
+}
+unsigned director_session_capacity(void) {
+    return DIRECTOR_SESSIONS_MAX;
 }
 DirectorSession *director_session_create(struct lws *wsi) {
     DirectorSession *session;
@@ -95,7 +99,7 @@ DirectorSession *director_session_lookup(struct lws *wsi) {
 }
 static int session_enqueue(DirectorSession *session, const uint8_t *data,
     size_t len, int binary) {
-    const size_t limit=64u*1024u*1024u;
+    const size_t limit=DIRECTOR_SESSION_TX_MAX;
     CpTx *node;
     if (!session || session->tx_failed || !data || !len) return 0;
     if (len>limit-sizeof(*node)-LWS_PRE ||
@@ -486,6 +490,12 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
     uint8_t pk[32], sig[64], token[32];
     size_t outlen=0;
     DirectorRoom *room;
+    if (director_load_shedding()) {
+        director_load_refuse_join();
+        send_error(s,CP_E_BUSY,"director overloaded; retry later",
+            msg->has_id,msg->id);
+        return;
+    }
     if (!cp_get_room_id(obj,"room",&room_id)) {
         send_error(s,CP_E_SCHEMA,"room required",msg->has_id,msg->id);
         return;
@@ -957,6 +967,12 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
     cJSON *out, *robj, *you, *members, *slots, *clock_holder;
     char *text, opk[64], pk[64];
     unsigned i;
+    if (director_load_shedding()) {
+        director_load_refuse_join();
+        send_error(s,CP_E_BUSY,"director overloaded; retry later",
+            msg->has_id,msg->id);
+        return;
+    }
     if (!cp_get_room_id(obj,"room",&room_id)) {
         send_error(s,CP_E_SCHEMA,"room required",msg->has_id,msg->id);
         return;

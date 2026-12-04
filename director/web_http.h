@@ -11,7 +11,8 @@ size_t director_web_health(char *out, size_t cap, unsigned rooms,
     unsigned members, unsigned connections);
 size_t director_web_metrics(char *out, size_t cap, const char *version,
     uint64_t uptime_s, unsigned rooms, unsigned members,
-    unsigned connections, const uint64_t *drops);
+    unsigned connections, int shedding, uint64_t lag_us,
+    uint64_t refused_joins, const uint64_t *drops);
 /* Public lobby directory: configured names with room ids, for clients
    to offer named joins. Names are operator config from the same strict
    charset as the id grammar, so no escaping is needed. */

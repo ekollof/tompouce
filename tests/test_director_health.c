@@ -79,23 +79,29 @@ int main(void) {
         char mbody[2048];
         uint64_t drops[RL_NKINDS]={0,1,2,3,4,5};
         size_t mn=director_web_metrics(mbody,sizeof(mbody),"0.1.0",
-            3600u,2u,3u,1u,drops);
+            3600u,2u,3u,1u,1u,50001u,7u,drops);
         assert(mn>0 && mn<sizeof(mbody));
         assert(mbody[mn]==0);
         assert(strstr(mbody,"tompouce_uptime_seconds 3600\n"));
         assert(strstr(mbody,"tompouce_rooms 2\n"));
         assert(strstr(mbody,"tompouce_members 3\n"));
         assert(strstr(mbody,"tompouce_connections 1\n"));
+        assert(strstr(mbody,"tompouce_event_loop_lag_microseconds 50001\n"));
+        assert(strstr(mbody,"tompouce_load_shedding 1\n"));
+        assert(strstr(mbody,"tompouce_shed_joins_total 7\n"));
         assert(strstr(mbody,"tompouce_build_info{version=\"0.1.0\"} 1\n"));
         assert(strstr(mbody,"tompouce_rate_limit_drops_total{kind=\"eval\"} 0\n"));
         assert(strstr(mbody,"tompouce_rate_limit_drops_total{kind=\"ping\"} 2\n"));
         assert(strstr(mbody,"tompouce_rate_limit_drops_total{kind=\"invite\"} 5\n"));
         /* Bad version tokens and small buffers fail closed. */
         assert(director_web_metrics(mbody,sizeof(mbody),"0.1.0\nINJECT 1\n",
-            0u,0u,0u,0u,drops)==0);
-        assert(director_web_metrics(mbody,2047,"0.1.0",0u,0u,0u,0u,drops)==0);
-        assert(director_web_metrics(NULL,sizeof(mbody),"0.1.0",0u,0u,0u,0u,drops)==0);
-        assert(director_web_metrics(mbody,sizeof(mbody),"0.1.0",0u,0u,0u,0u,NULL)==0);
+            0u,0u,0u,0u,0u,0u,0u,drops)==0);
+        assert(director_web_metrics(mbody,2047,"0.1.0",0u,0u,0u,0u,0u,0u,0u,
+            drops)==0);
+        assert(director_web_metrics(NULL,sizeof(mbody),"0.1.0",0u,0u,0u,0u,
+            0u,0u,0u,drops)==0);
+        assert(director_web_metrics(mbody,sizeof(mbody),"0.1.0",0u,0u,0u,0u,
+            0u,0u,0u,NULL)==0);
     }
     printf("health ok\n");
     return 0;

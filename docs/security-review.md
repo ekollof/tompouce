@@ -21,7 +21,7 @@ Status meanings:
 | T5 | Remote code runs in Chromium through `/hydra` | `test_collab_cap`, `test_collab_room` Hydra consent/source rules; `test_companion` opaque iframe/CSP. | Covered. Opt-in browser execution remains sandbox-bounded by design. |
 | T6 | Remote code autoloaded later without the profile | `state_save` refuses to persist while in a Jam room; `/collab save` and MCP saves while joined write `"collab_origin": true`; `tui_load_state` skips a tagged state file and explicit loads log a warning. `test_songfile` and `test_editor` cover the marker and restore skip. | Covered for autosave/restore. A manual `/load` still evaluates after the warning; `/trust` consent is not implemented. |
 | T7 | Malformed frames crash client or director | `test_collab_proto` parser/size/depth rejection; `director_fuzz` mutated control/binary frames, queue and RSS bounds; 30-minute soak at 1.25M frames/s (2.25B frames) with a 4,992 KiB RSS high-water delta. | Partial. A director ASan/UBSan fuzz run is still manual. |
-| T8 | Malicious Yjs updates crash or hang the CRDT | `test_collab_doc` forces a microsecond deadline on a 256 KiB update: the slot is quarantined, later calls fail closed, and `cd_slot_create` recovers it; normal calls use the 50 ms budget. `test_collab_flow` times out a 200 KiB live insert, checks the `⚠resync` state, and receives a peer snapshot through `resync_req`. | Covered for the DoS path. Unsent local text in a quarantined slot is dropped; a paste-back offer is not implemented. |
+| T8 | Malicious Yjs updates crash or hang the CRDT | `test_collab_doc` checks deadline attribution, quarantine and recreation. `test_collab_flow` checks write refusal, dedicated recovery replies and reconnect when one slot's sealed CRDT replay is invalid. | Partial. A bad writer or an oversized shared document can still prevent recovery. A quarantined slot needs a compatible writer or usable reconnect replay. Unsent local edits can be lost. |
 | T9 | Forged edits to another member's slot | `test_collab_crypto` signatures/AD; `test_collab_flow` signed eval/ACL, duplicate-seq and ghost drops. | Covered. Shared slot 0 and operator ACL widening remain accepted residuals. |
 | T10 | Eavesdropping or tampering in transit | `test_collab_transport`, `director_tls` CA/hostname/mTLS and plaintext policy. | Covered. A compromised CA exposes metadata, not sealed content. |
 | T11 | Curious or malicious operator | `test_collab_crypto`, `test_collab_flow`, `test_collab_loopback` E2E membership/rekey flows. | Covered for content and membership. Metadata, timing and DoS remain residual. |
@@ -33,10 +33,10 @@ Status meanings:
 | T17 | Replay of old frames | `test_collab_crypto` signed AD/seq; `test_collab_flow` duplicate/late eval rejection and old-epoch handling. | Covered. A stale `last_eval` can still be served until the next eval. |
 | T18 | Malicious director serves huge/deep JSON | `test_collab_proto` parser caps and depth checks. | Covered. |
 | T19 | Ghost member injected by the operator | `test_collab_flow` pinned-opk ghost scenario; `test_collab_loopback` invite/certificate admission. | Covered. A real invite holder who is also the operator remains possible. |
-| T20 | Malicious JavaScript from the web front end | `web-collab/build.mjs` SRI manifest; `director_health` `/about` asset hashes; CSP headers in `director/web_http.c`; `test_companion` CSP for `/hydra`. | Partial. No automated browser test asserts the landing page's CSP/SRI behavior end to end. The operator-host caveat is unfixable for users who distrust the host. |
+| T20 | Malicious JavaScript from the web front end | `web_collab` loads the director landing page in Chromium and checks that CSP rejects an inline script and SRI rejects a served module with an incorrect digest. `director_health` checks `/about` asset hashes and `test_companion` checks CSP for `/hydra`. | Covered for the checked policy. The operator serves the page and its declared integrity values. |
 | T21 | Link interception or leakage | `test_collab_link` strict parsing/no-fragment, `test_collab_loopback` expiry/single-use/revocation/rekey. | Covered for protocol; shoulder-surfing/clipboard leakage remains social. |
 | T22 | Forwarded multi-use link | `test_collab_loopback` max-use invite and listener default. | Covered. Social forwarding remains. |
-| T23 | Passphrase brute force | `web-collab/code.mjs` enforces `argon2id13` and the generated-passphrase length; no KDF-parameter regression test. | Partial. A code plus passphrase disclosed together is still the residual. |
+| T23 | Passphrase brute force | `web_collab` redeems a valid join code and verifies browser refusal of the wrong KDF algorithm, out-of-range memory and iteration limits, and fractional iteration counts. | Covered for the parameter checks. A code and passphrase disclosed together still grant access. |
 | T24 | Join-code enumeration | `director_codes` bounded store/validation and decoys; `test_director_quota` live checks five decoy responses, the sixth `429` and an independent bucket for another `/24`; `director/codes.c` applies the bucket under `--trust-proxy`. | Covered. No practical residual beyond code-space guessing. |
 | T25 | Room spam and quota exhaustion | `director_quota` PoW/quota/prefix caps; `director_config` closed/invite modes; store backstop in `director_admin`. | Covered for single-source abuse. A botnet paying PoW remains residual. |
 | T26 | Abuse content on a hosted, E2E system | `director_admin` room delete; `docs/hosting.md` abuse-contact/ToS policy. | Partial. The operator cannot judge ciphertext; takedown is by room id. |
@@ -44,17 +44,16 @@ Status meanings:
 | T28 | Downgrade to plaintext | `test_collab_crypto`/`test_collab_flow` E2E-required and plaintext-flag rejection, lobby exception. | Covered on an unmodified client. |
 | T29 | `tompouce://` link abuse | `test_collab_link` strict grammar/caps and `test_collab_link_tui` confirmation prompt. | Covered. A user who confirms the prompt remains the residual. |
 | T30 | Owner key loss or theft | `test_collab_room` per-room owner file mode 0600 and key persistence; `test_collab_crypto` key generation. | Covered. No recovery by design; create a new room. |
-| T31 | XSS in the web front end | `web-collab/*.mjs` uses `textContent` and builds SRI; CSP ships from the director. | Partial. No browser XSS regression test; vendor-library bugs remain. |
+| T31 | XSS in the web front end | `web-collab/*.mjs` uses `textContent`. `web_collab` tests inline-script refusal under the director's CSP. | Partial. Dynamic-input DOM coverage and vendor-library bugs remain. |
 | T32 | Metadata exposure | `test_director_log`; opaque ids in `docs/hosting.md`; no analytics. | Partial. Metadata is inherent and documented; proxy logs are operator-controlled. |
 | T33 | PoW/rate-limit bypass behind shared NAT | `director_quota` `/24` and `/56` buckets, burst/refill and prefix-normalization tests. | Covered. Large-NAT corner cases remain. |
 | T34 | Weak randomness | libsodium `randombytes_buf` throughout; `test_collab_crypto` key/IV uniqueness and `test_collab_loopback` nonce generation. Browser code refuses missing `crypto.getRandomValues`. | Covered for the C paths; browser primitive depends on the platform. |
-| T35 | Nick spoofing | `test_collab_loopback` sealed profile and `test_director_lobby_nicks` nick visibility; `test_collab_flow` signed rename. | Partial. Duplicate-nick fingerprint display is a UI rule, not a test. |
+| T35 | Nick spoofing | `test_collab_flow` checks signed renames and verifies that matching roster names select fingerprints derived from each member's key. `test_director_lobby_nicks` checks lobby nick visibility. | Covered for the roster label behavior. Names remain cosmetic. |
 
 ## Remaining review work
 
 - Add a director build under ASan/UBSan and run the frame-level harness.
-- Add focused tests for T20/T31 (landing-page CSP/SRI and XSS), T23
-  (Argon2id parameter refusal) and T35 (duplicate-nick fingerprint
-  display) as those items land.
-- T4/T16/T20/T26/T32 remain partially dependent on operator policy,
+- Add dynamic-input browser checks for T31 and a terminal rendering check
+  for duplicate-nick labels (T35).
+- T4/T16/T26/T32 remain partially dependent on operator policy,
   long-running tests or inherent metadata exposure.

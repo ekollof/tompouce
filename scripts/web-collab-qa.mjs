@@ -43,6 +43,7 @@ const manifest = JSON.parse(await fs.readFile(path.join(dist, 'manifest.json'),
   'utf8'));
 const requests = [];
 const joinCode = 'K7QF-92XM-PD4T';
+let kdfOverride = {};
 const passphrase = 'TW3K9HDPQMXA7R2E';
 const inviteSeed = bytes(0x40, 32);
 const ownerKeys = sodium.crypto_sign_seed_keypair(inviteSeed);
@@ -123,7 +124,7 @@ const server = http.createServer(async (request, response) => {
   if (request.url === `/v1/codes/${joinCode}`) {
     json(response,200,{w:b64(wrapped),room,
       kdf:{alg:'argon2id13',salt:b64(kdfSalt),
-        memlimit:16*1024*1024,ops:3}});
+        memlimit:16*1024*1024,ops:3,...kdfOverride}});
     return;
   }
   if (request.url.startsWith('/v1/owner-challenge?')) {
@@ -184,7 +185,7 @@ const server = http.createServer(async (request, response) => {
 });
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
-let browser;
+let browser, director;
 try {
   browser = await BrowserClient.create();
   await browser.page(`${base}/j/${room}#${fragment}`);
@@ -245,6 +246,19 @@ try {
   assert.equal(redeemed.room, room);
   assert.equal(redeemed.fingerprint, expectedCodeFingerprint);
   assert.match(redeemed.nativeLink, /^tompouce:\/\/join\//);
+  for (const override of [{ alg: 'argon2i13' }, { memlimit: 1 },
+      { memlimit: 512 * 1024 * 1024 + 1 }, { ops: 0 }, { ops: 11 },
+      { ops: 3.5 }]) {
+    kdfOverride = override;
+    await browser.evaluate("document.getElementById('redeem').click()");
+    await browser.until(`document.getElementById('code-status')
+      .textContent.startsWith('Refused:')`);
+    assert.equal(await browser.evaluate("document.getElementById('code-status').textContent"),
+      'Refused: missing KDF fields', JSON.stringify(override));
+    assert.equal(await browser.evaluate('window.__code'), null);
+    assert.equal(await browser.evaluate("document.getElementById('code-details').childElementCount"), 0);
+  }
+  kdfOverride = {};
   // Bad fragment is refused without exposing any hand-off.
   await browser.page(`${base}/j/${room}#v=2&o=${b64(opk)}`);
   await browser.until(`document.getElementById('status').textContent.startsWith('Refused:')`);
@@ -265,7 +279,7 @@ try {
       probe.close(() => resolve(port));
     });
   });
-  const director = spawn(process.env.TOMPOUCE_DIRECTOR_BIN ??
+  director = spawn(process.env.TOMPOUCE_DIRECTOR_BIN ??
     'build/tompouce-director', ['--listen', `127.0.0.1:${directorPort}`],
     { stdio: 'ignore' });
   let directorReady = false;
@@ -299,6 +313,33 @@ try {
   await browser.until('Boolean(window.__join)');
   assert.equal(await browser.evaluate('window.__join.fingerprint'),
     expectedFingerprint);
+  const policy = await browser.evaluate(`new Promise(resolve => {
+    document.addEventListener('securitypolicyviolation', event => {
+      if (event.blockedURI === 'inline') resolve({
+        directive: event.effectiveDirective, ran: Boolean(window.__inlineProbe)
+      });
+    });
+    const script = document.createElement('script');
+    script.textContent = 'window.__inlineProbe = true';
+    document.head.append(script);
+    setTimeout(() => resolve({ ran: Boolean(window.__inlineProbe) }), 1000);
+  })`);
+  assert.deepEqual(policy, { directive: 'script-src-elem', ran: false });
+  const probePath = '/j/dist/join.js?integrity-probe';
+  const probeResponse = await fetch(`http://127.0.0.1:${directorPort}${probePath}`);
+  assert.equal(probeResponse.status, 200);
+  assert.ok((await probeResponse.arrayBuffer()).byteLength > 0);
+  const sri = await browser.evaluate(`new Promise(resolve => {
+    const script = document.createElement('script');
+    script.type = 'module';
+    script.src = ${JSON.stringify(probePath)};
+    script.integrity = 'sha384-' + 'A'.repeat(64);
+    script.onload = () => resolve('loaded');
+    script.onerror = () => resolve('blocked');
+    document.head.append(script);
+    setTimeout(() => resolve('timeout'), 3000);
+  })`);
+  assert.equal(sri, 'blocked');
   // Create-room mints an owner link locally; the owner console then
   // mints an invite from it, with no network request carrying a secret.
   await browser.page(`${base}/j/create`);
@@ -334,9 +375,9 @@ try {
   assert.deepEqual(apiEvents.map((event) => event.kind),
     ['invite','revoke','lock']);
   assert.deepEqual(browser.exceptions, []);
-  director.kill('SIGTERM');
   console.log(`web-collab ok (${requests.length} static requests, director embed, create + owner API + join-code verified)`);
 } finally {
+  if (director) director.kill('SIGTERM');
   if (browser) await browser.close();
   await new Promise((resolve) => server.close(resolve));
 }

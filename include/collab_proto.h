@@ -17,6 +17,8 @@
 #define CP_BIN_HEADER 20
 #define CP_BIN_PAYLOAD_MAX 65536
 #define CP_SNAPSHOT_MAX (1024*1024)
+#define CP_BIN_RESYNC_SNAPSHOT 5
+#define CP_CAP_RESYNC "doc-resync"
 #define CP_JSON_DEPTH_MAX 8
 #define CP_ROOM_ID_LEN 26
 #define CP_MEMBERS_MAX 16

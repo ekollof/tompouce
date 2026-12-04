@@ -343,6 +343,7 @@ static void handle_hello(DirectorSession *s, const CpMsg *msg,
         return;
     }
     int slider_echo=has_cap(obj,"slider-echo");
+    int doc_resync=has_cap(obj,CP_CAP_RESYNC);
     {
         const cJSON *client=cJSON_GetObjectItemCaseSensitive(obj,"client");
         if (client && cJSON_IsObject(client)) {
@@ -378,6 +379,7 @@ static void handle_hello(DirectorSession *s, const CpMsg *msg,
         if (caps) {
             cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
             cJSON_AddItemToArray(caps,cJSON_CreateString("slider-echo"));
+            cJSON_AddItemToArray(caps,cJSON_CreateString(CP_CAP_RESYNC));
             cJSON_AddItemToObject(obj,"caps",caps);
         }
     }
@@ -396,6 +398,7 @@ static void handle_hello(DirectorSession *s, const CpMsg *msg,
     director_session_send(s,text,strlen(text));
     free(text);
     s->slider_echo=slider_echo;
+    s->doc_resync=doc_resync;
     s->phase=1;
 }
 /* --- auth --- */
@@ -2282,6 +2285,12 @@ static void clear_old_ciphertext(DirectorRoom *room) {
         state->snapshot_req_pending=0;
         state->snapshot_req_fresh=0;
         state->snapshot_req_tried=0;
+        state->snapshot_rekey=(slot==0 || state->used);
+        state->resync_req_us=0;
+        state->resync_req_member=0;
+        state->resync_req_recipient=0;
+        state->resync_req_tried=0;
+        state->resync_req_pending=0;
     }
 }
 static void snapshot_maybe_request(DirectorRoom *room, unsigned slot,
@@ -2541,6 +2550,8 @@ static void handle_member_kick(DirectorSession *s, const CpMsg *msg,
         for (unsigned j=0;j<slot->acl_n;j++)
             if (slot->acl[j]!=id) slot->acl[kept++]=slot->acl[j];
         slot->acl_n=kept;
+        if (slot->resync_req_member==id || slot->resync_req_recipient==id)
+            slot->resync_req_pending=0;
         if (slot->snapshot_req_pending && slot->snapshot_req_member==id) {
             slot->snapshot_req_pending=0;
             slot->snapshot_req_fresh=0;
@@ -2735,7 +2746,8 @@ static void dispatch_control(DirectorSession *s, const CpMsg *msg,
 }
 /* --- binary frames --- */
 static void relay_binary(DirectorRoom *room, DirectorSession *except,
-    uint8_t kind, unsigned slot, uint32_t member, uint32_t seq,
+    DirectorSession *recipient, uint8_t kind, unsigned slot, uint32_t member,
+    uint32_t seq,
     uint16_t epoch, uint8_t flags, const uint8_t *payload, size_t len) {
     uint8_t *frame=malloc(20+len);
     if (!frame) return;
@@ -2763,7 +2775,8 @@ static void relay_binary(DirectorRoom *room, DirectorSession *except,
     frame[18]=(uint8_t)(len>>8);
     frame[19]=(uint8_t)len;
     if (len) memcpy(frame+20,payload,len);
-    director_broadcast_binary(room,except,frame,20+len);
+    if (recipient) director_session_send_binary(recipient,frame,20+len);
+    else director_broadcast_binary(room,except,frame,20+len);
     free(frame);
 }
 #define DIRECTOR_SNAPSHOT_TIMEOUT_US 30000000u
@@ -2800,6 +2813,7 @@ static void send_snapshot_request(DirectorSession *s, unsigned slot) {
     cJSON *obj=NULL, *upto=NULL;
     char *text=NULL;
     unsigned i;
+    int has_marks=0;
     if (!director_store_begin_snapshot(s->room,slot,s->member->id,s->member->pk,
             (uint16_t)s->room->key_epoch,director_now_us())) return;
     obj=cJSON_CreateObject();
@@ -2813,7 +2827,10 @@ static void send_snapshot_request(DirectorSession *s, unsigned slot) {
         snprintf(key,sizeof(key),"%u",i);
         cJSON_AddNumberToObject(upto,key,
             (double)state->snapshot_req_upto[i]);
+        has_marks=1;
     }
+    if (!has_marks && state->snapshot_rekey)
+        cJSON_AddBoolToObject(obj,"refresh",1);
     cJSON_AddItemToObject(obj,"upto",upto);
     upto=NULL;
     text=json_print(obj);
@@ -2864,21 +2881,19 @@ static void snapshot_maybe_request(DirectorRoom *room, unsigned slot,
     }
     send_snapshot_request(target,slot);
 }
-/* A client whose shared doc was quarantined asks for a fresh snapshot.
-   Pick another writer (never the requester, whose doc is unusable) and
-   send the same snapshot_req control the compaction path uses. An empty
-   upto map asks the responder for its whole state; no log truncation is
-   attempted because this request is not tied to the store's cutoff. */
+/* Recovery selects a different writer and uses a live-only reply.
+   The store's compaction cutoff applies only to kind 3. */
 static DirectorSession *resync_target(DirectorRoom *room, unsigned slot,
-    DirectorSession *except) {
+    DirectorSession *except, uint32_t tried) {
     DirectorSession *best=NULL;
     unsigned i;
     if (!room || slot>=DIRECTOR_SLOTS_MAX) return NULL;
     for (i=0;i<DIRECTOR_SESSIONS_MAX;i++) {
         DirectorSession *s=sessions[i];
-        if (!s || s==except || s->room!=room || !s->member ||
+        if (!s || s==except || !s->doc_resync || s->room!=room || !s->member ||
             s->phase<2 || !s->joined) continue;
         if (!slot_writable(room,s->member,slot)) continue;
+        if (tried & (1u<<(s->member->id-1))) continue;
         if (slot!=0 && room->slots[slot].owner==s->member->id) return s;
         if (!best || s->connected_us<best->connected_us) best=s;
     }
@@ -2889,38 +2904,46 @@ static void handle_resync_req(DirectorSession *s, const CpMsg *msg) {
     unsigned slot=0;
     uint64_t now=director_now_us();
     DirectorSession *target=NULL;
-    cJSON *out=NULL, *upto=NULL;
+    DirectorSlot *state;
+    cJSON *out;
     char *text=NULL;
+    if (!s->doc_resync) return;
     if (!check_slot(obj,&slot)) {
         send_error(s,CP_E_SCHEMA,"slot 0-15 required",msg->has_id,msg->id);
         return;
     }
-    if (s->room->resync_req_us[slot] &&
-        now-s->room->resync_req_us[slot]<DIRECTOR_RESYNC_INTERVAL_US)
+    state=&s->room->slots[slot];
+    if (slot && !state->used) return;
+    if (state->resync_req_us &&
+        now-state->resync_req_us<DIRECTOR_RESYNC_INTERVAL_US)
         return;
-    target=resync_target(s->room,slot,s);
+    state->resync_req_us=now;
+    state->resync_req_pending=0;
+    target=resync_target(s->room,slot,s,state->resync_req_tried);
+    if (!target && state->resync_req_tried) {
+        state->resync_req_tried=0;
+        target=resync_target(s->room,slot,s,0);
+    }
     if (!target) {
         send_error(s,CP_E_NOT_FOUND,"no snapshot source",msg->has_id,msg->id);
         return;
     }
     out=cJSON_CreateObject();
-    upto=cJSON_CreateObject();
-    if (!out || !upto) goto done;
+    if (!out) return;
     cJSON_AddStringToObject(out,"t","snapshot_req");
     cJSON_AddNumberToObject(out,"slot",(double)slot);
-    cJSON_AddItemToObject(out,"upto",upto);
-    upto=NULL;
+    cJSON_AddBoolToObject(out,"resync",1);
     text=json_print(out);
-    out=NULL;
+    state->resync_req_tried|=1u<<(target->member->id-1);
     if (!text || !director_session_send(target,text,strlen(text)))
         director_log("resync request room=%s slot=%u failed",s->room->id,
             slot);
-    else
-        s->room->resync_req_us[slot]=now;
-done:
+    else {
+        state->resync_req_member=target->member->id;
+        state->resync_req_recipient=s->member->id;
+        state->resync_req_pending=1;
+    }
     free(text);
-    cJSON_Delete(out);
-    cJSON_Delete(upto);
 }
 static void handle_binary(DirectorSession *s, const uint8_t *frame,
     size_t len) {
@@ -2960,6 +2983,14 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
     if (hdr.kind!=2 && !slot_writable(s->room,s->member,hdr.slot)) {
         send_error(s,CP_E_PERM,"slot owner or room owner",0,0);
         return;
+    }
+    if (hdr.kind==CP_BIN_RESYNC_SNAPSHOT) {
+        const DirectorSlot *state=&s->room->slots[hdr.slot];
+        if (!state->resync_req_pending || !hdr.seq ||
+            state->resync_req_member!=s->member->id ||
+            hdr.epoch!=s->room->key_epoch ||
+            director_now_us()-state->resync_req_us>=
+                DIRECTOR_RESYNC_INTERVAL_US) return;
     }
     if (s->room->is_lobby && !(hdr.flags&CP_BIN_FLAG_PLAINTEXT)) {
         send_error(s,CP_E_PERM,"lobby frames must be plaintext",0,0);
@@ -3016,8 +3047,23 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
         free(msg);
     }
     if (hdr.kind==2) {
-        relay_binary(s->room,s,hdr.kind,hdr.slot,s->member->id,hdr.seq,
+        relay_binary(s->room,s,NULL,hdr.kind,hdr.slot,s->member->id,hdr.seq,
             hdr.epoch,hdr.flags,payload,payload_len);
+        return;
+    }
+    if (hdr.kind==CP_BIN_RESYNC_SNAPSHOT) {
+        DirectorSlot *state=&s->room->slots[hdr.slot];
+        unsigned i;
+        state->resync_req_pending=0;
+        for (i=0;i<DIRECTOR_SESSIONS_MAX;i++) {
+            DirectorSession *peer=sessions[i];
+            if (!peer || peer->room!=s->room || !peer->joined ||
+                !peer->member ||
+                peer->member->id!=state->resync_req_recipient) continue;
+            relay_binary(s->room,s,peer,hdr.kind,hdr.slot,s->member->id,
+                hdr.seq,hdr.epoch,hdr.flags,payload,payload_len);
+            break;
+        }
         return;
     }
     {
@@ -3040,7 +3086,7 @@ static void handle_binary(DirectorSession *s, const uint8_t *frame,
             (void)director_store_finish_snapshot(s->room,hdr.slot,
                 s->member->id,s->member->pk,hdr.epoch);
     }
-    relay_binary(s->room,s,hdr.kind,hdr.slot,s->member->id,hdr.seq,
+    relay_binary(s->room,s,NULL,hdr.kind,hdr.slot,s->member->id,hdr.seq,
         hdr.epoch,hdr.flags,payload,payload_len);
     snapshot_maybe_request(s->room,hdr.slot,director_now_us());
 }
@@ -3114,9 +3160,12 @@ void director_session_receive(DirectorSession *s, const uint8_t *data,
     memcpy(s->rx+s->rx_len,data,len);
     s->rx_len+=len;
     if (!final) return;
+    /* Kind 3 and kind 5 snapshots use the 1 MiB snapshot cap; every other
+       binary frame stays at the 64 KiB update cap. */
     if (s->rx_binary &&
         s->rx_len>DIRECTOR_RX_BIN_HEAD+CP_BIN_PAYLOAD_MAX) {
-        if (s->rx_len<DIRECTOR_RX_BIN_HEAD || s->rx[1]!=3) {
+        if (s->rx_len<DIRECTOR_RX_BIN_HEAD || (s->rx[1]!=3 &&
+                s->rx[1]!=CP_BIN_RESYNC_SNAPSHOT)) {
             rx_discard(s);
             close_with(s,1009,"binary frame too large");
             return;
@@ -3192,6 +3241,9 @@ void director_session_closed(DirectorSession *session, int keep_member) {
         if (room->is_lobby) keep_member=0;
         for (slot=0;slot<DIRECTOR_SLOTS_MAX;slot++) {
             DirectorSlot *state=&room->slots[slot];
+            if (state->resync_req_member==member->id ||
+                state->resync_req_recipient==member->id)
+                state->resync_req_pending=0;
             if (state->snapshot_req_pending &&
                 state->snapshot_req_member==member->id &&
                 !memcmp(state->snapshot_req_pk,member->pk,32)) {

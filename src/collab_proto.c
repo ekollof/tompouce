@@ -377,12 +377,13 @@ CpError cp_parse_binary(const uint8_t *frame, size_t len, CpBinHeader *hdr,
     if (!frame || !hdr || !payload || !payload_len) return CP_E_SCHEMA;
     if (len<CP_BIN_HEADER) return CP_E_SCHEMA;
     if (frame[0]!=CP_BIN_VER) return CP_E_PROTO;
-    if (frame[1]<1 || frame[1]>4) return CP_E_SCHEMA;
+    if (frame[1]<1 || frame[1]>CP_BIN_RESYNC_SNAPSHOT) return CP_E_SCHEMA;
     if (frame[15]!=0) return CP_E_SCHEMA;
     if (frame[14]&~CP_BIN_FLAG_PLAINTEXT) return CP_E_SCHEMA;
     declared=read_u32(frame+16);
     if (declared!=len-CP_BIN_HEADER) return CP_E_SCHEMA;
-    cap=frame[1]==3?CP_SNAPSHOT_MAX:CP_BIN_PAYLOAD_MAX;
+    cap=(frame[1]==3 || frame[1]==CP_BIN_RESYNC_SNAPSHOT)?
+        CP_SNAPSHOT_MAX:CP_BIN_PAYLOAD_MAX;
     if (declared>cap) return CP_E_SIZE;
     hdr->kind=frame[1];
     hdr->slot=read_u16(frame+2);

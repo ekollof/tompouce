@@ -50,7 +50,8 @@ right edge.
 **Resync.** If a slot's shared document exceeds its 50 ms CRDT budget,
 the client quarantines that slot, shows `⚠resync` in the status line and
 F9 roster, and asks the director for a fresh snapshot from another
-writer. The marker clears when the snapshot applies. Local text that had
+writer. The slot is read-only while it recovers. The marker clears and
+the editor reloads when the snapshot applies. Local text that had
 not reached a peer is lost in this build.
 
 **Save and restore.** While you are in a Jam room, `state.json` autosave is

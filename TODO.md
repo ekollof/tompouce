@@ -1727,8 +1727,9 @@ green, docs updated. Milestones map to brief §19 phases.
       snapshot, the status line and F9 show `⚠resync`, and the state clears
       when the snapshot applies. `test_collab_flow` forces the timeout and
       verifies the peer recovery.
-- [ ] Close the remaining §13.7 test gaps (T20/T31, T23, T35); then staging
-      deploy behind relayd with TLS/header/quota checks.
+- [ ] Extend the §13.7 checks with dynamic-input XSS coverage (T31) and
+      terminal rendering of duplicate-nick fingerprints (T35). Staging
+      behind relayd still needs TLS/header/quota checks.
 
 ### M8 — Flok bridge (later, stretch, brief Phase 7)
 

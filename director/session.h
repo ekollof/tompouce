@@ -30,6 +30,7 @@ typedef struct {
     int phase;
     int joined;
     int slider_echo;
+    int doc_resync;
     uint64_t connected_us;
     uint64_t last_rx_us;
     uint8_t challenge[32];

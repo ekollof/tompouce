@@ -55,9 +55,9 @@ static int cd_check_slot(int slot, char *err, size_t errlen) {
     return 1;
 }
 static int cd_check_awareness_slot(int slot, char *err, size_t errlen) {
-    cd_active_slot=(slot>=0 && slot<CP_SLOTS_MAX)?slot:-1;
     if (slot!=CD_AWARENESS_SLOT && !cd_check_slot(slot,err,errlen))
         return 0;
+    cd_active_slot=-1;
     return 1;
 }
 static int cd_require_open(char *err, size_t errlen) {
@@ -153,16 +153,15 @@ static size_t cd_snap_boundary(const char *s, size_t nbytes, size_t pos) {
 static int cd_take_exception(JSContext *ctx, JSValue error, char *err,
     size_t errlen) {
     const char *message;
-    JSValue stack;
+    if (JS_IsException(error)) error=JS_GetException(ctx);
     message=JS_ToCString(ctx,error);
     if (message) {
         char detail[256];
         snprintf(detail,sizeof(detail),"collab doc: %.200s",message);
         JS_FreeCString(ctx,message);
-        stack=JS_GetPropertyStr(ctx,error,"stack");
-        JS_FreeValue(ctx,stack);
         cd_fail(err,errlen,detail);
     } else {
+        if (JS_HasException(ctx)) JS_FreeValue(ctx,JS_GetException(ctx));
         cd_fail(err,errlen,"collab doc: JS exception");
     }
     JS_FreeValue(ctx,error);
@@ -690,6 +689,8 @@ static int cd_take_slot_bytes(const char *method, int slot, uint8_t **out,
     if (len_out) *len_out=0;
     if (!cd_check_slot(slot,err,errlen) || !cd_require_open(err,errlen))
         return 0;
+    /* Snapshot and state-vector encoding only read the live document. */
+    cd_active_slot=-1;
     cd_deadline=now_seconds()+cd_budget;
     arg=JS_NewInt32(cd_context,slot);
     result=cd_call(method,1,(JSValueConst *)&arg,err,errlen,&failed);
@@ -722,6 +723,7 @@ int cd_sv_of_update(const uint8_t *update, size_t len, uint8_t **out,
         cd_fail(err,errlen,"collab doc: empty update");
         return 0;
     }
+    cd_active_slot=-1;
     cd_deadline=now_seconds()+cd_budget;
     arg=cd_bytes_arg(cd_context,update,len);
     result=cd_call("svOfUpdate",1,(JSValueConst *)&arg,err,errlen,&failed);
@@ -747,6 +749,7 @@ int cd_merge_updates(const uint8_t **updates, const size_t *lens, size_t n,
         cd_fail(err,errlen,"collab doc: nothing to merge");
         return 0;
     }
+    cd_active_slot=-1;
     cd_deadline=now_seconds()+cd_budget;
     list=JS_NewArray(cd_context);
     if (JS_IsException(list)) {
@@ -762,8 +765,7 @@ int cd_merge_updates(const uint8_t **updates, const size_t *lens, size_t n,
         item=cd_bytes_arg(cd_context,updates[i],lens[i]);
         if (JS_IsException(item) ||
             JS_SetPropertyUint32(cd_context,list,(uint32_t)i,item)<0) {
-            if (!JS_IsException(item)) JS_FreeValue(cd_context,item);
-            else cd_take_exception(cd_context,item,err,errlen);
+            cd_take_exception(cd_context,JS_EXCEPTION,err,errlen);
             JS_FreeValue(cd_context,list);
             if (err && errlen && !err[0])
                 cd_fail(err,errlen,"collab doc: oom");
@@ -950,6 +952,7 @@ int cd_awareness_remove(uint32_t client, char *err, size_t errlen) {
     char dummy[1];
     int failed=0;
     if (!cd_require_open(err,errlen)) return 0;
+    cd_active_slot=-1;
     cd_deadline=now_seconds()+cd_budget;
     args[0]=JS_NewInt32(cd_context,CD_AWARENESS_SLOT);
     args[1]=JS_NewUint32(cd_context,client);
@@ -964,6 +967,7 @@ int cd_awareness_reset(char *err, size_t errlen) {
     JSValue arg,result;
     int failed=0;
     if (!cd_require_open(err,errlen)) return 0;
+    cd_active_slot=-1;
     cd_deadline=now_seconds()+cd_budget;
     arg=JS_NewInt32(cd_context,CD_AWARENESS_SLOT);
     result=cd_call("create",1,(JSValueConst *)&arg,err,errlen,&failed);
@@ -995,6 +999,7 @@ uint32_t cd_awareness_client(int slot) {
     if ((slot!=CD_AWARENESS_SLOT &&
         (slot<0 || slot>=CP_SLOTS_MAX)) || !cd_runtime || !cd_context)
         return 0;
+    cd_active_slot=-1;
     cd_deadline=now_seconds()+cd_budget;
     arg=JS_NewInt32(cd_context,slot);
     result=cd_call("awarenessClient",1,(JSValueConst *)&arg,dummy,0,

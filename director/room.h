@@ -108,6 +108,12 @@ typedef struct {
     uint32_t snapshot_req_upto[DIRECTOR_MEMBERS_MAX+1];
     uint32_t snapshot_req_tried;
     int snapshot_req_fresh;
+    int snapshot_rekey;
+    uint64_t resync_req_us;
+    uint32_t resync_req_member;
+    uint32_t resync_req_recipient;
+    uint32_t resync_req_tried;
+    int resync_req_pending;
     /* Sealed slot name as sent, owner member id, room-wide mute. */
     char *name_enc;
     uint32_t owner;
@@ -224,10 +230,6 @@ typedef struct {
     /* Last time the room had at least one member (creation counts as
        activity). Memberless rooms older than this are reaped. */
     uint64_t active_us;
-    /* Last forced snapshot request per slot (client resync), monotonic
-       microseconds. Runtime only; coalesces duplicate requests so one
-       client cannot make peers emit snapshots on every frame. */
-    uint64_t resync_req_us[DIRECTOR_SLOTS_MAX];
     /* Opaque-store persistence (§10, --state-dir): set when in-memory
        state changed since the last disk write; save_err rate-limits the
        failure warning until a write succeeds. */

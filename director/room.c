@@ -516,7 +516,8 @@ int director_store_frame(DirectorRoom *room, unsigned slot, uint32_t member,
 }
 int director_store_needs_snapshot(const DirectorRoom *room, unsigned slot) {
     if (!room || slot>=DIRECTOR_SLOTS_MAX) return 0;
-    return room->slots[slot].log_count>DIRECTOR_LOG_CAP/2;
+    return room->slots[slot].snapshot_rekey ||
+        room->slots[slot].log_count>DIRECTOR_LOG_CAP/2;
 }
 int director_store_begin_snapshot(DirectorRoom *room, unsigned slot,
     uint32_t member, const uint8_t pk[32], uint16_t epoch, uint64_t now_us) {
@@ -579,6 +580,7 @@ int director_store_finish_snapshot(DirectorRoom *room, unsigned slot,
     state->snapshot_req_tried=0;
     state->snapshot_req_fresh=0;
     memset(state->snapshot_req_pk,0,sizeof(state->snapshot_req_pk));
+    state->snapshot_rekey=0;
     room->dirty=1;
     return 1;
 }

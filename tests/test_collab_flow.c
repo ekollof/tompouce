@@ -584,6 +584,7 @@ static void bob_join(RawClient *bob, const char *url,
         cJSON_AddItemToArray(proto,cJSON_CreateNumber(1));
         cJSON_AddItemToObject(hello,"proto",proto);
         cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
+        cJSON_AddItemToArray(caps,cJSON_CreateString(CP_CAP_RESYNC));
         cJSON_AddItemToObject(hello,"caps",caps);
         raw_send_json(bob,hello);
         cJSON_Delete(hello);
@@ -2203,6 +2204,34 @@ int main(void) {
         sodium_memzero(plain,plainlen);
         free(plain);
         cJSON_Delete(msg);
+        {
+            char alice_fp[17], bob_fp[17], expected[17], request[512];
+            char encoded[384];
+            char *profile_json=ccr_profile_json("alice-flow",NULL);
+            int n, tries;
+            CHECK(profile_json!=NULL,"duplicate profile JSON");
+            CHECK(ccr_seal_ctrl(bob_sub,TEST_ROOM,0,CCR_CTRL_PROFILE,0,
+                bob_pk,bob_sk,(const uint8_t *)profile_json,
+                strlen(profile_json),&raw,&rawlen),"Bob signs duplicate nick");
+            free(profile_json);
+            b64e(raw,rawlen,encoded,sizeof(encoded));
+            free(raw);
+            n=snprintf(request,sizeof(request),
+                "{\"t\":\"profile_update\",\"enc\":\"%s\"}",encoded);
+            CHECK(n>0 && (size_t)n<sizeof(request) &&
+                raw_send(&bob,request,(size_t)n,0),"Bob sends duplicate nick");
+            for (tries=0;tries<20 &&
+                    !collab_roster_fingerprint(2,bob_fp);tries++)
+                CHECK(collab_poll(100)>=0,"duplicate nick roster poll");
+            CHECK(collab_roster_fingerprint(2,bob_fp),
+                "duplicate nick shows Bob's fingerprint");
+            ccr_fingerprint(bob_pk,expected);
+            CHECK(!strcmp(bob_fp,expected),"duplicate nick uses Bob's key");
+            CHECK(collab_roster_fingerprint(collab_self_id(),alice_fp),
+                "duplicate nick shows Alice's fingerprint");
+            ccr_fingerprint(alice_pk,expected);
+            CHECK(!strcmp(alice_fp,expected),"duplicate nick uses Alice's key");
+        }
     }
     /* Shared-document typing sync: Alice's local edit is sealed and Bob
        verifies it; Bob's kind=1 and kind=3 frames apply on Alice with UI
@@ -2521,7 +2550,8 @@ int main(void) {
        ask Bob for a fresh snapshot and apply it. */
     {
         const int shadow=14;
-        uint8_t *snapshot=NULL, *enc=NULL, *frame=NULL, nonce[24];
+        uint8_t *snapshot=NULL, *enc=NULL, *frame=NULL;
+        uint8_t nonce[24];
         size_t snapshot_len=0, enclen=0, frame_len=0, pos;
         cJSON *req=NULL;
         int tries, recovered=0;
@@ -2537,6 +2567,9 @@ int main(void) {
         free(blob);
         CHECK(collab_slot_resyncing(0),"quarantined slot shows resyncing");
         CHECK(collab_resyncing(),"resyncing aggregate is set");
+        CHECK(!collab_editor_can_write(0),"quarantined slot is read-only");
+        CHECK(!collab_submit_edit(0,0,0,"lost",err,sizeof(err)),
+            "quarantine refuses offsets from the old editor");
         /* The next poll sends resync_req; the director picks Bob (Alice is
            the requester and cannot answer from her quarantined doc). */
         for (tries=0;tries<20 && !req;tries++) {
@@ -2553,21 +2586,45 @@ int main(void) {
         CHECK(req!=NULL,"director requests a peer snapshot");
         {
             const cJSON *item=cJSON_GetObjectItemCaseSensitive(req,"slot");
-            const cJSON *upto=cJSON_GetObjectItemCaseSensitive(req,"upto");
+            const cJSON *resync=cJSON_GetObjectItemCaseSensitive(req,"resync");
             CHECK(cJSON_IsNumber(item) && item->valueint==0,
                 "resync snapshot_req slot");
-            CHECK(cJSON_IsObject(upto) && cJSON_GetArraySize(upto)==0,
-                "resync snapshot_req has no compaction marks");
+            CHECK(cJSON_IsTrue(resync) &&
+                !cJSON_GetObjectItemCaseSensitive(req,"upto"),
+                "recovery request is distinct from compaction");
         }
         cJSON_Delete(req);
         req=NULL;
         CHECK(cd_snapshot(shadow,&snapshot,&snapshot_len,err,sizeof(err)),
             "peer resync snapshot encode");
+        CHECK(ccr_seal_frame(bob_frame,TEST_ROOM,0,0,3,++bob_bin_seq,
+            bob_pk,bob_sk,snapshot,snapshot_len,&enc,&enclen),
+            "ordinary snapshot seal during recovery");
+        frame=raw_make_binary(3,0,0,bob_bin_seq,0,enc,enclen,&frame_len);
+        CHECK(frame && raw_send(&bob,frame,frame_len,1),
+            "ordinary snapshot send during recovery");
+        free(enc);
+        free(frame);
+        for (tries=0;tries<20;tries++) {
+            CHECK(collab_poll(100)>=0,"ordinary snapshot poll");
+            text=collab_doc_text(0);
+            if (text && *text) break;
+            free(text);
+            text=NULL;
+        }
+        CHECK(text && !strcmp(text,"A\303\247\360\237\230\200BS"),
+            "ordinary snapshot merged into the recovering document");
+        free(text);
+        text=NULL;
+        CHECK(collab_slot_resyncing(0) && !collab_doc_take_reload(0),
+            "ordinary snapshot alone cannot complete live recovery");
         for (pos=0;pos<sizeof(nonce);pos++) nonce[pos]=(uint8_t)(0xd0+pos);
-        CHECK(ccr_seal_frame_nonce(bob_frame,TEST_ROOM,0,0,3,
+        CHECK(ccr_seal_frame_nonce(bob_frame,TEST_ROOM,0,0,
+            CP_BIN_RESYNC_SNAPSHOT,
             ++bob_bin_seq,bob_pk,bob_sk,nonce,snapshot,snapshot_len,&enc,
             &enclen),"peer resync snapshot seal");
-        frame=raw_make_binary(3,0,0,bob_bin_seq,0,enc,enclen,&frame_len);
+        frame=raw_make_binary(CP_BIN_RESYNC_SNAPSHOT,0,0,bob_bin_seq,0,
+            enc,enclen,&frame_len);
         CHECK(frame!=NULL,"peer resync snapshot frame");
         CHECK(raw_send(&bob,frame,frame_len,1),"peer resync snapshot send");
         free(snapshot);
@@ -2584,6 +2641,45 @@ int main(void) {
         }
         CHECK(recovered,"slot doc resynced from peer snapshot");
         CHECK(!collab_resyncing(),"resyncing state cleared");
+        CHECK(collab_editor_can_write(0),"recovered slot is writable");
+        CHECK(collab_doc_take_reload(0),"editor must replace stale content");
+        CHECK(!collab_doc_take_reload(0),"editor reload is consumed once");
+    }
+    /* A kind 5 recovery frame may exceed the 64 KiB live-update cap. With
+       no recovery pending the director parses and drops it; the connection
+       must stay usable. */
+    {
+        const int temp=13;
+        uint8_t *snapshot=NULL, *update=NULL, *enc=NULL, *frame=NULL;
+        uint8_t nonce[24];
+        size_t snapshot_len=0, update_len=0, enclen=0, frame_len=0, pos;
+        char *blob=malloc(70001);
+        const char ping[]="{\"t\":\"ping\",\"t0\":0}";
+        CHECK(blob!=NULL,"large kind5 fixture allocation");
+        memset(blob,'x',70000);
+        blob[70000]=0;
+        CHECK(cd_slot_create(temp,err,sizeof(err)),"large kind5 doc");
+        CHECK(cd_apply_local(temp,0,0,blob,&update,&update_len,err,
+            sizeof(err)),"large kind5 edit");
+        free(update);
+        free(blob);
+        CHECK(cd_snapshot(temp,&snapshot,&snapshot_len,err,sizeof(err)),
+            "large kind5 encode");
+        CHECK(snapshot_len>64u*1024u,"large kind5 exceeds update cap");
+        for (pos=0;pos<sizeof(nonce);pos++) nonce[pos]=(uint8_t)(0xe0+pos);
+        CHECK(ccr_seal_frame_nonce(bob_frame,TEST_ROOM,0,0,
+            CP_BIN_RESYNC_SNAPSHOT,++bob_bin_seq,bob_pk,bob_sk,nonce,
+            snapshot,snapshot_len,&enc,&enclen),"large kind5 seal");
+        frame=raw_make_binary(CP_BIN_RESYNC_SNAPSHOT,0,0,bob_bin_seq,0,
+            enc,enclen,&frame_len);
+        CHECK(frame!=NULL,"large kind5 frame");
+        CHECK(raw_send(&bob,frame,frame_len,1),"large kind5 send");
+        free(snapshot);
+        free(enc);
+        free(frame);
+        CHECK(raw_send(&bob,ping,sizeof(ping)-1,0),"large kind5 barrier");
+        msg=RAW_EXPECT(&bob,"pong",5000);
+        cJSON_Delete(msg);
     }
     /* M4 clock sampling: the auto-schedule (burst on synced, 2 s cadence)
        converges on its own; explicit pings exercise the public API on top.
@@ -3702,6 +3798,25 @@ int main(void) {
         free(frame);
         frame=NULL;
 
+        /* Persist a malformed CRDT payload in a different slot. Its
+           authenticated envelope passes the director's opaque store. */
+        {
+            static const uint8_t invalid_update[]={1};
+            const char ping[]="{\"t\":\"ping\",\"t0\":0}";
+            CHECK(ccr_seal_frame(bob_frame,TEST_ROOM,0,1,1,++bob_bin_seq,
+                bob_pk,bob_sk,invalid_update,sizeof(invalid_update),&enc,
+                &enclen),"signed opaque replay fixture");
+            frame=raw_make_binary(1,1,0,bob_bin_seq,0,enc,enclen,&frame_len);
+            CHECK(frame && raw_send(&bob,frame,frame_len,1),
+                "store invalid Yjs payload in slot 1");
+            free(frame);
+            frame=NULL;
+            free(enc);
+            enc=NULL;
+            CHECK(raw_send(&bob,ping,sizeof(ping)-1,0),"replay send barrier");
+            msg=RAW_EXPECT(&bob,"pong",5000);
+            cJSON_Delete(msg);
+        }
         /* Alice's public edit API accepts and queues while disconnected. */
         text=collab_doc_text(0);
         CHECK(text!=NULL,"alice offline doc");
@@ -3718,6 +3833,8 @@ int main(void) {
         CHECK(collab_reconnect(err,sizeof(err)),err);
         CHECK(collab_joined() && collab_synced(),"rejoined after drop");
         CHECK(collab_self_id()==self_before,"same member after resume");
+        CHECK(collab_slot_resyncing(1) && !collab_slot_resyncing(0),
+            "bad replay quarantines only its own slot");
         {
             int tries, back=0;
             for (tries=0;tries<50 && !back;tries++) {
@@ -3758,6 +3875,33 @@ int main(void) {
         CHECK(collab_doc_deltas(0,&deltas),"replay remote edit has UI delta");
         free(deltas);
         deltas=NULL;
+
+        CHECK(collab_poll(0)>=0,"replay quarantine request pump");
+        msg=RAW_EXPECT(&bob,"snapshot_req",5000);
+        {
+            static const uint8_t empty_snapshot[]={0,0};
+            const cJSON *slot=cJSON_GetObjectItemCaseSensitive(msg,"slot");
+            int tries;
+            CHECK(cJSON_IsNumber(slot) && slot->valueint==1 &&
+                cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(msg,"resync")),
+                "bad replay requests recovery only for slot 1");
+            CHECK(ccr_seal_frame(bob_frame,TEST_ROOM,0,1,
+                CP_BIN_RESYNC_SNAPSHOT,++bob_bin_seq,bob_pk,bob_sk,
+                empty_snapshot,sizeof(empty_snapshot),&enc,&enclen),
+                "healthy empty slot snapshot");
+            frame=raw_make_binary(CP_BIN_RESYNC_SNAPSHOT,1,0,bob_bin_seq,0,
+                enc,enclen,&frame_len);
+            CHECK(frame && raw_send(&bob,frame,frame_len,1),
+                "send recovery snapshot for slot 1");
+            free(frame);
+            frame=NULL;
+            free(enc);
+            enc=NULL;
+            for (tries=0;tries<20 && collab_slot_resyncing(1);tries++)
+                CHECK(collab_poll(100)>=0,"replay recovery poll");
+            CHECK(!collab_slot_resyncing(1),"invalid replay slot recovers");
+        }
+        cJSON_Delete(msg);
 
         /* The room still works after resume. */
         CHECK(collab_eval_send(0,"$: note(63).s('sine')",err,sizeof(err)),
@@ -4248,6 +4392,24 @@ int main(void) {
         CHECK(collab_key_epoch()==(uint16_t)epoch,
             "alice installed new epoch");
         CHECK(collab_key_rotation_pending()==0,"alice pending cleared");
+        msg=RAW_EXPECT(&bob,"snapshot_req",5000);
+        {
+            const cJSON *slot=cJSON_GetObjectItemCaseSensitive(msg,"slot");
+            const cJSON *upto=cJSON_GetObjectItemCaseSensitive(msg,"upto");
+            CHECK(cJSON_IsNumber(slot) && slot->valueint==0 &&
+                cJSON_IsObject(upto) && !upto->child &&
+                cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(msg,"refresh")),
+                "rekey requests a stored snapshot with an empty log");
+        }
+        cJSON_Delete(msg);
+        msg=RAW_EXPECT(&bob,"snapshot_req",5000);
+        {
+            const cJSON *slot=cJSON_GetObjectItemCaseSensitive(msg,"slot");
+            CHECK(cJSON_IsNumber(slot) && slot->valueint==1 &&
+                cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(msg,"refresh")),
+                "rekey requests a refresh from the owner of slot 1");
+        }
+        cJSON_Delete(msg);
         sodium_memzero(new_key,sizeof(new_key));
         fprintf(stderr,"flow: rotate ok (epoch %u -> %d)\n",
             (unsigned)before,epoch);

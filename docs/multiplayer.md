@@ -960,7 +960,7 @@ when the room is E2E.
 | `room_update` | `locked?`, `quantum?`, `max_members?`, `solos_off?` | Owner only. `solos_off` makes every client ignore solo flags (§12.6). `locked` blocks all joins except the owner's. |
 | `room_delete` | — | Owner only. Wipes the store, invites and codes. |
 | `sealed_msg` | `enc`, `to?` (member id) | Ephemeral relay of chat, manifests and similar sealed records. Not stored. Late joiners get manifests because members re-announce on `member_joined`. |
-| `resync_req` | `slot` | Sent after a client quarantines a shared doc on its CRDT deadline (§15). The director asks another writer for a full-state `snapshot_req` (empty `upto`) and coalesces duplicate requests per slot for 5 s. |
+| `resync_req` | `slot` | A joined reader requests recovery for a quarantined slot (§15). The director asks another writer for a full snapshot and permits one request per slot every 5 s. |
 | `leave` | — | Clean exit. |
 
 Snapshots, doc updates and awareness travel as binary frames (§7.4), not as
@@ -992,7 +992,7 @@ client (through libcurl) before a WebSocket exists.
 | `ping_req` | `d0` (director monotonic µs, opaque to the client) | Director-sent delay sampling (§8.2): one per joined member every 2 s. The client echoes `d0` in `pong_req` immediately; the director keeps the last-32 minimum, halved and capped at 650 ms, and broadcasts the room maximum as `max_delay_ms`. |
 | `clock` | `epoch:{c:[n,d], t_us, cps}`, `next?:{c:[n,d], t_us, cps}`, `running:bool`, `seq`, `max_delay_ms?` | Broadcast on every epoch change. `next` announces a scheduled tempo change ahead of its activation. `max_delay_ms` is the director-measured maximum one-way delay over connected members; clients use it for the `lead` computation (§8.7) instead of guessing other members' delays. |
 | `eval` | `slot`, `author` (member id), `eval_seq` (room-global, monotonic), `at_cycle:[n,d]`, `q`, `enc` | The authoritative activation order. |
-| `snapshot_req` | `slot`, `upto:{member:seq,…}` | Sent to the slot owner, or the longest-connected editor for slot 0, when the log for that slot passes its threshold (§9.6), or to another writer for a client `resync_req`. `upto` freezes the director-observed per-author high-water marks at request time; an unanswered preferred target falls back after 30 seconds (immediately when that owner is offline). A resync request carries an empty `upto` and asks for the responder's whole state; it never truncates the log. |
+| `snapshot_req` | `slot`, `upto:{member:seq,…}` or `resync:true` | A compaction request freezes per-author marks in `upto`. An epoch refresh may carry `refresh:true` with an empty `upto`. Both use a kind 3 reply. A recovery request carries only `resync:true` with the slot and uses a kind 5 reply. |
 | `member_joined` / `member_left` / `member_updated` | member object (with `cert`) | A `profile_update` fan-out is a `member_updated` whose `profile` is the new sealed type-2 record; the plaintext nick never appears. Receivers verify that record's signature against the member's `pk`, so a forged rename is dropped. |
 | `member_kicked` | `member`, `pk`, `kcert`, `epoch_next` | Relayed so every client drops the member from its trusted set before it seals anything else under the old key. |
 | `rekey` | `epoch`, `sealed` (this member's envelope), `osig` | See §14.6. |
@@ -1024,6 +1024,7 @@ client (through libcurl) before a WebSocket exists.
 | 2 | `awareness` | y-protocols awareness update (cursor or selection as Yjs relative positions, plus name and color). `slot` = 0xFFFF (room-wide). Not stored. |
 | 3 | `snapshot` | `Y.encodeStateAsUpdate(doc)`, the compacted full state |
 | 4 | `sv_diff` | A reconnect diff: the local update that the director's stored state lacks (§10.4) |
+| 5 | `resync_snapshot` | Full Yjs state for live quarantine recovery, using the snapshot size cap |
 
 How the header fields are filled:
 
@@ -1599,10 +1600,18 @@ request falls back after 30 seconds.
 
 A client that quarantines its own document after a CRDT deadline sends
 `resync_req` for that slot. The director picks a different writer and sends
-`snapshot_req` with an empty `upto`, so the responder returns its whole state.
-The director stores and relays that `kind=3` frame like any other snapshot but
-does not truncate the log, because this request has no request-scoped cutoff.
-Duplicate resync requests for one slot are coalesced for 5 seconds.
+`snapshot_req` with `resync:true`. The director forwards one current-epoch
+kind 5 reply from the selected writer to the requester within the five-second
+request window. It tries other eligible writers on retries. Recovery replies
+bypass the store and compaction cutoff. While recovering, the editor is
+read-only and live updates can merge into the replacement document. The
+editor reloads from that document after recovery.
+
+A director, requester and responding writer advertise `doc-resync` in
+their handshake capabilities before using kind 5.
+A peer that only understands kinds 1–4 can still edit and use compaction.
+If replay fails while decoding or applying one slot's CRDT state, that slot
+enters recovery and the client continues syncing the other slots.
 
 Abuse note: every snapshot is signed, and clients check the signer against
 the slot's ACL and certificate roles before applying, so a bad snapshot can
@@ -2236,7 +2245,7 @@ thief.
 | T5 | Remote code runs in Chromium through `/hydra` | Member | Browser-level compromise surface | Hydra shows local slots only unless the viewer grants `CAP_HYDRA` for that room (per-user display choice, never owner-controlled). The eval iframe is tokenless and opaque-origin with an asset-path allowlist (§6.2). | A user who opts in executes room JS in their browser; the sandbox bounds it to visuals plus the asset allowlist. |
 | T6 | Remote code autoloaded later without the profile | Member, then time | Bypasses consent | `state.json` skip, the `collab_origin` flag and its warning. | The user copies code by hand. |
 | T7 | Malformed frames crash client or director | Anyone connected | DoS, possible RCE | One shared `collab_proto.c` parser, size caps before parsing, fuzzing (§17.4), ASan/UBSan in CI. The director runs HTTP/1.1 only behind the TLS proxy (smaller parser surface, §6.5). | Parser bugs. |
-| T8 | Malicious Yjs updates crash or hang the CRDT | Member | DoS | Yjs runs in QuickJS with a memory cap and a 50 ms call deadline. A slot that times out is quarantined (§15). | The slot is lost until a snapshot comes from its owner. |
+| T8 | Malicious Yjs updates crash or hang the CRDT | Member | DoS | Yjs runs in QuickJS with a memory cap and a 50 ms call deadline. A deadline during a document mutation can quarantine the slot (§15). | Recovery requires usable replay or a compatible writer with a healthy replica. |
 | T9 | Forged edits to another member's slot | Member, or operator | Sabotage | Every sealed frame is **signed** by the author and checked against the cert role and slot ACL (§14.5). The director also enforces the ACL from plaintext headers. | Shared slot 0 is shared by design. A malicious operator can widen the **per-slot ACL** among existing editors (it cannot add outsiders, and listeners stay read-only through certificates). Signed slot-ACL records are a later hardening. |
 | T10 | Eavesdropping or tampering in transit | Network | Code and IP leak | TLS required off loopback; the client explicitly enables `CURLOPT_SSL_VERIFYPEER` and `CURLOPT_SSL_VERIFYHOST=2` and never disables them. A private CA may be added without weakening verification. Content is also E2E sealed. | A compromised CA exposes metadata, not content. |
 | T11 | Curious or malicious operator | Server operator | Would read code, inject evals, forge membership | **E2E by default (D2).** Bodies, updates, nicks, slot names, chat and manifests are sealed with a key the server never sees. Membership is authenticated by owner-signed certificates, so the operator cannot add ghost members. Evals carry the author's signature. | Metadata (T32), timing manipulation (T13), denial of service, and the web-page caveat (T20). |

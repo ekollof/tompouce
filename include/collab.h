@@ -123,6 +123,7 @@ const char *collab_room_slot_error(int slot);
    snapshot; the F9 roster and status line show the resyncing state. */
 int collab_slot_resyncing(int slot);
 int collab_resyncing(void);
+int collab_doc_take_reload(int slot);
 int collab_room_apply(double at_cycle, unsigned eval_seq, char *err,
     size_t errlen);
 /* Slot roster (M3): owner member id or -1 when unknown, room-wide mute,
@@ -321,6 +322,7 @@ int collab_samples_any_mismatch(void);
 /* Display nick for a member: verified sealed profile, else "member-<id>".
    Returns 1 for a verified nick, 0 for the fallback. */
 int collab_member_nick(uint32_t id, char *buf, size_t cap);
+int collab_roster_fingerprint(uint32_t id, char out[17]);
 /* Certificate role for a member ("owner", "editor" or "listener").
    Returns 1 on a known member, 0 leaving buf as "?" otherwise. */
 int collab_member_role(uint32_t id, char *buf, size_t cap);
@@ -476,6 +478,9 @@ static inline int collab_slot_resyncing(int slot) {
     (void)slot; return 0;
 }
 static inline int collab_resyncing(void) { return 0; }
+static inline int collab_doc_take_reload(int slot) {
+    (void)slot; return 0;
+}
 static inline void collab_room_note_author(int slot, uint32_t author) {
     (void)slot; (void)author;
 }

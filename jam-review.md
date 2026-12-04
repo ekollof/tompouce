@@ -48,3 +48,56 @@ review.
   disposable binary and kept the review changes in the checkout.
 - The full suite and the known `test_collab_loopback` link failure were
   outside the verification run.
+
+## 2026-12-04 Jam recovery review
+
+Reviewed `dd0ed50` and `1a6f9a5` including the CRDT host, room replay,
+director rate and storage paths, key rotation, the editor, and the open
+items in the security matrix.
+
+### Findings and changes
+
+| Severity | Finding | Change |
+| --- | --- | --- |
+| High | Recovery and compaction shared kind 3. A recovery snapshot from the chosen compactor could replace the stored checkpoint and satisfy its pending cutoff without checking the frozen marks. | `director/session.c` and the wire codec now use a negotiated kind 5 reply for recovery. The director accepts a single current-epoch reply from the selected writer within five seconds and forwards it only to the requester. Kind 5 never replaces the stored checkpoint or advances compaction. |
+| High | A CRDT decode or apply failure during replay aborted sync for the whole room, including slots with valid history. | `src/collab.c` quarantines the failing slot, frees its replay and continues the rest of room sync. The earlier write and reload changes apply to the quarantined replay slot too. |
+| High | Key rotation cleared the old ciphertext and invoked the snapshot scheduler with an empty log. The compaction threshold then suppressed snapshot requests. | `director/room.c` and `director/session.c` queue refreshes independently of log size. Empty cutoffs require an explicit epoch refresh and the new epoch. Recovery frames still bypass the store. |
+| Medium | Local edits could rebuild an empty replica during quarantine using positions from the old editor. Applying recovery deltas to that editor could duplicate old text. | `src/collab.c` and `src/tui.c` make quarantined slots read-only, merge incoming updates without sending their offsets to the old editor, and reload the editor from the recovered document. |
+| Medium | Recovery retry timestamps reset after another timeout, and the director could keep picking an unresponsive writer. | The client preserves its retry deadline through repeated quarantine. The director rate-limits attempts before choosing a writer, tries other compatible writers, and clears pending recovery when the responder or requester leaves or the slot or epoch changes. |
+| Medium | Slotless replay and awareness operations could quarantine the most recently touched document on timeout. Replay array insertion also released a value after QuickJS had consumed it on failure. | `src/collab_doc.c` clears the active-slot attribution for slotless work, follows QuickJS ownership on insertion failure, and consumes pending exceptions. |
+| Medium | A snapshot request could quarantine the responder's own live document when read-only encoding timed out. | Snapshot and state-vector encoding can fail within their existing budget while leaving the source document usable. |
+| Medium | Duplicate roster names had no key fingerprint, and the sender's roster cache kept its old name after a successful profile update. | `src/collab.c` updates the local profile cache. `src/tui.c` renders a short key fingerprint where displayed roster names collide. |
+| High | Kind 5 recovery snapshots shared the snapshot size cap in the codec and crypto layers, but the director's receive path still rejected any binary frame above the 64 KiB live-update cap unless it was kind 3. A full recovery snapshot over 64 KiB closed the connection. | `director/session.c` now admits kind 5 up to the 1 MiB snapshot cap. `test_collab_flow` sends a >64 KiB kind 5 frame and verifies the connection stays usable. |
+
+### Boundaries
+
+- The director cannot validate the completeness of a sealed snapshot. A
+  selected writer can withhold state or return valid but stale data. Automatic
+  recovery needs a compatible writer with usable state, or successful replay.
+  Live recovery does not repair malformed bytes already in the durable log.
+  A policy for evicting opaque history would require additional protocol
+  evidence. The existing replay admission cap can still refuse a join
+  before CRDT decoding. Unsent local text can still be lost.
+- Mixed versions retain editing and compaction. Kind 5 requires
+  `doc-resync` in the director and both clients. Older binaries skip the
+  recovery handshake.
+- T20 covers the landing page's delivered CSP and integrity behavior. T31
+  still needs broader dynamic-input browser checks. T35 verifies key
+  attribution at the roster label boundary, with terminal rendering
+  coverage still open. Operator-controlled hosting and upstream library
+  behavior remain trust boundaries.
+
+### Verification
+
+- Rebuilt the checkout engine, director and test binaries with warnings
+  treated as errors.
+- Passed 18 focused cases through `scripts/ctest-safe.sh`, including
+  `collab_flow`, `collab_doc`, `director_fuzz`, `director_tls`,
+  `web_collab` and `editor`. The sealed flow covers write refusal,
+  kind 5 recovery, a >64 KiB kind 5 frame, malformed replay isolation,
+  rekey refresh requests and duplicate-name key attribution. Chromium verifies a positive
+  join-code redemption, KDF parameter refusal, inline-script blocking
+  and rejection of an incorrect integrity digest on a served module.
+- Passed `test-security`, `test-security-sanitize` and `git diff --check`.
+- A separate `collab_loopback` run reproduced the known locked-room
+  expectation failure, `never saw auth_ok`. Its expectation is intact.

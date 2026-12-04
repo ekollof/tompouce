@@ -457,9 +457,37 @@ static void test_c_api(void) {
         char *blob=malloc(big+1);
         uint8_t *quarantine_update=NULL;
         size_t quarantine_len=0;
+        const uint8_t *parts[32];
+        size_t lens[32], i;
+        uint8_t *merged=NULL;
+        size_t merged_len=0;
         assert(blob);
         memset(blob,'x',big);
         blob[big]=0;
+        assert(cd_slot_create(12,err,sizeof(err)));
+        assert(cd_apply_local(12,0,0,"valid replay fixture",&quarantine_update,
+            &quarantine_len,err,sizeof(err)));
+        for (i=0;i<32;i++) {
+            parts[i]=quarantine_update;
+            lens[i]=quarantine_len;
+        }
+        cd_set_budget_seconds(0.000000001);
+        assert(!cd_merge_updates(parts,lens,32,&merged,&merged_len,err,
+            sizeof(err)));
+        assert(!merged && !cd_slot_quarantined(12));
+        free(quarantine_update);
+        quarantine_update=NULL;
+        cd_set_budget_seconds(0.05);
+        for (i=0;i<32;i++) {
+            assert(cd_apply_local(12,0,0,"snapshot fixture",
+                &quarantine_update,&quarantine_len,err,sizeof(err)));
+            free(quarantine_update);
+        }
+        cd_set_budget_seconds(0.000000001);
+        assert(!cd_snapshot(12,&quarantine_update,&quarantine_len,err,
+            sizeof(err)));
+        assert(!quarantine_update && !cd_slot_quarantined(12));
+        cd_set_budget_seconds(0.05);
         assert(cd_slot_create(12,err,sizeof(err)));
         cd_set_budget_seconds(0.000000001);
         (void)cd_apply_local(12,0,0,blob,&quarantine_update,

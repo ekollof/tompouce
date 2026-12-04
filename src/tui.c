@@ -217,6 +217,7 @@ static int collab_ui_slot=-1;
 static int collab_editor_undo(void);
 static int collab_editor_redo(void);
 static void collab_editor_apply_deltas(void);
+static void collab_editor_reload(void);
 #endif
 static int cur_line = 0, cur_col = 0;
 static int view_top = 0;
@@ -4754,6 +4755,10 @@ static void collab_editor_flush_local(void) {
     char *content=NULL, *insert=NULL;
     size_t a=0, b=0;
     char err[256]="";
+    if (collab_editor_active && collab_doc_take_reload(collab_ui_slot)) {
+        collab_editor_reload();
+        return;
+    }
     if (!collab_editor_active || !collab_shadow ||
         !collab_editor_can_write(collab_ui_slot)) return;
     content=editor_content();
@@ -4810,6 +4815,11 @@ static void collab_editor_apply_deltas(void) {
     char *json=NULL, *doc=NULL;
     int applied=0;
     if (!collab_editor_active) return;
+    if (collab_slot_resyncing(collab_ui_slot)) return;
+    if (collab_doc_take_reload(collab_ui_slot)) {
+        collab_editor_reload();
+        return;
+    }
     while (collab_doc_deltas(collab_ui_slot,&json)) {
         cJSON *batches=cJSON_Parse(json);
         const cJSON *batch;
@@ -5008,7 +5018,7 @@ static void collab_focus_step(int direction) {
    Renders cached roster state only; opening it never touches the net. */
 static void draw_roster_at(int r0, int c0, int h, int w) {
     uint32_t ids[16], self;
-    char title[128], b[256], nick[64], role[16];
+    char title[128], b[256], nick[64], role[16], fp[17];
     int n, i, visible=h-2;
     n=collab_member_ids(ids,16);
     self=collab_self_id();
@@ -5029,8 +5039,10 @@ static void draw_roster_at(int r0, int c0, int h, int w) {
         collab_member_nick(ids[i],nick,sizeof(nick));
         if (!collab_member_role(ids[i],role,sizeof(role)))
             snprintf(role,sizeof(role),"%s","?");
-        snprintf(b,sizeof(b),"%c %-12.12s %-8.8s%s%s",
+        collab_roster_fingerprint(ids[i],fp);
+        snprintf(b,sizeof(b),"%c %-12.12s%s%.8s%s %-8.8s%s%s",
             ids[i]==self?'*':' ',nick[0]?nick:"?",
+            fp[0]?" [":"",fp,fp[0]?"]":"",
             role,ghost?" [ghost]":"",ids[i]==self?" (you)":"");
         terminal_move(r0+1+i,c0+1);
         if (ids[i]==self) terminal_style_reverse();

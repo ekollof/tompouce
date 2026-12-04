@@ -351,7 +351,7 @@ static void check_visual_edit_highlights(void) {
 }
 
 static void check_remote_cursor_cell(void) {
-    int cell=-1;
+    int cell=-1, width=0;
     editor_wrap=1;
     assert(remote_cursor_cell("abcdef",3,5,0,&cell) && cell==3);
     assert(!remote_cursor_cell("abcdef",3,5,1,&cell));
@@ -363,6 +363,37 @@ static void check_remote_cursor_cell(void) {
     assert(!remote_cursor_cell("abcdef",3,5,1,&cell));
     view_col=0;
     editor_wrap=1;
+    assert(selection_row_cells("abcdef",0,6,1,4,&cell,&width) &&
+        cell==1 && width==3);
+    assert(selection_row_cells("abcdef",2,5,1,4,&cell,&width) &&
+        cell==0 && width==2);
+    assert(!selection_row_cells("abcdef",0,6,3,3,&cell,&width));
+    assert(selection_row_cells("a\303\251bc",0,5,0,3,&cell,&width) &&
+        cell==0 && width==2);
+}
+static void check_remote_tint(void) {
+    uint16_t style=0;
+    uint64_t channels=0;
+    char *egc;
+    terminal_move(10,6);
+    terminal_style_reset();
+    terminal_write("abcdef");
+    remote_tint_cells(10,6,3,0);
+    egc=ncplane_at_yx(terminal_plane,10,6,&style,&channels);
+    assert(egc && !strcmp(egc,"a"));
+    assert(ncchannels_bg_rgb(channels)==0x30bced);
+    free(egc);
+    egc=ncplane_at_yx(terminal_plane,10,9,&style,&channels);
+    assert(egc && !strcmp(egc,"d"));
+    assert(ncchannels_bg_rgb(channels)!=0x30bced);
+    free(egc);
+    {
+        char tag[40];
+        int width=remote_nick_tag(tag,sizeof(tag),7);
+        assert(width==10 && !strcmp(tag," member-7 "));
+    }
+    terminal_move(10,6);
+    terminal_write("      ");
 }
 int main(void) {
     terminal_init_locale();
@@ -377,7 +408,12 @@ int main(void) {
     terminal_define_role(3,NULL,"brightcyan","black");
     terminal_define_role(5,NULL,"brightblue","black");
     terminal_define_role(6,NULL,"gray","black");
+    for (int i=0;i<8;i++) {
+        terminal_define_role(208+i,NULL,"black",collab_cursor_colors[i]);
+        terminal_define_role(216+i,NULL,collab_cursor_colors[i],"black");
+    }
     check_remote_cursor_cell();
+    check_remote_tint();
     terminal_define_role(8,NULL,"brightgreen","black");
     terminal_define_role(10,NULL,"black","yellow");
     terminal_define_role(11,NULL,"black","brightcyan");

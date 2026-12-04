@@ -1409,11 +1409,13 @@ green, docs updated. Milestones map to brief §19 phases.
       cover the wire, crypto, relay and compaction boundaries; `test_collab_flow`
       covers the live client `snapshot_req` flood/answer/verify round-trip
       with suffix cleanup.
-- [x] Remote cursor carets: the focused-slot editor publishes
-      `{slot,cursor,anchor}` over kind=2 awareness at 10 Hz and draws
-      remote members as one-cell blocks in their director-assigned color;
-      `test_collab_flow` checks per-member colors and the empty-cursor
-      snapshot. Selection tinting and nick tags remain.
+- [x] Remote cursors: the focused-slot editor publishes
+      `{slot,cursor,anchor}` over kind=2 awareness at 10 Hz, draws remote
+      carets and selection tints in each member's director-assigned color,
+      and puts a short nick tag at the cursor line's right edge.
+      `test_collab_flow` checks per-member colors; `test_terminal_render`
+      checks wrap/scroll mapping, selection cell ranges and the stain
+      primitive.
 - [x] Director native TLS (`--cert`/`--key`), client certificate chain and
       hostname verification (never disabled), optional mTLS
       (`--client-ca` + client cert/key), and plaintext refused on non-loopback

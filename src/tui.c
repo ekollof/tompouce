@@ -1263,6 +1263,8 @@ void tui_init(void) {
 #ifdef HAVE_COLLAB
     for (int i=0;i<8;i++)
         terminal_define_role(208+i,NULL,"black",collab_cursor_colors[i]);
+    for (int i=0;i<8;i++)
+        terminal_define_role(216+i,NULL,collab_cursor_colors[i],"black");
 #endif
     theme_init();
     rows = terminal_rows;
@@ -3177,6 +3179,47 @@ static int remote_cursor_cell(const char *line, int byte, int textw, int sub,
     }
     return *cell>=0 && *cell<textw;
 }
+static int selection_row_cells(const char *line, int b0, int b1, int lo,
+    int hi, int *cell, int *width) {
+    int a, b;
+    if (!line || !cell || !width || hi<=lo) return 0;
+    if (lo<b0) lo=b0;
+    if (hi>b1) hi=b1;
+    if (hi<=lo) return 0;
+    a=span_cells(line,b0,lo);
+    b=span_cells(line,b0,hi);
+    if (b<=a) return 0;
+    *cell=a;
+    *width=b-a;
+    return 1;
+}
+static void remote_tint_cells(int row, int col, int width, int color) {
+    uint64_t ch;
+    if (!terminal_plane || width<=0 || col<0 || col>=terminal_cols) return;
+    if (col+width>terminal_cols) width=terminal_cols-col;
+    ch=terminal_colors[208+(color>=0?color%8:0)];
+    (void)ncplane_stain(terminal_plane,row,col,1,(unsigned)width,ch,ch,ch,ch);
+}
+static int remote_nick_tag(char *out, size_t cap, uint32_t member) {
+    char nick[64];
+    size_t used=0;
+    int cols=0, i=0;
+    if (!out || cap<3) return 0;
+    collab_member_nick(member,nick,sizeof(nick));
+    out[used++]=' ';
+    while (nick[i] && cols<12) {
+        int n=0, w=step_cp(nick,i,&n);
+        if (w<=0 || cols+w>12) break;
+        if (used+(size_t)n+2>=cap) break;
+        memcpy(out+used,nick+i,(size_t)n);
+        used+=(size_t)n;
+        cols+=w;
+        i+=n;
+    }
+    out[used++]=' ';
+    out[used]=0;
+    return cols+2;
+}
 #endif
 static void draw_code(void) {
     int mid, h, rw, sh, th;
@@ -3271,10 +3314,32 @@ static void draw_code(void) {
             int gap = (w - 2) - chip - used;
             if (gap > 0) blank_inner(r + 2, 1 + used, gap);
 #ifdef HAVE_COLLAB
+            {
+                int line_start=editor_offset(ln,0);
+                int line_end=line_start+(int)strlen(code_lines[ln]);
+                for (int ri=0;ri<nremote;ri++) {
+                    int lo, hi, cell, width;
+                    uint32_t a, b;
+                    if (remote[ri].slot!=collab_ui_slot) continue;
+                    a=remote[ri].anchor<remote[ri].cursor?
+                        remote[ri].anchor:remote[ri].cursor;
+                    b=remote[ri].anchor<remote[ri].cursor?
+                        remote[ri].cursor:remote[ri].anchor;
+                    if (a==b || (int)b<=line_start || (int)a>=line_end)
+                        continue;
+                    lo=(int)a>line_start?(int)a-line_start:0;
+                    hi=(int)b<line_end?(int)b-line_start:
+                        (int)strlen(code_lines[ln]);
+                    if (!selection_row_cells(code_lines[ln],b0,b1,lo,hi,
+                            &cell,&width)) continue;
+                    remote_tint_cells(r + 2, 6 + cell, width,
+                        remote[ri].color_idx);
+                }
+            }
+            int tag_drawn=0;
             for (int ri=0;ri<nremote;ri++) {
                 int rl=0, rc=0, cell=0, color;
                 char glyph[8];
-                int glen=1;
                 const char *s=code_lines[ln];
                 if (remote[ri].slot!=collab_ui_slot) continue;
                 if (!editor_point_at((int)remote[ri].cursor,&rl,&rc) ||
@@ -3288,15 +3353,26 @@ static void draw_code(void) {
                     if (len>0 && len<8 && cp>=0x20 && cp!=0x7f) {
                         memcpy(glyph,s+rc,(size_t)len);
                         glyph[len]=0;
-                        glen=len;
                     }
                 }
-                (void)glen;
                 color=remote[ri].color_idx;
                 terminal_move(r + 2, 6 + cell);
                 terminal_use_role(208+(color>=0?color%8:0));
                 terminal_write(glyph);
                 terminal_style_reset();
+                if (!tag_drawn && !chip) {
+                    char tag[40];
+                    int tagw=remote_nick_tag(tag,sizeof(tag),
+                        remote[ri].member);
+                    int avail=(w-2)-used;
+                    if (tagw>0 && tagw<=avail) {
+                        terminal_move(r+2,1+(w-2)-tagw);
+                        terminal_use_role(216+(color>=0?color%8:0));
+                        terminal_write(tag);
+                        terminal_style_reset();
+                        tag_drawn=1;
+                    }
+                }
             }
 #endif
             if (chip && sub == 0)

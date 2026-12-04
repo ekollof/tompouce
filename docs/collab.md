@@ -43,8 +43,9 @@ and passphrase. The director serves only a passphrase-wrapped blob;
 KDF limits are enforced in the browser and the unwrapping is local.
 
 **See collaborators.** Remote cursors in the focused slot are drawn as
-one-cell blocks in each member's director-assigned color. Selection
-tinting and nick tags are not in this build yet.
+one-cell blocks in each member's director-assigned color; remote
+selections are tinted and the cursor line carries a short nick tag at its
+right edge.
 
 **Safety and limits.** An invite secret is equivalent to a link: anyone
 holding it can join until revoked, expired or exhausted. Links that reach

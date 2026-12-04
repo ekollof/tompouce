@@ -17,6 +17,9 @@ int director_store_active(void);
 void director_store_load_all(void);
 /* Write one room now. Clears dirty on success. */
 int director_store_save(const DirectorRoom *room);
+/* Delete one room file, returning nonzero when it is gone (including a
+   missing file). Without a state directory this is a successful no-op. */
+int director_store_delete(const char *room_id);
 /* Drop one room file (room deleted or reaped). */
 void director_store_drop(const char *room_id);
 /* Sweep hook (1 Hz): flush dirty rooms. */

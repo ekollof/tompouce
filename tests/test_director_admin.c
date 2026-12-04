@@ -27,6 +27,8 @@
 #include <unistd.h>
 static const char ROOM[]="mfrggzdfmztwq2lknnwg23tpoa";
 static const char ROOM2[]="mfrggzdfmztwq2lknnwg23tpom";
+static const char ROOM3[]="mfrggzdfmztwq2lknnwg23tpoq";
+static const char ROOM4[]="mfrggzdfmztwq2lknnwg23tpou";
 static int is_ok(const cJSON *obj) {
     return cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(obj,"ok"));
 }
@@ -158,6 +160,55 @@ static void check_protocol(void) {
     assert(cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(obj,"rooms")));
     cJSON_Delete(obj);
     printf("admin protocol   ok\n");
+}
+static void check_delete(void) {
+    char template[]="/tmp/tompouce-admin-delete-XXXXXX";
+    char *dir=mkdtemp(template);
+    char path[1200], req[256];
+    DirectorRoom *room;
+    uint8_t pk[32];
+    cJSON *obj;
+    assert(dir);
+    assert(director_store_set_dir(dir));
+    room=director_room_create(ROOM3,NULL,1000000u);
+    assert(room);
+    snprintf(path,sizeof(path),"%s/%s.json",dir,ROOM3);
+    assert(director_store_save(room));
+    assert(access(path,F_OK)==0);
+    snprintf(req,sizeof(req),"{\"op\":\"room_delete\",\"room\":\"%s\"}",
+        ROOM3);
+    obj=handle(req);
+    assert(obj && is_ok(obj));
+    cJSON_Delete(obj);
+    assert(director_room_find(ROOM3)==NULL);
+    assert(access(path,F_OK)!=0);
+    /* A configured lobby cannot be deleted from the admin socket. */
+    snprintf(req,sizeof(req),"{\"op\":\"room_delete\",\"room\":\"%s\"}",
+        ROOM);
+    obj=handle(req);
+    assert(obj && !strcmp(error_code(obj),"lobby_room"));
+    cJSON_Delete(obj);
+    /* Never destroy a room with a live member. */
+    room=director_room_create(ROOM4,NULL,1000000u);
+    assert(room);
+    memset(pk,3,sizeof(pk));
+    assert(director_member_add(room,pk,0,900000u));
+    snprintf(req,sizeof(req),"{\"op\":\"room_delete\",\"room\":\"%s\"}",
+        ROOM4);
+    obj=handle(req);
+    assert(obj && !strcmp(error_code(obj),"room_not_empty"));
+    cJSON_Delete(obj);
+    assert(director_room_find(ROOM4)!=NULL);
+    /* Missing and malformed room ids fail closed. */
+    snprintf(req,sizeof(req),"{\"op\":\"room_delete\",\"room\":\"%s\"}",
+        "mfrggzdfmztwq2lknnwg23tpoy");
+    obj=handle(req);
+    assert(obj && !strcmp(error_code(obj),"no_room"));
+    cJSON_Delete(obj);
+    obj=handle("{\"op\":\"room_delete\",\"room\":\"short\"}");
+    assert(obj && !strcmp(error_code(obj),"bad_room"));
+    cJSON_Delete(obj);
+    printf("admin delete     ok\n");
 }
 static int free_port(int base) {
     int attempt;
@@ -325,6 +376,42 @@ static int run_ctl(const char *binary, const char *sock, const char *command,
     out[used<cap?used:cap-1]=0;
     return WIFEXITED(status) && WEXITSTATUS(status)==0;
 }
+static int run_ctl_room(const char *binary, const char *sock,
+    const char *command, const char *room, char *out, size_t cap) {
+    int pipefd[2];
+    pid_t pid;
+    size_t used=0;
+    int status=0;
+    assert(pipe(pipefd)==0);
+    pid=fork();
+    assert(pid>=0);
+    if (pid==0) {
+        close(pipefd[0]);
+        assert(dup2(pipefd[1],STDOUT_FILENO)>=0);
+        close(pipefd[1]);
+        execl(binary,binary,"--socket",sock,command,"--room",room,
+            (char *)NULL);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    for (;;) {
+        char chunk[1024];
+        ssize_t got=read(pipefd[0],chunk,sizeof(chunk));
+        if (got<0) {
+            if (errno==EINTR) continue;
+            break;
+        }
+        if (!got) break;
+        if (used+(size_t)got<cap) {
+            memcpy(out+used,chunk,(size_t)got);
+            used+=(size_t)got;
+        }
+    }
+    close(pipefd[0]);
+    assert(waitpid(pid,&status,0)==pid);
+    out[used<cap?used:cap-1]=0;
+    return WIFEXITED(status) && WEXITSTATUS(status)==0;
+}
 static void check_live(void) {
     const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
     const char *ctl=getenv("TOMPOUCE_DIRECTORCTL_BIN");
@@ -425,6 +512,13 @@ static void check_live(void) {
         assert(cJSON_IsArray(bans) && cJSON_GetArraySize(bans)==0);
         cJSON_Delete(file);
     }
+    assert(run_ctl_room(ctl,sockpath,"delete",ROOM2,out,sizeof(out)));
+    assert(strstr(out,"deleted "));
+    {
+        char path[1200];
+        snprintf(path,sizeof(path),"%s/%s.json",statedir,ROOM2);
+        assert(access(path,F_OK)!=0);
+    }
     assert(http_get(port,"/debug/rooms",out,sizeof(out),&status));
     assert(status==404 && !strstr(out,"\"rooms\":["));
     kill(pid,SIGTERM);
@@ -472,6 +566,7 @@ int main(void) {
     check_census_empty();
     check_census_lobby();
     check_protocol();
+    check_delete();
     check_live();
     check_path_refusal();
     printf("director admin ok\n");

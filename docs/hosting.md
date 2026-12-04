@@ -502,6 +502,7 @@ tompouce-directorctl rooms
 tompouce-directorctl rooms --json
 tompouce-directorctl bans --room <room-id>
 tompouce-directorctl unban --room <room-id> --pk <base64-public-key>
+tompouce-directorctl delete --room <room-id>
 tompouce-directorctl health
 ```
 
@@ -518,7 +519,9 @@ rekey epoch at which they expire). `unban` removes one matching ban and
 persists immediately when a state directory is configured; a failed save
 is reported and the in-memory change is reverted. Unbanning does not
 admit the member: they still need an owner or invite proof to join.
-`health` is a liveness stub.
+`delete` removes an empty, non-lobby room and its state file immediately;
+it refuses rooms with live members and configured lobbies. `health` is a
+liveness stub.
 
 The protocol is one newline-delimited JSON request per connection; there
 is no token, HTTP or TCP surface. The public listener continues to 404

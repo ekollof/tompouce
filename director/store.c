@@ -454,11 +454,15 @@ done:
     cJSON_Delete(bans);
     return ok;
 }
-void director_store_drop(const char *room_id) {
+int director_store_delete(const char *room_id) {
     char path[2048];
-    if (!store_dir[0] || !store_room_ok(room_id)) return;
+    if (!store_room_ok(room_id)) return 0;
+    if (!store_dir[0]) return 1;
     store_path(path,sizeof(path),room_id,0);
-    unlink(path);
+    return unlink(path)==0 || errno==ENOENT;
+}
+void director_store_drop(const char *room_id) {
+    (void)director_store_delete(room_id);
 }
 /* Load helpers: strict validation, skip-and-warn on any error. All
    integer fields are range-checked before conversion (never cast an

@@ -18,6 +18,7 @@ static void usage(FILE *out, const char *program) {
         "  rooms [--json]                      live room census\n"
         "  bans --room ID [--json]             list bans for one room\n"
         "  unban --room ID --pk BASE64         remove one ban\n"
+        "  delete --room ID                    delete an empty non-lobby room\n"
         "\n"
         "The socket defaults to $TOMPOUCE_DIRECTOR_SOCKET, then the\n"
         "platform state directory (%s on this build), then\n"
@@ -286,6 +287,13 @@ static int cmd_unban(const char *socket_path, const char *room,
     cJSON_Delete(resp);
     return 0;
 }
+static int cmd_delete(const char *socket_path, const char *room) {
+    cJSON *resp=call_op(socket_path,"room_delete",room,NULL);
+    if (!resp) return 1;
+    printf("deleted %s\n",room);
+    cJSON_Delete(resp);
+    return 0;
+}
 int main(int argc, char **argv) {
     const char *socket_path=NULL;
     const char *command=NULL;
@@ -349,6 +357,13 @@ int main(int argc, char **argv) {
             return 2;
         }
         return cmd_unban(socket_path,room,pk);
+    }
+    if (!strcmp(command,"delete")) {
+        if (!room) {
+            fprintf(stderr,"tompouce-directorctl: delete needs --room\n");
+            return 2;
+        }
+        return cmd_delete(socket_path,room);
     }
     usage(stderr,argv[0]);
     return 2;

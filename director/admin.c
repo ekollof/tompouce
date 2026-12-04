@@ -182,6 +182,28 @@ static cJSON *admin_unban(DirectorRoom *room, const uint8_t pk[CCR_PK_BYTES]) {
     }
     return resp;
 }
+/* Explicit cleanup for an empty, non-lobby room. Refuse live rooms so a
+   session can never outlive the DirectorRoom it points at. */
+static cJSON *admin_room_delete(DirectorRoom *room) {
+    char id[27];
+    unsigned i;
+    cJSON *resp;
+    if (room->is_lobby) return admin_error("lobby_room");
+    for (i=0;i<DIRECTOR_MEMBERS_MAX;i++)
+        if (room->members[i].used) return admin_error("room_not_empty");
+    memcpy(id,room->id,sizeof(id));
+    if (!director_store_delete(id)) return admin_error("delete_failed");
+    director_room_destroy(room);
+    resp=cJSON_CreateObject();
+    if (!resp) return admin_error("out_of_memory");
+    if (!cJSON_AddBoolToObject(resp,"ok",1) ||
+        !cJSON_AddStringToObject(resp,"room",id) ||
+        !cJSON_AddBoolToObject(resp,"deleted",1)) {
+        cJSON_Delete(resp);
+        return admin_error("out_of_memory");
+    }
+    return resp;
+}
 char *director_admin_handle(const char *request) {
     cJSON *req=NULL, *resp=NULL;
     const cJSON *op, *room_arg, *pk_arg;
@@ -209,7 +231,8 @@ char *director_admin_handle(const char *request) {
             }
         }
     } else if (!strcmp(op->valuestring,"bans") ||
-        !strcmp(op->valuestring,"unban")) {
+        !strcmp(op->valuestring,"unban") ||
+        !strcmp(op->valuestring,"room_delete")) {
         room_arg=cJSON_GetObjectItemCaseSensitive(req,"room");
         if (!cJSON_IsString(room_arg) ||
             !admin_room_id_ok(room_arg->valuestring)) {
@@ -220,6 +243,8 @@ char *director_admin_handle(const char *request) {
                 resp=admin_error("no_room");
             } else if (!strcmp(op->valuestring,"bans")) {
                 resp=admin_bans(room);
+            } else if (!strcmp(op->valuestring,"room_delete")) {
+                resp=admin_room_delete(room);
             } else {
                 uint8_t pk[CCR_PK_BYTES];
                 size_t outlen=0;

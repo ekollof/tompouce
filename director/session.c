@@ -456,6 +456,13 @@ static void auth_success(DirectorSession *s, DirectorRoom *room,
                 director_member_role_name(member));
     }
 }
+static int room_banned(const DirectorRoom *room, const uint8_t pk[32]) {
+    unsigned i;
+    if (!room || !pk) return 0;
+    for (i=0;i<room->banned_n;i++)
+        if (!memcmp(room->banned_pk[i],pk,CCR_PK_BYTES)) return 1;
+    return 0;
+}
 static void handle_auth(DirectorSession *s, const CpMsg *msg,
     const DirectorConfig *config) {
     const void *obj=msg->owned;
@@ -480,6 +487,10 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
         return;
     }
     room=director_room_find(room_id);
+    if (room_banned(room,pk)) {
+        send_error(s,CP_E_BANNED,"member is banned",msg->has_id,msg->id);
+        return;
+    }
     if (room ? room->is_lobby : director_room_is_lobby_id(room_id)) {
         /* Public lobby (§18.4): no owner, no invite, no proof. Anyone
            with a valid signature joins as a plain editor. Lobbies are
@@ -885,6 +896,8 @@ static void add_member_cert(cJSON *entry, const DirectorMember *m) {
     }
     cJSON_AddItemToObject(entry,"cert",cert);
 }
+static cJSON *rekey_object(const CcrRekeyEntry *entries, size_t n,
+    uint16_t epoch, const uint8_t osig[64]);
 static void build_clock(cJSON *obj, const DirectorRoom *room) {
     cJSON *epoch=cJSON_CreateObject();
     cJSON *clock=cJSON_CreateObject();
@@ -1049,6 +1062,12 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
             if (clock) cJSON_AddItemToObject(out,"clock",(cJSON *)clock);
         }
         cJSON_Delete(clock_holder);
+    }
+    if (room->pending_rekey.used) {
+        cJSON *pr=rekey_object(room->pending_rekey.entries,
+            room->pending_rekey.n,room->pending_rekey.epoch,
+            room->pending_rekey.osig);
+        if (pr) cJSON_AddItemToObject(out,"pending_rekey",pr);
     }
     text=json_print(out);
     if (!text) return;
@@ -2303,44 +2322,142 @@ static void handle_rekey(DirectorSession *s, const CpMsg *msg) {
         snapshot_maybe_request(s->room,i,director_now_us());
     send_ack(s,msg->has_id?msg->id:0);
 }
-static int rekey_send(struct lws *wsi, DirectorRoom *room, uint16_t epoch,
-    const CcrRekeyEntry *entries, size_t n, const uint8_t osig[64]) {
+static cJSON *rekey_object(const CcrRekeyEntry *entries, size_t n,
+    uint16_t epoch, const uint8_t osig[64]) {
     cJSON *out=cJSON_CreateObject(), *array=cJSON_CreateArray();
     char b64[CCR_REKEY_SEALED_BYTES*2], sig[128];
-    char *text;
     size_t i;
-    if (!out || !array) {
-        cJSON_Delete(out);
-        cJSON_Delete(array);
-        return 0;
-    }
-    cJSON_AddStringToObject(out,"t","rekey");
-    cJSON_AddNumberToObject(out,"epoch",(double)epoch);
+    if (!out || !array) goto fail;
+    if (!cJSON_AddNumberToObject(out,"epoch",(double)epoch)) goto fail;
     for (i=0;i<n;i++) {
         cJSON *item=cJSON_CreateObject();
         if (!item || cp_b64_encode(entries[i].sealed,entries[i].len,
                 b64,sizeof(b64))==0) {
             cJSON_Delete(item);
-            cJSON_Delete(out);
-            return 0;
+            goto fail;
         }
-        cJSON_AddNumberToObject(item,"member",(double)entries[i].member);
-        cJSON_AddStringToObject(item,"sealed",b64);
-        cJSON_AddItemToArray(array,item);
+        if (!cJSON_AddNumberToObject(item,"member",
+                (double)entries[i].member) ||
+            !cJSON_AddStringToObject(item,"sealed",b64) ||
+            !cJSON_AddItemToArray(array,item)) {
+            cJSON_Delete(item);
+            goto fail;
+        }
     }
-    cJSON_AddItemToObject(out,"entries",array);
-    if (cp_b64_encode(osig,64,sig,sizeof(sig))==0) {
+    if (!cJSON_AddItemToObject(out,"entries",array)) goto fail;
+    array=NULL;
+    if (cp_b64_encode(osig,64,sig,sizeof(sig))==0 ||
+        !cJSON_AddStringToObject(out,"osig",sig)) goto fail;
+    return out;
+fail:
+    cJSON_Delete(array);
+    cJSON_Delete(out);
+    return NULL;
+}
+static int rekey_send(struct lws *wsi, DirectorRoom *room, uint16_t epoch,
+    const CcrRekeyEntry *entries, size_t n, const uint8_t osig[64]) {
+    cJSON *out=rekey_object(entries,n,epoch,osig);
+    char *text;
+    (void)wsi;
+    if (!out) return 0;
+    if (!cJSON_AddStringToObject(out,"t","rekey")) {
         cJSON_Delete(out);
         return 0;
     }
-    cJSON_AddStringToObject(out,"osig",sig);
-    text=cJSON_PrintUnformatted(out);
-    cJSON_Delete(out);
+    text=json_print(out);
     if (!text) return 0;
     director_broadcast_text(room,NULL,text,strlen(text));
     free(text);
-    (void)wsi;
     return 1;
+}
+static void handle_member_kick(DirectorSession *s, const CpMsg *msg,
+    int ban) {
+    const void *obj=msg->owned;
+    uint32_t id=0;
+    uint8_t sig[CCR_SIG_BYTES];
+    char pk_b64[64], sig_b64[128];
+    size_t outlen=0;
+    DirectorMember *target;
+    DirectorSession *peer=NULL;
+    cJSON *out;
+    char *text;
+    uint16_t epoch_next;
+    unsigned i;
+    if (!s->member->is_owner) {
+        send_error(s,CP_E_PERM,"owner only",msg->has_id,msg->id);
+        return;
+    }
+    if (!cp_get_u32(obj,"member",&id) || !id ||
+        !cp_get_b64(obj,"kcert",sig,sizeof(sig),&outlen) ||
+        outlen!=sizeof(sig)) {
+        send_error(s,CP_E_SCHEMA,"member and kcert required",msg->has_id,
+            msg->id);
+        return;
+    }
+    target=director_member_by_id(s->room,id);
+    if (!target || target==s->member || target->is_owner) {
+        send_error(s,CP_E_NOT_FOUND,"member not found",msg->has_id,msg->id);
+        return;
+    }
+    if (s->room->key_epoch>=65535) {
+        send_error(s,CP_E_EPOCH,"epoch exhausted",msg->has_id,msg->id);
+        return;
+    }
+    epoch_next=(uint16_t)(s->room->key_epoch+1);
+    if (!ccr_kick_verify(s->room->opk,s->room->id,target->pk,epoch_next,sig)) {
+        send_error(s,CP_E_AUTH,"bad kick certificate",msg->has_id,msg->id);
+        return;
+    }
+    if (ban) {
+        if (s->room->banned_n>=DIRECTOR_MEMBERS_MAX) {
+            send_error(s,CP_E_ROOM_FULL,"ban list full",msg->has_id,msg->id);
+            return;
+        }
+        for (i=0;i<s->room->banned_n;i++)
+            if (!memcmp(s->room->banned_pk[i],target->pk,CCR_PK_BYTES))
+                break;
+        if (i==s->room->banned_n) {
+            memcpy(s->room->banned_pk[i],target->pk,CCR_PK_BYTES);
+            s->room->banned_n++;
+        }
+    }
+    out=cJSON_CreateObject();
+    if (!out) return;
+    cp_b64_encode(target->pk,sizeof(target->pk),pk_b64,sizeof(pk_b64));
+    cp_b64_encode(sig,sizeof(sig),sig_b64,sizeof(sig_b64));
+    if (!cJSON_AddStringToObject(out,"t","member_kicked") ||
+        !cJSON_AddNumberToObject(out,"member",(double)id) ||
+        !cJSON_AddStringToObject(out,"pk",pk_b64) ||
+        !cJSON_AddStringToObject(out,"kcert",sig_b64) ||
+        !cJSON_AddNumberToObject(out,"epoch_next",(double)epoch_next)) {
+        cJSON_Delete(out);
+        return;
+    }
+    text=json_print(out);
+    if (!text) return;
+    for (i=0;i<DIRECTOR_SESSIONS_MAX;i++)
+        if (sessions[i] && sessions[i]->member==target) {
+            peer=sessions[i];
+            break;
+        }
+    director_broadcast_text(s->room,peer,text,strlen(text));
+    free(text);
+    if (peer) {
+        cJSON *kick=cJSON_CreateObject();
+        if (kick) {
+            cJSON_AddStringToObject(kick,"t","kicked");
+            cJSON_AddBoolToObject(kick,"ban",ban?1:0);
+            char *note=json_print(kick);
+            if (note) {
+                director_session_send(peer,note,strlen(note));
+                free(note);
+            }
+        }
+        close_with(peer,ban?4003:4001,"kicked");
+    }
+    director_member_remove(s->room,target);
+    s->room->dirty=1;
+    send_ack(s,msg->has_id?msg->id:0);
 }
 /* --- dispatcher --- */
 static int is_client_type(CpType type) {
@@ -2504,12 +2621,7 @@ static void dispatch_control(DirectorSession *s, const CpMsg *msg,
         handle_invite_revoke(s,msg);
         break;
     case CP_T_MEMBER_KICK: case CP_T_MEMBER_BAN:
-        if (!s->member->is_owner) {
-            send_error(s,CP_E_PERM,"owner only",msg->has_id,msg->id);
-            break;
-        }
-        send_error(s,CP_E_INTERNAL,"kick/ban phase 2",msg->has_id,
-            msg->id);
+        handle_member_kick(s,msg,msg->type==CP_T_MEMBER_BAN);
         break;
     case CP_T_REKEY:
         handle_rekey(s,msg);

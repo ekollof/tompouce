@@ -237,6 +237,8 @@ int collab_poll(int timeout_ms);
 uint64_t collab_last_eval_seq(void);
 uint32_t collab_self_id(void);
 int collab_member_count(void);
+/* 1 while a member is present in the live roster (not left or kicked). */
+int collab_member_present(uint32_t id);
 /* Room at_cycle of the last applied eval (0.0 when none). */
 double collab_last_eval_cycle(void);
 /* 1 when the stored bank digest for member differs from ours (0 when
@@ -378,6 +380,10 @@ uint16_t collab_key_epoch(void);
    and broadcasts `rekey`. The local client installs its own envelope
    when the broadcast arrives; pending is true until then. */
 int collab_rotate(char *err, size_t errlen);
+/* Owner-only member removal (§14.6): signs a kick certificate for the
+   target member key and the next key epoch, then asks the director to
+   close their session. Ban also refuses that key at future auth. */
+int collab_kick(uint32_t member, int ban, char *err, size_t errlen);
 int collab_key_rotation_pending(void);
 int collab_solos_off(void);
 /* Room policy from joined/room_updated (§7): lock gate and musical
@@ -679,11 +685,16 @@ static inline uint16_t collab_key_epoch(void) { return 0; }
 static inline int collab_rotate(char *err, size_t errlen) {
     (void)err; (void)errlen; return 0;
 }
+static inline int collab_kick(uint32_t member, int ban, char *err,
+    size_t errlen) {
+    (void)member; (void)ban; (void)err; (void)errlen; return 0;
+}
 static inline int collab_key_rotation_pending(void) { return 0; }
 static inline int collab_solos_off(void) { return 0; }
 static inline int collab_member_ids(uint32_t *out, int cap) {
     (void)out; (void)cap; return 0;
 }
+static inline int collab_member_present(uint32_t id) { (void)id; return 0; }
 static inline int collab_room_slots(int *out, int cap) {
     (void)out; (void)cap; return 0;
 }

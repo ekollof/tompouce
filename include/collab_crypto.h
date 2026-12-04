@@ -189,6 +189,14 @@ int ccr_rekey_seal(const uint8_t room_key[CCR_KEY_BYTES],
 int ccr_rekey_open(const uint8_t sk[CCR_SK_BYTES],
     const uint8_t sealed[CCR_REKEY_SEALED_BYTES],
     uint8_t out[CCR_KEY_BYTES]);
+/* Kick certificate (§14.6): Ed25519 signature by the owner over
+   "tpc-kick-v1" ‖ room(16 raw bytes) ‖ member_pk ‖ epoch_next(u16 BE). */
+int ccr_kick_sign(const uint8_t osk[CCR_SK_BYTES], const char *room_id,
+    const uint8_t pk[CCR_PK_BYTES], uint16_t epoch_next,
+    uint8_t sig[CCR_SIG_BYTES]);
+int ccr_kick_verify(const uint8_t opk[CCR_PK_BYTES], const char *room_id,
+    const uint8_t pk[CCR_PK_BYTES], uint16_t epoch_next,
+    const uint8_t sig[CCR_SIG_BYTES]);
 int ccr_tempo_grant_sign(const uint8_t osk[CCR_SK_BYTES], const char *room_id,
     const uint8_t *pks, size_t n, uint8_t sig[CCR_SIG_BYTES]);
 int ccr_tempo_grant_verify(const uint8_t opk[CCR_PK_BYTES],

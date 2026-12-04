@@ -27,6 +27,7 @@
 #include <poll.h>
 #include "tui_terminal.h"
 #include <string.h>
+#include <strings.h>
 #include <ctype.h>
 #include <dirent.h>
 #include <unistd.h>
@@ -5462,11 +5463,35 @@ static void collab_status_console(void) {
         if (count>0) log_console("Jam: allow hydra");
     }
 }
+static int collab_member_from_arg(const char *arg, uint32_t *out) {
+    char *end=NULL;
+    unsigned long value;
+    uint32_t ids[16];
+    int n, i;
+    if (!arg || !*arg || !out) return 0;
+    if (isdigit((unsigned char)*arg)) {
+        value=strtoul(arg,&end,10);
+        if (*end || !value || value>0xffffffffUL) return 0;
+        *out=(uint32_t)value;
+        return collab_member_present(*out);
+    }
+    n=collab_member_ids(ids,16);
+    for (i=0;i<n;i++) {
+        char nick[64];
+        if (collab_member_present(ids[i]) &&
+            collab_member_nick(ids[i],nick,sizeof(nick)) &&
+            !strcasecmp(nick,arg)) {
+            *out=ids[i];
+            return 1;
+        }
+    }
+    return 0;
+}
 static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
     if (!sub) {
-        log_console("usage: /collab status|join <link>|host [name]|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
+        log_console("usage: /collab status|join <link>|host [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
         return;
     }
     if (!strcmp(sub,"status")) {
@@ -5523,6 +5548,23 @@ static void collab_command(char *save) {
                     collab_room_id());
             }
         } else log_console("host failed: %s",err[0]?err:"no reason");
+        return;
+    }
+    if (!strcmp(sub,"kick") || !strcmp(sub,"ban")) {
+        char *who=strtok_r(NULL," \t",&save);
+        uint32_t member=0;
+        int ban=!strcmp(sub,"ban");
+        if (!who || strtok_r(NULL," \t",&save) ||
+            !collab_member_from_arg(who,&member)) {
+            log_console("usage: /collab %s <member-id|nick>",sub);
+            return;
+        }
+        if (collab_kick(member,ban,err,sizeof(err))) {
+            snprintf(status_msg,sizeof(status_msg),"%s %u",
+                ban?"banned":"kicked",member);
+            log_console("Jam: %s member %u (rotate the room key now)",
+                ban?"banned":"kicked",member);
+        } else log_console("%s failed: %s",sub,err[0]?err:"no reason");
         return;
     }
     if (!strcmp(sub,"leave")) {
@@ -5996,7 +6038,7 @@ static void collab_command(char *save) {
         else log_console("lock failed: %s",err[0]?err:"no reason");
         return;
     }
-    log_console("usage: /collab status|join <link>|host [name]|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
+    log_console("usage: /collab status|join <link>|host [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
 }
 #endif
 

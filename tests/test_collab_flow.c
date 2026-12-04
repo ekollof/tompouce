@@ -4174,6 +4174,22 @@ int main(void) {
         fprintf(stderr,"flow: rotate ok (epoch %u -> %d)\n",
             (unsigned)before,epoch);
     }
+    /* Owner kick (§14.6): the target gets `kicked`, remaining members get
+       a verified `member_kicked` and drop the member from their roster. */
+    {
+        int tries;
+        const cJSON *ban;
+        CHECK(collab_member_present(2),"bob present before kick");
+        CHECK(collab_kick(2,0,err,sizeof(err)),err);
+        msg=RAW_EXPECT(&bob,"kicked",10000);
+        ban=cJSON_GetObjectItemCaseSensitive(msg,"ban");
+        CHECK(cJSON_IsFalse(ban) || !ban,"kicked is not a ban");
+        cJSON_Delete(msg);
+        for (tries=0;tries<50 && collab_member_present(2);tries++)
+            CHECK(collab_poll(2000)>=0,"kick roster poll");
+        CHECK(!collab_member_present(2),"bob removed from roster");
+        fprintf(stderr,"flow: kick ok\n");
+    }
     /* Room id generation: shape-checked, distinct, valid. */
     {
         char id1[27], id2[27];

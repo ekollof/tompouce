@@ -616,6 +616,20 @@ static void test_rekey(void) {
     assert(!ccr_rekey_open(sk,wrong,opened));
     puts("crypto rekey ok");
 }
+static void test_kick_cert(void) {
+    uint8_t osk[64], opk[32], other_opk[32], other_osk[64];
+    uint8_t pk[32], sk[64], sig[64];
+    assert(ccr_owner_generate(osk,opk));
+    assert(ccr_owner_generate(other_osk,other_opk));
+    assert(crypto_sign_seed_keypair(pk,sk,master_seed)==0);
+    assert(ccr_kick_sign(osk,room_id,pk,9,sig));
+    assert(ccr_kick_verify(opk,room_id,pk,9,sig));
+    assert(!ccr_kick_verify(other_opk,room_id,pk,9,sig));
+    assert(!ccr_kick_verify(opk,room_id,pk,8,sig));
+    pk[0]^=1;
+    assert(!ccr_kick_verify(opk,room_id,pk,9,sig));
+    puts("crypto kick ok");
+}
 static void test_tempo_grants(void) {
     uint8_t osk[64], opk[32], sig[64], bad[64];
     uint8_t pks[2][32], sk2[64];
@@ -772,6 +786,7 @@ int main(void) {
     test_owner_keys();
     test_invites();
     test_rekey();
+    test_kick_cert();
     test_tempo_grants();
     if (getenv("TOMPOUCE_CRYPTO_VECTORS")) dump_vectors();
     puts("collab crypto ok");

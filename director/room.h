@@ -171,6 +171,10 @@ typedef struct {
     int is_lobby;
     DirectorInvite invites[DIRECTOR_INVITES_MAX];
     DirectorPendingRekey pending_rekey;
+    /* Banned member keys for this room (§14.6). Bounded in memory; a
+       restart clears them until durable policy lands. */
+    uint8_t banned_pk[DIRECTOR_MEMBERS_MAX][CCR_PK_BYTES];
+    unsigned banned_n;
     uint64_t created_us;
     /* Room policy (room_update, owner only). Quantum [0,1] means live. */
     uint64_t quantum_num;

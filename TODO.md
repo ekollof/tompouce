@@ -1668,8 +1668,11 @@ green, docs updated. Milestones map to brief §19 phases.
       and asks for fresh snapshots; clients install their envelope,
       clear pending state and show `⚠rotate`. `test_collab_crypto` and
       `test_collab_flow` cover the signature/envelope and epoch flow.
-      Remaining: kick/ban triggers, offline `pending_rekey` delivery on
-      join, 30 s grace enforcement and the rest of the M7 list.)
+      Remaining: 30 s grace enforcement, durable ban list (today it is
+      in-memory per room and cleared on director restart), ban by IP
+      prefix, and the rest of the M7 list. Offline members receive the
+      stored rekey envelope in `joined.pending_rekey` and clear it on
+      `rekey_ack`.)
 - [ ] Public-instance controls: adaptive PoW, quotas, idle expiry, metrics,
       health, log redaction, asset hashes on `/about`.
 - [ ] Config system + store accounting (`store_total_bytes` backstop, unified

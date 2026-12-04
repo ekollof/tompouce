@@ -989,6 +989,45 @@ done:
     sodium_memzero(curve_sk,sizeof(curve_sk));
     return ok;
 }
+static int kick_message(const char *room_id, const uint8_t pk[32],
+    uint16_t epoch_next, uint8_t msg[static 11+16+32+2]) {
+    static const char context[]="tpc-kick-v1";
+    uint8_t room[16];
+    if (!pk || !ccr_room_bytes(room_id,room)) return 0;
+    memcpy(msg,context,sizeof(context)-1);
+    memcpy(msg+sizeof(context)-1,room,sizeof(room));
+    memcpy(msg+sizeof(context)-1+sizeof(room),pk,32);
+    put_u16be(msg+sizeof(context)-1+sizeof(room)+32,epoch_next);
+    return 1;
+}
+int ccr_kick_sign(const uint8_t osk[CCR_SK_BYTES], const char *room_id,
+    const uint8_t pk[CCR_PK_BYTES], uint16_t epoch_next,
+    uint8_t sig[CCR_SIG_BYTES]) {
+    uint8_t msg[11+16+32+2];
+    unsigned long long siglen=0;
+    if (!osk || !sig ||
+        !kick_message(room_id,pk,epoch_next,msg)) return 0;
+    if (crypto_sign_detached(sig,&siglen,msg,sizeof(msg),osk)!=0 ||
+        siglen!=CCR_SIG_BYTES) {
+        sodium_memzero(msg,sizeof(msg));
+        return 0;
+    }
+    sodium_memzero(msg,sizeof(msg));
+    return 1;
+}
+int ccr_kick_verify(const uint8_t opk[CCR_PK_BYTES], const char *room_id,
+    const uint8_t pk[CCR_PK_BYTES], uint16_t epoch_next,
+    const uint8_t sig[CCR_SIG_BYTES]) {
+    uint8_t msg[11+16+32+2];
+    if (!opk || !sig ||
+        !kick_message(room_id,pk,epoch_next,msg)) return 0;
+    if (crypto_sign_verify_detached(sig,msg,sizeof(msg),opk)!=0) {
+        sodium_memzero(msg,sizeof(msg));
+        return 0;
+    }
+    sodium_memzero(msg,sizeof(msg));
+    return 1;
+}
 int ccr_tempo_grant_sign(const uint8_t osk[CCR_SK_BYTES], const char *room_id,
     const uint8_t *pks, size_t n, uint8_t sig[CCR_SIG_BYTES]) {
     static const char context[]=CCR_TEMPO_GRANT_AD;

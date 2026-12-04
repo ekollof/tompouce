@@ -16,6 +16,9 @@ size_t director_web_metrics(char *out, size_t cap, const char *version,
    to offer named joins. Names are operator config from the same strict
    charset as the id grammar, so no escaping is needed. */
 size_t director_web_lobbies(char *out, size_t cap);
+/* Public release-integrity page: version and SHA-256 of each embedded
+   Jam web asset. */
+size_t director_web_about(char *out, size_t cap);
 int director_web_http(struct lws *wsi, enum lws_callback_reasons reason,
     void *in, size_t len);
 #endif

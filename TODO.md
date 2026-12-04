@@ -1675,10 +1675,10 @@ green, docs updated. Milestones map to brief §19 phases.
       relayed but not persisted. Remaining: ban by IP prefix and the rest
       of the M7 list.)
 - [ ] Public-instance controls: adaptive 16/18/20-bit PoW, `POST /v1/rooms`,
-      `--trust-proxy` per-prefix buckets (30 PoW/min, 5 creations/day) and
-      the 20-active-rooms-per-prefix cap are now implemented. Log
-      redaction and asset hashes on `/about` remain; idle expiry, metrics
-      and health already exist.
+      `--trust-proxy` per-prefix buckets (30 PoW/min, 5 creations/day), the
+      20-active-rooms-per-prefix cap and `/about` asset hashes are now
+      implemented. Log redaction remains; idle expiry, metrics and health
+      already exist.
 - [ ] Config system + store accounting (`store_total_bytes` backstop, unified
       `room_creation`), `rc.d` + systemd units, SIGHUP reload, director
       load-shedding, container build.

@@ -3234,8 +3234,9 @@ Notes that stay here because they constrain the deployment:
   treating every proxied client as loopback. The 20-active-rooms-per-
   prefix cap is enforced for `POST /v1/rooms` under `--trust-proxy`; the
   creator prefix is persisted and released on deletion or idle expiry.
-  IP-based moderation, log redaction and `/about` asset hashes remain
-  open.
+  The director's `/about` page lists the version and SHA-256 of every
+  embedded Jam asset; add `/about` to the proxy (or use `/j/about`).
+  IP-based moderation and log redaction remain open.
 
 **Quotas and abuse controls** (`director.public.conf.example`, public
 overrides of the §18.3 self-hosted defaults above):

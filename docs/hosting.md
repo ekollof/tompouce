@@ -79,6 +79,7 @@ set/remove rules keep applying to all traffic:
     match request path "/v1" forward to <director>
     match request path "/healthz" forward to <director>
     match request path "/metrics" forward to <director>
+    match request path "/about" forward to <director>
 ```
 
 Path matching ignores the query string but is case-sensitive; anything else
@@ -229,6 +230,9 @@ curl -s http://127.0.0.1:7420/healthz
 # only, no ids or names. (`/metrics` serves the same aggregates as
 # Prometheus text; eval rate, store bytes and event-loop lag stay
 # Phase 6.)
+curl -s http://127.0.0.1:7420/about
+# Version and SHA-256 of every embedded Jam asset. `/j/about` serves the
+# same page through the existing `/j/*` proxy rule.
 ```
 
 There is no config-file system yet (TODO): the director is configured

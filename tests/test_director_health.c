@@ -59,6 +59,21 @@ int main(void) {
         out=NULL;
         assert(!web_route("/v1/lobbies",&out) && !out);
     }
+    /* Release-integrity page: version and one SHA-256 per embedded asset. */
+    {
+        char about[8192];
+        size_t an=director_web_about(about,sizeof(about));
+        assert(an>0 && an<sizeof(about));
+        assert(about[an]==0);
+        assert(strstr(about,"Version " DIRECTOR_VERSION));
+        assert(strstr(about,"/j/dist/join.html"));
+        assert(strstr(about,"/j/dist/qr.js"));
+        assert(strstr(about,"/j/dist/licenses.txt"));
+        assert(strstr(about,"SHA-256"));
+        assert(!strstr(about,"<script"));
+        assert(director_web_about(about,511)==0);
+        assert(director_web_about(NULL,sizeof(about))==0);
+    }
     /* Metrics formatter: exact shape, all six kinds, no ids or names. */
     {
         char mbody[2048];

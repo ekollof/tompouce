@@ -105,6 +105,25 @@ def parse_admin_socket(value, state):
     return path
 
 
+def install_director_binaries(binary, ctl_binary, built, built_ctl):
+    """Install both director binaries, replacing regular files from a
+    previous install atomically. Do not delete them first: a running
+    service keeps the old inode until it is restarted. Symlinks and
+    non-regular targets still fail closed before either write."""
+    targets = (Path(binary), Path(ctl_binary))
+    sources = (Path(built), Path(built_ctl))
+    if not all(source.is_file() and not source.is_symlink() for source in sources):
+        raise ValueError('director build did not produce both binaries')
+    for target in targets:
+        directory(target.parent)
+        if target.is_symlink():
+            raise ValueError(f'refusing linked output: {target}')
+        if target.exists() and not target.is_file():
+            raise ValueError(f'not a regular file: {target}')
+    for target, source in zip(targets, sources):
+        atomic_bytes(target, source.read_bytes(), 0o755)
+
+
 def parse_lobbies(flags):
     """Split --lobby NAME=ID / ID entries, validating both halves."""
     parsed = []
@@ -730,9 +749,6 @@ def run_director(args, parser, prefix):
     print('Docs: docs/hosting.md section 4 (setup), sections 5-7 (proxy), section 8 (verification)')
     if args.dry_run:
         return 0
-    for target in (binary, ctl_binary):
-        if target.exists() and not target.is_symlink():
-            raise ValueError(f'{target} already exists as a regular file; move it before installing')
     if family:
         privilege = [] if os.geteuid() == 0 else ['sudo']
         if privilege and not shutil.which('sudo'):
@@ -755,12 +771,8 @@ def run_director(args, parser, prefix):
         run(['cmake', '--build', str(build), '--parallel', str(args.jobs), '--target', 'tompouce-director', 'tompouce-directorctl'], env=environment)
         built = build / 'tompouce-director'
         built_ctl = build / 'tompouce-directorctl'
-        if not built.is_file() or not built_ctl.is_file():
-            raise ValueError('director build did not produce both binaries')
         run([str(built), '--version'])
-        directory(binary.parent)
-        atomic_bytes(binary, built.read_bytes(), 0o755)
-        atomic_bytes(ctl_binary, built_ctl.read_bytes(), 0o755)
+        install_director_binaries(binary, ctl_binary, built, built_ctl)
     mapping = {'@BIN@': str(binary), '@LISTEN@': args.listen, '@STATE_DIR@': str(state), '@SERVICE_USER@': user,
                '@LOBBY_ARGS@': lobby_args, '@ADMIN_ARGS@': admin_args}
     rendered = {}

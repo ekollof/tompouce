@@ -377,6 +377,38 @@ class InstallerTest(unittest.TestCase):
                 result = subprocess.run(base + extra, capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0, extra)
 
+    def test_director_binaries_replace_existing(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            built = root / 'built-director'
+            built_ctl = root / 'built-ctl'
+            built.write_bytes(b'new director')
+            built_ctl.write_bytes(b'new client')
+            target = root / 'bin' / 'tompouce-director'
+            ctl = root / 'bin' / 'tompouce-directorctl'
+            target.parent.mkdir()
+            target.write_bytes(b'old director')
+            ctl.write_bytes(b'old client')
+            installer.install_director_binaries(target, ctl, built, built_ctl)
+            self.assertEqual(target.read_bytes(), b'new director')
+            self.assertEqual(ctl.read_bytes(), b'new client')
+            self.assertEqual(target.stat().st_mode & 0o777, 0o755)
+            self.assertEqual(ctl.stat().st_mode & 0o777, 0o755)
+            # A linked or non-regular target fails before either write.
+            target.unlink()
+            target.symlink_to(root / 'elsewhere')
+            ctl.write_bytes(b'unchanged')
+            with self.assertRaises(ValueError):
+                installer.install_director_binaries(target, ctl, built, built_ctl)
+            self.assertTrue(target.is_symlink())
+            self.assertEqual(ctl.read_bytes(), b'unchanged')
+            target.unlink()
+            target.mkdir()
+            with self.assertRaises(ValueError):
+                installer.install_director_binaries(target, ctl, built, built_ctl)
+            self.assertTrue(target.is_dir())
+            self.assertEqual(ctl.read_bytes(), b'unchanged')
+
     def test_director_templates_render(self):
         root = Path(__file__).resolve().parents[1] / 'packaging/director'
         mapping = {'@BIN@': '/usr/local/bin/tompouce-director', '@LISTEN@': '127.0.0.1:7420',

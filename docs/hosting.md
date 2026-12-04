@@ -147,6 +147,11 @@ automatically:
   [--lobby NAME=ID ...] [--lobby-idle SECONDS]
 ```
 
+Re-running the installer is the upgrade path. It replaces both
+`tompouce-director` and `tompouce-directorctl` atomically; do not delete
+the running binaries first. The service keeps using the old inode until
+it is restarted, so a failed upgrade never leaves a missing binary.
+
 `--lobby` is repeatable (max 8) as `NAME=ID` or a bare id (auto-named
 `lobby-N`); `--lobby-idle` sets the empty-room reset timeout. Both are
 baked into the installed service files (systemd `ExecStart`,

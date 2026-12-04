@@ -212,6 +212,15 @@ int director_store_save(const DirectorRoom *room) {
         if (!opk) goto done;
         cJSON_AddItemToObject(root,"opk",opk);
     }
+    if (room->has_creator) {
+        cJSON *creator=store_b64(room->creator_prefix,
+            sizeof(room->creator_prefix));
+        if (!creator) goto done;
+        if (!cJSON_AddItemToObject(root,"creator",creator)) {
+            cJSON_Delete(creator);
+            goto done;
+        }
+    }
     cJSON_AddNumberToObject(root,"key_epoch",(double)room->key_epoch);
     cJSON_AddNumberToObject(root,"eval_seq",(double)room->eval_seq);
     cJSON_AddBoolToObject(root,"lobby",room->is_lobby?1:0);
@@ -534,6 +543,19 @@ static int store_load_room(const char *room_id, const char *path,
         memcpy(room->opk,raw,sizeof(room->opk));
         free(raw);
         room->has_opk=1;
+    }
+    item=cJSON_GetObjectItemCaseSensitive(root,"creator");
+    if (cJSON_IsString(item)) {
+        uint8_t *raw=NULL;
+        size_t outlen=0;
+        if (!store_unb64(item,&raw,&outlen,sizeof(room->creator_prefix)) ||
+            outlen!=sizeof(room->creator_prefix)) {
+            free(raw);
+            goto done;
+        }
+        memcpy(room->creator_prefix,raw,sizeof(room->creator_prefix));
+        free(raw);
+        room->has_creator=1;
     }
     if (!store_get_u64(root,"key_epoch",&v,65536)) goto done;
     room->key_epoch=v;

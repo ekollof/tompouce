@@ -198,6 +198,15 @@ static int refuse_rate(struct lws *wsi) {
     cJSON_Delete(obj);
     return rc;
 }
+static int refuse_quota(struct lws *wsi) {
+    cJSON *obj=cJSON_CreateObject();
+    int rc;
+    if (!obj) return -1;
+    cJSON_AddStringToObject(obj,"error","quota");
+    rc=send_json(wsi,429,obj);
+    cJSON_Delete(obj);
+    return rc;
+}
 static int quota_allows(struct lws *wsi, int kind) {
     DirectorClientAddr addr;
     if (!trust_proxy) return 1;
@@ -498,6 +507,9 @@ static int handle_room_create(struct lws *wsi, const cJSON *body) {
     size_t outlen=0;
     double nv;
     DirectorRoom *room=NULL;
+    DirectorClientAddr client_addr;
+    uint8_t creator_prefix[16];
+    int enforce_prefix=0;
     ApiPow *proof;
     unsigned tries;
     cJSON *reply;
@@ -521,6 +533,15 @@ static int handle_room_create(struct lws *wsi, const cJSON *body) {
     if (!proof) return refuse(wsi);
     if (!quota_allows(wsi,DIRECTOR_QUOTA_ROOM_CREATE))
         return refuse_rate(wsi);
+    if (trust_proxy) {
+        if (!director_client_addr_wsi(wsi,trust_proxy,&client_addr))
+            return refuse(wsi);
+        director_client_prefix(&client_addr,creator_prefix);
+        if (director_room_count_prefix(creator_prefix)>=
+                DIRECTOR_ROOMS_PER_PREFIX_MAX)
+            return refuse_quota(wsi);
+        enforce_prefix=1;
+    }
     proof->used=0;
     for (tries=0;tries<32;tries++) {
         randombytes_buf(raw,sizeof(raw));
@@ -533,6 +554,12 @@ static int handle_room_create(struct lws *wsi, const cJSON *body) {
         }
     }
     if (!room) return refuse(wsi);
+    if (enforce_prefix) {
+        memcpy(room->creator_prefix,creator_prefix,
+            sizeof(room->creator_prefix));
+        room->has_creator=1;
+        room->dirty=1;
+    }
     pow_record_creation_at(director_now_us());
     reply=cJSON_CreateObject();
     if (!reply) return -1;

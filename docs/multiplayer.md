@@ -3232,7 +3232,9 @@ Notes that stay here because they constrain the deployment:
   30/min with burst 30; `POST /v1/rooms` is 5/day with burst 5. Without
   the flag, headers are ignored and the buckets stay off rather than
   treating every proxied client as loopback. The 20-active-rooms-per-
-  prefix cap, adaptive PoW difficulty and IP-based moderation remain
+  prefix cap is enforced for `POST /v1/rooms` under `--trust-proxy`; the
+  creator prefix is persisted and released on deletion or idle expiry.
+  IP-based moderation, log redaction and `/about` asset hashes remain
   open.
 
 **Quotas and abuse controls** (`director.public.conf.example`, public

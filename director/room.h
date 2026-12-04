@@ -12,6 +12,9 @@
 #define DIRECTOR_ROOMS_MAX 512
 #define DIRECTOR_MEMBERS_MAX 16
 #define DIRECTOR_SLOTS_MAX 16
+/* Public-instance cap per /24 or /56 source. Counted live, so deleting
+   or expiring a room releases its slot. */
+#define DIRECTOR_ROOMS_PER_PREFIX_MAX 20
 /* Reap memberless rooms after this long without a connection (section
    18.4 room_idle_days). Until the config system lands this is fixed. */
 #define DIRECTOR_ROOM_IDLE_US ((uint64_t)1209600*1000000u)
@@ -174,6 +177,11 @@ typedef struct {
        Set at startup from --lobby ids (and persisted); never destroyed by
        the memberless-room sweep, only reset. */
     int is_lobby;
+    /* Creator source prefix (/24 IPv4 or /56 IPv6), persisted so restart
+       and reload cannot bypass the active-room cap. Lobbies and rooms
+       created before this field existed have has_creator=0. */
+    uint8_t creator_prefix[16];
+    int has_creator;
     DirectorInvite invites[DIRECTOR_INVITES_MAX];
     DirectorPendingRekey pending_rekey;
     /* Banned or kicked member keys for this room (§14.6). Bounded and
@@ -210,6 +218,8 @@ DirectorRoom *director_room_find(const char *id);
 DirectorRoom *director_room_claim(const char *id);
 /* Table access for resume scans and sweeps. */
 DirectorRoom *director_room_at(unsigned index);
+/* Count live, non-lobby rooms created by this normalized source prefix. */
+unsigned director_room_count_prefix(const uint8_t prefix[16]);
 /* Create on first owner auth: records opk, starts epoch c=0 stopped. */
 DirectorRoom *director_room_create(const char *id, const uint8_t *opk,
     uint64_t now_us);

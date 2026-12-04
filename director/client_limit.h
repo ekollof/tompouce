@@ -17,6 +17,8 @@ int director_client_addr_parse(const char *peer, const char *client_ip,
     const char *forwarded_for, int trust_proxy, DirectorClientAddr *out);
 int director_client_addr_wsi(struct lws *wsi, int trust_proxy,
     DirectorClientAddr *out);
+/* Normalize to the quota prefix: /24 for IPv4, /56 for IPv6. */
+void director_client_prefix(const DirectorClientAddr *addr, uint8_t out[16]);
 /* Per-prefix token buckets: /24 for IPv4, /56 for IPv6. */
 int director_quota_take(const DirectorClientAddr *addr, int kind,
     uint64_t now_us);

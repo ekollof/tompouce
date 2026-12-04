@@ -7477,7 +7477,7 @@ static int collab_public_room_create(char room[27], uint8_t key[32],
     snprintf(url,sizeof(url),"%s/v1/pow",base);
     if (!collab_http_json(url,NULL,&text,&textlen,&status)) {
         if (status==429) {
-            collab_fail(err,errlen,"collab: room creation rate-limited");
+            collab_fail(err,errlen,"collab: room creation quota reached");
         } else {
             collab_fail(err,errlen,
                 "collab: proof-of-work challenge unavailable");
@@ -7551,7 +7551,7 @@ static int collab_public_room_create(char room[27], uint8_t key[32],
     snprintf(url,sizeof(url),"%s/v1/rooms",base);
     if (!collab_http_json(url,post,&text,&textlen,&status)) {
         if (status==429) {
-            collab_fail(err,errlen,"collab: room creation rate-limited");
+            collab_fail(err,errlen,"collab: room creation quota reached");
         } else {
             collab_fail(err,errlen,"collab: room creation refused");
             if (fallback && (status==404 || status==405 ||

@@ -108,7 +108,8 @@ int director_client_addr_wsi(struct lws *wsi, int trust_proxy,
     return director_client_addr_parse(peer,client_ip,forwarded,trust_proxy,
         out);
 }
-static void quota_prefix(const DirectorClientAddr *addr, uint8_t out[16]) {
+void director_client_prefix(const DirectorClientAddr *addr, uint8_t out[16]) {
+    if (!addr || !out) return;
     memcpy(out,addr->addr,sizeof(addr->addr));
     if (addr_is_v4(addr->addr))
         out[15]=0;
@@ -164,7 +165,7 @@ int director_quota_take(const DirectorClientAddr *addr, int kind,
     if (!addr || (kind!=DIRECTOR_QUOTA_POW &&
             kind!=DIRECTOR_QUOTA_ROOM_CREATE))
         return 0;
-    quota_prefix(addr,prefix);
+    director_client_prefix(addr,prefix);
     entry=quota_find(prefix);
     if (!entry) entry=quota_alloc(prefix,now_us);
     if (!entry) return 0;

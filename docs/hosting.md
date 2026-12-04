@@ -484,7 +484,10 @@ CSP (header plus the `<meta>` sync note there); the proxied paths never do.
   throttling every client under the loopback address. Relayd on castor
   already sets both headers. PoW difficulty is adaptive: 16 bits idle,
   18 after four successful creations in a minute, 20 after eight (the
-  current client cap). The 20-active-rooms-per-prefix cap remains.
+  current client cap). With `--trust-proxy`, `POST /v1/rooms` also
+  enforces 20 active non-lobby rooms per prefix; the creator prefix is
+  persisted with the room and capacity is released by deletion or idle
+  expiry.
 - Caddy/nginx/Apache configs above are reference-grade, checked against
   documentation rather than a live `caddy validate` / `nginx -t` /
   `apachectl configtest`; relayd/httpd are validated against castor plus

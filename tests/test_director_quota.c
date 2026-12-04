@@ -2,11 +2,19 @@
    per-prefix PoW/room-creation buckets. The live half starts a director
    and checks 429s per X-ClientIP, plus the default-ignore behavior. */
 #include "../director/client_limit.c"
+#include "../director/room.c"
+#include "../director/rate_limits.c"
+#include "../director/blob_store.c"
+#include "../director/store.c"
+#include "../src/collab_proto.c"
 #include <arpa/inet.h>
 #include <assert.h>
+#include <cjson/cJSON.h>
+#include <dirent.h>
 #include <errno.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <sodium.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -63,6 +71,26 @@ static DirectorClientAddr addr6(const char *text) {
     assert(inet_pton(AF_INET6,text,&v6)==1);
     memcpy(addr.addr,&v6,sizeof(v6));
     return addr;
+}
+static void check_prefix(void) {
+    DirectorClientAddr a=addr4("203.0.113.7");
+    DirectorClientAddr p=addr4("203.0.113.0");
+    DirectorClientAddr c=addr4("203.0.114.7");
+    DirectorClientAddr pc=addr4("203.0.114.0");
+    DirectorClientAddr a6=addr6("2001:db8:ab00:1200::1");
+    DirectorClientAddr p6=addr6("2001:db8:ab00:1200::");
+    DirectorClientAddr c6=addr6("2001:db8:ab00:1300::1");
+    DirectorClientAddr pc6=addr6("2001:db8:ab00:1300::");
+    uint8_t prefix[16];
+    director_client_prefix(&a,prefix);
+    assert(!memcmp(prefix,p.addr,sizeof(prefix)));
+    director_client_prefix(&c,prefix);
+    assert(!memcmp(prefix,pc.addr,sizeof(prefix)));
+    director_client_prefix(&a6,prefix);
+    assert(!memcmp(prefix,p6.addr,sizeof(prefix)));
+    director_client_prefix(&c6,prefix);
+    assert(!memcmp(prefix,pc6.addr,sizeof(prefix)));
+    printf("quota prefix     ok\n");
 }
 static void check_quota(void) {
     DirectorClientAddr a=addr4("203.0.113.7");
@@ -147,11 +175,12 @@ static void wait_tcp(int port) {
     }
     assert(0 && "director TCP listener");
 }
-static int http_get(int port, const char *path, const char *header_name,
-    const char *header_value, char *out, size_t cap, int *status) {
+static int http_request(int port, const char *method, const char *path,
+    const char *header_name, const char *header_value, const char *body,
+    char *out, size_t cap, int *status) {
     int fd=socket(AF_INET,SOCK_STREAM,0);
     struct sockaddr_in addr;
-    char req[512];
+    char req[2048];
     struct timeval timeout={5,0};
     size_t used=0, body_start=0, body_len=0;
     int have_headers=0;
@@ -164,13 +193,15 @@ static int http_get(int port, const char *path, const char *header_name,
     addr.sin_port=htons((uint16_t)port);
     addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
     assert(connect(fd,(struct sockaddr *)&addr,sizeof(addr))==0);
-    if (header_name && header_value)
-        n=snprintf(req,sizeof(req),"GET %s HTTP/1.0\r\n"
-            "Host: 127.0.0.1\r\nConnection: close\r\n"
-            "%s: %s\r\n\r\n",path,header_name,header_value);
-    else
-        n=snprintf(req,sizeof(req),"GET %s HTTP/1.0\r\n"
-            "Host: 127.0.0.1\r\nConnection: close\r\n\r\n",path);
+    n=snprintf(req,sizeof(req),"%s %s HTTP/1.0\r\n"
+        "Host: 127.0.0.1\r\nConnection: close\r\n"
+        "%s%s%s%sContent-Length: %zu\r\n\r\n%s",
+        method,path,
+        header_name && header_value?header_name:"",
+        header_name && header_value?": ":"",
+        header_name && header_value?header_value:"",
+        header_name && header_value?"\r\n":"",
+        body?strlen(body):0,body?body:"");
     assert(n>0 && (size_t)n<sizeof(req));
     assert(write(fd,req,(size_t)n)==n);
     for (;;) {
@@ -204,6 +235,17 @@ static int http_get(int port, const char *path, const char *header_name,
     if (sscanf(out,"HTTP/1.%*d %d",status)!=1) *status=0;
     return used>0;
 }
+static int http_get(int port, const char *path, const char *header_name,
+    const char *header_value, char *out, size_t cap, int *status) {
+    return http_request(port,"GET",path,header_name,header_value,NULL,
+        out,cap,status);
+}
+static int http_post(int port, const char *path, const char *header_name,
+    const char *header_value, const char *body, char *out, size_t cap,
+    int *status) {
+    return http_request(port,"POST",path,header_name,header_value,body,
+        out,cap,status);
+}
 static int http_pow(int port, const char *header_name,
     const char *header_value, char *out, size_t cap, int *status) {
     return http_get(port,"/v1/pow",header_name,header_value,out,cap,status);
@@ -225,6 +267,177 @@ static pid_t start_director(const char *binary, int port, int trust_proxy) {
     }
     wait_tcp(port);
     return pid;
+}
+static pid_t start_director_state(const char *binary, int port,
+    const char *state_dir) {
+    char addr[64];
+    pid_t pid;
+    snprintf(addr,sizeof(addr),"127.0.0.1:%d",port);
+    pid=fork();
+    assert(pid>=0);
+    if (pid==0) {
+        execl(binary,binary,"--listen",addr,"--no-admin-socket",
+            "--trust-proxy","--state-dir",state_dir,(char *)NULL);
+        _exit(127);
+    }
+    wait_tcp(port);
+    return pid;
+}
+static int leading_zero_bits(const uint8_t hash[32], unsigned bits) {
+    unsigned zero=0, i;
+    for (i=0;i<32;i++) {
+        uint8_t v=hash[i];
+        if (!v) {
+            zero+=8;
+            if (zero>=bits) return 1;
+            continue;
+        }
+        while (!(v&0x80)) {
+            zero++;
+            v<<=1;
+            if (zero>=bits) return 1;
+        }
+        break;
+    }
+    return zero>=bits;
+}
+static int create_room(int port, const char *client_ip, char *out,
+    size_t cap, int *status) {
+    char powbuf[4096], body[1024], opk_b64[64];
+    uint8_t salt[16], opk[32], sk[64], seed[32], hash[32], msg[56];
+    const cJSON *salt_item, *bits_item;
+    cJSON *challenge=NULL, *request=NULL, *pow=NULL;
+    char *text=NULL;
+    size_t salt_len=0;
+    unsigned bits, k;
+    uint64_t nonce, limit;
+    int ok=0;
+    assert(http_get(port,"/v1/pow","X-ClientIP",client_ip,powbuf,
+        sizeof(powbuf),status));
+    assert(*status==200);
+    {
+        char *sep=strstr(powbuf,"\r\n\r\n");
+        assert(sep);
+        challenge=cJSON_Parse(sep+4);
+    }
+    assert(challenge);
+    salt_item=cJSON_GetObjectItemCaseSensitive(challenge,"salt");
+    bits_item=cJSON_GetObjectItemCaseSensitive(challenge,"bits");
+    assert(cJSON_IsString(salt_item) && cJSON_IsNumber(bits_item));
+    assert(cp_b64_decode(salt_item->valuestring,salt,sizeof(salt),
+        &salt_len) && salt_len==sizeof(salt));
+    bits=(unsigned)bits_item->valuedouble;
+    assert(bits>=16 && bits<=20);
+    randombytes_buf(seed,sizeof(seed));
+    assert(crypto_sign_seed_keypair(opk,sk,seed)==0);
+    assert(cp_b64_encode(opk,sizeof(opk),opk_b64,sizeof(opk_b64))>0);
+    limit=(1ULL<<bits)*32;
+    for (nonce=0;nonce<limit;nonce++) {
+        memcpy(msg,salt,sizeof(salt));
+        for (k=0;k<8;k++) msg[16+k]=(uint8_t)(nonce>>(56-8*k));
+        memcpy(msg+24,opk,sizeof(opk));
+        crypto_hash_sha256(hash,msg,sizeof(msg));
+        if (leading_zero_bits(hash,bits)) break;
+    }
+    assert(nonce<limit);
+    request=cJSON_CreateObject();
+    pow=cJSON_CreateObject();
+    assert(request && pow);
+    assert(cJSON_AddStringToObject(request,"opk",opk_b64));
+    assert(cJSON_AddStringToObject(pow,"salt",salt_item->valuestring));
+    assert(cJSON_AddNumberToObject(pow,"nonce",(double)nonce));
+    assert(cJSON_AddItemToObject(request,"pow",pow));
+    pow=NULL;
+    text=cJSON_PrintUnformatted(request);
+    assert(text);
+    snprintf(body,sizeof(body),"%s",text);
+    free(text);
+    cJSON_Delete(request);
+    cJSON_Delete(challenge);
+    ok=http_post(port,"/v1/rooms","X-ClientIP",client_ip,body,out,cap,
+        status);
+    sodium_memzero(seed,sizeof(seed));
+    sodium_memzero(sk,sizeof(sk));
+    return ok;
+}
+static void make_v4_prefix(const char *text, uint8_t prefix[16]) {
+    struct in_addr v4;
+    assert(inet_pton(AF_INET,text,&v4)==1);
+    memset(prefix,0,sizeof(uint8_t)*16);
+    prefix[10]=0xff;
+    prefix[11]=0xff;
+    memcpy(prefix+12,&v4,sizeof(v4));
+}
+static void seed_prefix_rooms(const char *dir, const uint8_t prefix[16],
+    char ids[20][27]) {
+    uint8_t raw[16];
+    unsigned i;
+    assert(director_store_set_dir(dir));
+    for (i=0;i<20;i++) {
+        DirectorRoom *room;
+        memset(raw,0,sizeof(raw));
+        raw[0]=0xb1;
+        raw[1]=(uint8_t)i;
+        assert(cp_b32_encode(raw,sizeof(raw),ids[i],sizeof(ids[i]))==26);
+        room=director_room_create(ids[i],NULL,1000000u+i);
+        assert(room);
+        memcpy(room->creator_prefix,prefix,sizeof(room->creator_prefix));
+        room->has_creator=1;
+        assert(director_store_save(room));
+    }
+}
+static void cleanup_prefix_dir(const char *dir, char ids[20][27]) {
+    unsigned i;
+    DIR *d;
+    struct dirent *entry;
+    for (i=0;i<20;i++) {
+        DirectorRoom *room=director_room_find(ids[i]);
+        if (room) director_room_destroy(room);
+        director_store_drop(ids[i]);
+    }
+    d=opendir(dir);
+    if (d) {
+        while ((entry=readdir(d))!=NULL) {
+            char path[1200];
+            if (!strcmp(entry->d_name,".") || !strcmp(entry->d_name,".."))
+                continue;
+            snprintf(path,sizeof(path),"%s/%s",dir,entry->d_name);
+            unlink(path);
+        }
+        closedir(d);
+    }
+    rmdir(dir);
+}
+static void check_prefix_cap_live(void) {
+    const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
+    char template[]="/tmp/tompouce-prefix-live-XXXXXX";
+    char *dir=mkdtemp(template);
+    char ids[20][27], out[4096];
+    uint8_t prefix_a[16], prefix_b[16];
+    int port, status=0;
+    pid_t pid;
+    if (!binary || !*binary) binary="./build/tompouce-director";
+    if (access(binary,X_OK)!=0) {
+        printf("quota prefix live skipped (no director binary)\n");
+        return;
+    }
+    assert(dir);
+    make_v4_prefix("203.0.113.0",prefix_a);
+    make_v4_prefix("203.0.114.0",prefix_b);
+    seed_prefix_rooms(dir,prefix_a,ids);
+    port=free_port(17971);
+    assert(port>0);
+    pid=start_director_state(binary,port,dir);
+    assert(create_room(port,"203.0.113.7",out,sizeof(out),&status));
+    assert(status==429 && strstr(out,"quota"));
+    printf("quota prefix reject ok\n");
+    assert(create_room(port,"203.0.114.7",out,sizeof(out),&status));
+    assert(status==200);
+    printf("quota prefix allow ok\n");
+    kill(pid,SIGTERM);
+    assert(waitpid(pid,NULL,0)==pid);
+    cleanup_prefix_dir(dir,ids);
+    printf("quota prefix live ok\n");
 }
 static void check_live(void) {
     const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
@@ -281,8 +494,10 @@ static void check_live(void) {
 int main(void) {
     setvbuf(stdout,NULL,_IONBF,0);
     check_address();
+    check_prefix();
     check_quota();
     check_live();
+    check_prefix_cap_live();
     printf("director quota ok\n");
     return 0;
 }

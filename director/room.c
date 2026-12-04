@@ -24,6 +24,17 @@ DirectorRoom *director_room_at(unsigned index) {
     if (index>=DIRECTOR_ROOMS_MAX) return NULL;
     return &rooms[index];
 }
+unsigned director_room_count_prefix(const uint8_t prefix[16]) {
+    unsigned i, n=0;
+    if (!prefix) return 0;
+    for (i=0;i<DIRECTOR_ROOMS_MAX;i++) {
+        DirectorRoom *room=&rooms[i];
+        if (!room->used || room->is_lobby || !room->has_creator) continue;
+        if (!memcmp(room->creator_prefix,prefix,sizeof(room->creator_prefix)))
+            n++;
+    }
+    return n;
+}
 DirectorRoom *director_room_claim(const char *id) {
     unsigned i;
     size_t len;

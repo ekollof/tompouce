@@ -237,6 +237,56 @@ static void check_delete(void) {
     assert(rmdir(dir)==0);
     printf("admin delete     ok\n");
 }
+static void check_prefix_count(void) {
+    char template[]="/tmp/tompouce-prefix-XXXXXX";
+    char *dir=mkdtemp(template);
+    char ids[20][27];
+    uint8_t prefix[16], other[16], raw[16];
+    unsigned i;
+    DirectorRoom *room;
+    assert(dir);
+    assert(director_store_set_dir(dir));
+    memset(prefix,0x51,sizeof(prefix));
+    memset(other,0x62,sizeof(other));
+    for (i=0;i<20;i++) {
+        memset(raw,0,sizeof(raw));
+        raw[0]=0xa0;
+        raw[1]=(uint8_t)i;
+        assert(cp_b32_encode(raw,sizeof(raw),ids[i],sizeof(ids[i]))==26);
+        room=director_room_create(ids[i],NULL,1000000u+i);
+        assert(room);
+        memcpy(room->creator_prefix,prefix,sizeof(prefix));
+        room->has_creator=1;
+        assert(director_store_save(room));
+    }
+    assert(director_room_count_prefix(prefix)==20);
+    assert(director_room_count_prefix(other)==0);
+    for (i=0;i<20;i++) {
+        room=director_room_find(ids[i]);
+        assert(room);
+        director_room_destroy(room);
+    }
+    assert(director_room_count_prefix(prefix)==0);
+    director_store_load_all();
+    assert(director_room_count_prefix(prefix)==20);
+    room=director_room_find(ids[0]);
+    assert(room);
+    director_room_destroy(room);
+    assert(director_room_count_prefix(prefix)==19);
+    room=director_room_find(ids[1]);
+    assert(room);
+    room->active_us=0;
+    assert(director_room_expired(room,DIRECTOR_ROOM_IDLE_US+1));
+    director_room_destroy(room);
+    assert(director_room_count_prefix(prefix)==18);
+    for (i=0;i<20;i++) {
+        room=director_room_find(ids[i]);
+        if (room) director_room_destroy(room);
+        director_store_drop(ids[i]);
+    }
+    assert(rmdir(dir)==0);
+    printf("admin prefix cap ok\n");
+}
 static int free_port(int base) {
     int attempt;
     for (attempt=0;attempt<20;attempt++) {
@@ -601,6 +651,7 @@ int main(void) {
     check_census_lobby();
     check_protocol();
     check_delete();
+    check_prefix_count();
     check_live();
     check_path_refusal();
     printf("director admin ok\n");

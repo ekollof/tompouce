@@ -154,6 +154,8 @@ let visualTiles = new Map();
 let visualProbes = [], compiledVisualSites = [], nextProbe = 0, compiledHighlightAst;
 const visualAliases = new Set();
 const liveSliderReaders = new Map();
+let sliderSourceBase = 0;
+let sliderSourceLength = 0;
 /**
  * Show a waveform for this pattern beneath its source line. Only this branch's
  * audio feeds the scope. Both spellings attach an inline terminal view.
@@ -829,9 +831,16 @@ globalThis.sliderWithID = (id, value, min = 0, max = 1, step) => {
   // Reference/browser tooling without the native live-control host keeps its
   // original numeric contract. Native patterns read controls at query time.
   if (typeof __hostSliderBind !== 'function') return __hostSlider(...args);
-  const index=__hostSliderBind(...args, id);
+  let hostId = id;
+  if (sliderSourceLength || sliderSourceBase) {
+    const position = typeof id === 'string' && /^slider_[0-9]+$/.test(id)
+      ? Number(id.slice(7)) : -1;
+    hostId = position >= 0 && position < sliderSourceLength
+      ? `slider_${sliderSourceBase + position}` : '';
+  }
+  const index=__hostSliderBind(...args, hostId);
   const read=()=>__hostSliderRead(index);
-  liveSliderReaders.set(id,read);
+  liveSliderReaders.set(hostId,read);
   return core.ref(read);
 };
 /**
@@ -1160,6 +1169,8 @@ globalThis.__compileSlots = async (slotsJson, bpm = 120, prebake = '', solosOff 
     for (const slot of slots) {
       const locationsBase = base;
       base += slot.code.length + 1;
+      sliderSourceBase = locationsBase;
+      sliderSourceLength = slot.code.length;
       const sitesBefore = visualSites.length;
       collecting = new Map(); anonymous = 0; eachTransform = undefined; allTransforms = [];
       sampleCalls = [];
@@ -1215,6 +1226,7 @@ globalThis.__compileSlots = async (slotsJson, bpm = 120, prebake = '', solosOff 
     if (pianoUsed) sampleCalls.unshift(['https://raw.githubusercontent.com/felixroos/dough-samples/main/piano.json']);
     return JSON.stringify({ samples: sampleCalls, locations, visuals, visualSites, voices: Math.max(1, merged.length), csound: csoundUsed ? orchestraCalls : null, sliders: liveSliderReaders.size, slots: slotResults, tempoBySlot });
   } finally {
+    sliderSourceBase = sliderSourceLength = 0;
     Math.random = origRandom;
   }
 };

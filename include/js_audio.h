@@ -18,6 +18,8 @@ int js_audio_schedule_arc(JsProgram *program, double origin, double seconds,
                           double begin, double end, unsigned generation);
 typedef struct {
     double seconds, anchor_cycle, anchor_time, end;
+    double cycle_limit;
+    int has_cycle_limit;
 } JsAudioClock;
 int js_audio_schedule_clock(JsProgram *program, JsAudioClock *clock,
                             double begin, double end, double tick_end, unsigned generation);

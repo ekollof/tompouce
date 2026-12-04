@@ -1,5 +1,6 @@
 #include "session.h"
 #include "collab_proto.h"
+#include "collab_crypto.h"
 #include "store.h"
 #include <cjson/cJSON.h>
 #include <libwebsockets.h>
@@ -299,6 +300,7 @@ static void handle_hello(DirectorSession *s, const CpMsg *msg,
         send_error(s,CP_E_PERM,"e2e capability required",msg->has_id,msg->id);
         return;
     }
+    int slider_echo=has_cap(obj,"slider-echo");
     {
         const cJSON *client=cJSON_GetObjectItemCaseSensitive(obj,"client");
         if (client && cJSON_IsObject(client)) {
@@ -333,6 +335,7 @@ static void handle_hello(DirectorSession *s, const CpMsg *msg,
         cJSON *caps=cJSON_CreateArray();
         if (caps) {
             cJSON_AddItemToArray(caps,cJSON_CreateString("e2e"));
+            cJSON_AddItemToArray(caps,cJSON_CreateString("slider-echo"));
             cJSON_AddItemToObject(obj,"caps",caps);
         }
     }
@@ -350,6 +353,7 @@ static void handle_hello(DirectorSession *s, const CpMsg *msg,
     if (!text) return;
     director_session_send(s,text,strlen(text));
     free(text);
+    s->slider_echo=slider_echo;
     s->phase=1;
 }
 /* --- auth --- */
@@ -1475,9 +1479,14 @@ static void handle_sealed_relay(DirectorSession *s, const CpMsg *msg,
     const void *obj=msg->owned;
     const char *enc=NULL;
     unsigned slot=0;
+    int slider=msg->type==CP_T_SLIDER;
     cJSON *out;
     char *text;
-    if (!strcmp(type,"slider") && !check_slot(obj,&slot)) {
+    if (slider && !s->joined) {
+        send_error(s,CP_E_PERM,"join first",msg->has_id,msg->id);
+        return;
+    }
+    if (slider && !check_slot(obj,&slot)) {
         send_error(s,CP_E_SCHEMA,"slot 0-15 required",msg->has_id,msg->id);
         return;
     }
@@ -1488,30 +1497,49 @@ static void handle_sealed_relay(DirectorSession *s, const CpMsg *msg,
             msg->id);
         return;
     }
-    if (!strcmp(type,"slider")) {
-        DirectorSlot *state=&s->room->slots[slot];
-        if (state->used && !slot_writable(s->room,s->member,slot)) {
-            send_error(s,CP_E_PERM,"slot owner or room owner",msg->has_id,
-                msg->id);
-            return;
-        }
+    if (slider && !slot_writable(s->room,s->member,slot)) {
+        send_error(s,CP_E_PERM,"slot is not writable",msg->has_id,msg->id);
+        return;
     }
-    if (!cp_get_string(obj,"enc",&enc,CP_BIN_PAYLOAD_MAX) || !enc) {
+    if (!cp_get_string(obj,"enc",&enc,
+            slider?CCR_SLIDER_B64_MAX:CP_BIN_PAYLOAD_MAX) || !enc) {
         send_error(s,CP_E_SCHEMA,"enc required",msg->has_id,msg->id);
         return;
     }
+    if (slider) {
+        uint8_t raw[CCR_SLIDER_WIRE_MAX];
+        size_t len=0;
+        int site;
+        double value;
+        uint64_t num;
+        unsigned den;
+        if (!cp_b64_decode(enc,raw,sizeof(raw),&len) ||
+            (s->room->is_lobby ?
+                !ccr_slider_parse((const char *)raw,len,&site,&value,&num,&den) :
+                len<=CCR_SLIDER_SEAL_BYTES)) {
+            send_error(s,CP_E_SCHEMA,"invalid slider record",msg->has_id,
+                msg->id);
+            return;
+        }
+        if (!s->room->is_lobby &&
+            ((unsigned)raw[0]*256+raw[1])!=(unsigned)s->room->key_epoch) {
+            send_error(s,CP_E_EPOCH,"stale slider epoch",msg->has_id,msg->id);
+            return;
+        }
+    }
     out=cJSON_CreateObject();
     if (!out) return;
-    cJSON_AddStringToObject(out,"t",type);
-    if (!strcmp(type,"slider")) {
-        cJSON_AddNumberToObject(out,"slot",(double)slot);
-        cJSON_AddNumberToObject(out,"author",(double)s->member->id);
-    } else
-        cJSON_AddNumberToObject(out,"from",(double)s->member->id);
-    cJSON_AddStringToObject(out,"enc",enc);
+    if (!cJSON_AddStringToObject(out,"t",type) ||
+        (slider && !cJSON_AddNumberToObject(out,"slot",slot)) ||
+        !cJSON_AddNumberToObject(out,slider?"author":"from",s->member->id) ||
+        !cJSON_AddStringToObject(out,"enc",enc)) {
+        cJSON_Delete(out);
+        return;
+    }
     text=json_print(out);
     if (!text) return;
-    director_broadcast_text(s->room,s,text,strlen(text));
+    director_broadcast_text(s->room,slider && s->slider_echo?NULL:s,
+        text,strlen(text));
     free(text);
 }
 /* --- slot ops --- */

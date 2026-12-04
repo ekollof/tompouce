@@ -282,6 +282,61 @@ int main(void) {
         assert(tracks[0].javascript==active);
         pthread_mutex_unlock(&tracks_lock);
     }
+    reset("$: note(\"c4*256\").s('sine').gain(slider(.5,0,1,.1))");
+    {
+        JsProgram *program=tracks[0].javascript;
+        int slot, site;
+        double seconds=2, anchor_cycle=0, anchor_time=100.11, origin=100.11;
+        int event_tempo=0, before=0, middle=0, after=0;
+        unsigned room_generation=slider_event_generation();
+        assert(javascript_slider_site(program,0,&slot,&site));
+        assert(!scheduler_slider_queue(slot,site,.8,-1));
+        assert(scheduler_slider_queue(slot,site,.8,3.0/256));
+        assert(scheduler_slider_queue(slot,site,.7,1.0/256));
+        assert(scheduler_slider_queue(slot,site,.6,0));
+        assert(query_segment_sliders(program,0,6.0/256,HUGE_VAL,100,100,1,
+            tracks[0].compile_generation,room_generation,1,&seconds,
+            &anchor_cycle,&anchor_time,&origin,&event_tempo)==6.0/256);
+        for (QNode *node=qhead;node;node=node->next) {
+            double time=node->ev.time;
+            double gain=node->ev.gain;
+            if (time<anchor_time+2.0/256-1e-9) {
+                assert(fabs(gain-.6)<1e-12);
+                before++;
+            } else if (time<anchor_time+6.0/256-1e-9) {
+                assert(fabs(gain-.7)<1e-12);
+                middle++;
+            } else {
+                assert(fabs(gain-.8)<1e-12);
+                after++;
+            }
+        }
+        assert(before==1 && middle==2 && after==3);
+        assert(!scheduler_slider_pending(slot,site,NULL,NULL));
+        assert(scheduler_slider_queue(slot,site,.2,.03));
+        scheduler_slider_clear();
+        assert(scheduler_slider_queue(slot,site,.4,.03));
+        assert(slider_event_boundary(program,.03,HUGE_VAL,room_generation)==HUGE_VAL);
+        assert(scheduler_slider_pending(slot,site,NULL,NULL));
+        scheduler_slider_clear();
+        assert(!scheduler_slider_pending(slot,site,NULL,NULL));
+    }
+    reset(PROG_A);
+    {
+        int slot, site;
+        double value;
+        assert(compile_slot(PROG_SLIDER,&staged,&meta));
+        assert(javascript_slider_site(staged,0,&slot,&site));
+        assert(track_stage_program(staged,meta,1.0/64,11));
+        assert(scheduler_slider_queue(slot,site,.8,1.0/64));
+        run_gen(100);
+        assert(tracks[0].javascript==staged);
+        assert(slider_info(0,&value,NULL,NULL,NULL) && value==.8);
+        assert(scheduler_slider_queue(slot,site,.7,1.0/64));
+        run_gen(100.1);
+        assert(tracks[0].javascript==staged);
+        assert(slider_info(0,&value,NULL,NULL,NULL) && fabs(value-.7)<1e-12);
+    }
 #ifdef HAVE_COLLAB
     /* 128 frames reported with the rate inverted is 6,144,000 seconds.
        The room tick stays put, and the next pass does not re-acquire. */

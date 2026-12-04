@@ -95,11 +95,20 @@ static void test_control_reject(void) {
     cp_msg_free(&msg);
     assert(cp_parse_control("{\"t\":\"ping\"}",strlen("{\"t\":\"ping\"}"),&msg)==CP_E_NONE);
     cp_msg_free(&msg);
+    const char *slider_bad[]={
+        "{\"t\":\"slider\",\"enc\":\"AA\"}",
+        "{\"t\":\"slider\",\"slot\":0,\"slot\":1,\"enc\":\"AA\"}",
+        "{\"t\":\"slider\",\"slot\":0,\"enc\":\"AA\\u0000_\"}",
+        "{\"t\":\"slider\",\"slot\":0,\"enc\":\"AA\"}{}",
+    };
+    for (i=0;i<sizeof(slider_bad)/sizeof(*slider_bad);i++)
+        assert(cp_parse_control(slider_bad[i],strlen(slider_bad[i]),&msg)==CP_E_SCHEMA);
 }
 static void test_fields(void) {
     CpMsg msg={0};
     const char *text="{\"t\":\"auth\",\"room\":\"abcdefghijklmnopqrstuvwxya\","
-        "\"n\":[513,2],\"bad\":[1,3],\"f\":1.5,\"b\":true,\"pad\":\"abcdefghijklmnopqrstuvwxyz\"}";
+        "\"n\":[513,2],\"bad\":[1,3],\"frac\":[1,8.5],\"large\":[1,1e100],"
+        "\"f\":1.5,\"b\":true,\"pad\":\"abcdefghijklmnopqrstuvwxyz\"}";
     const char *room=NULL, *missing=NULL;
     uint64_t num=0;
     unsigned den=0;
@@ -113,6 +122,8 @@ static void test_fields(void) {
     assert(!cp_get_room_id(msg.owned,"pad",&missing));
     assert(cp_get_cycle(msg.owned,"n",&num,&den) && num==513 && den==2);
     assert(!cp_get_cycle(msg.owned,"bad",&num,&den));
+    assert(!cp_get_cycle(msg.owned,"frac",&num,&den));
+    assert(!cp_get_cycle(msg.owned,"large",&num,&den));
     assert(!cp_get_cycle(msg.owned,"f",&num,&den));
     assert(cp_get_double(msg.owned,"f",&f) && f==1.5);
     assert(!cp_get_double(msg.owned,"b",&f));

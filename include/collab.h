@@ -134,11 +134,13 @@ int collab_reconnect(char *err, size_t errlen);
    assigns eval_seq/at_cycle and broadcasts; the sender applies its own
    broadcast like everyone else. */
 int collab_eval_send(int slot, const char *body, char *err, size_t errlen);
-/* Shared room slider (§9.4): seals {site,value,at_cycle} for slot, queues it
-   locally and broadcasts it. Receivers apply the value at that cycle without
-   re-evaluating. Returns nonzero when queued and sent. */
+/* Shared room slider (§9.4): sends {site,value,at_cycle} for slot.
+   The sender queues the verified relay along with the other receivers.
+   Returns nonzero when sent. */
 int collab_slider_send(int slot, int site, double value, char *err,
     size_t errlen);
+/* Foreground editor consumes its verified relay after each poll. */
+int collab_slider_take_local(int *slot, int *site, double *value);
 /* Shared-document typing sync (§9): stages a local edit in the slot's
    Y.Doc (byte offsets into UTF-8 text) and, when connected, broadcasts it
    as a sealed kind=1 frame. Returns nonzero when the local edit is

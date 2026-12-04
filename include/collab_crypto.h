@@ -118,6 +118,10 @@ int ccr_profile_parse(const char *text, size_t len, char *nick,
 /* Slider record JSON: {"v":1,"site":N,"value":V,"at_cycle":[n,d]}.
    Site is a slot-relative byte offset; at_cycle uses the protocol's
    rational-safe cycle pair. */
+#define CCR_SLIDER_JSON_MAX 512
+#define CCR_SLIDER_SEAL_BYTES (2+CCR_NONCE_BYTES+CCR_TAG_BYTES+CCR_SIG_BYTES)
+#define CCR_SLIDER_WIRE_MAX (CCR_SLIDER_JSON_MAX+CCR_SLIDER_SEAL_BYTES)
+#define CCR_SLIDER_B64_MAX ((CCR_SLIDER_WIRE_MAX*4+2)/3)
 char *ccr_slider_json(int site, double value, uint64_t num, unsigned den);
 int ccr_slider_parse(const char *text, size_t len, int *site, double *value,
     uint64_t *num, unsigned *den);

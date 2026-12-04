@@ -94,7 +94,7 @@ struct JsProgram {
        MIDI manifests and input, and Csound, skip the startup prebake and
        never bind the query worker. */
     JsProfile profile;
-    /* Jam-mode composite slot bases (JS string units) for highlight mapping;
+    /* Jam-mode composite slot byte origins for source mapping;
        nslots==0 for single-source programs. */
     int nslots;
     int slot_ids[32];
@@ -267,7 +267,8 @@ static JSValue host_slider_bind(JSContext *ctx, JSValueConst self, int argc, JSV
         const char *id=JS_ToCString(ctx,argv[4]);
         if (id && !strncmp(id,"slider_",7)) {
             char *end; long position=strtol(id+7,&end,10);
-            if (!*end && position>=0 && position<=INT_MAX) offset=utf8_offset(program->source,(int)position);
+            if (end!=id+7 && !*end && position>=0 && position<=INT_MAX)
+                offset=utf8_offset(program->source,(int)position);
         }
         if (id) JS_FreeCString(ctx,id);
     }
@@ -1425,12 +1426,12 @@ void javascript_cache_spans(JsProgram *p, const cJSON *haps, double origin, doub
             const cJSON *hi = cJSON_GetObjectItemCaseSensitive(loc, "end");
             if (!cJSON_IsNumber(lo) || !cJSON_IsNumber(hi) || lo->valuedouble < 0 ||
                 hi->valuedouble <= lo->valuedouble || hi->valuedouble > (double)INT_MAX ||
-                lo->valuedouble > (double)INT_MAX - base) continue;
+                !isfinite(lo->valuedouble) || !isfinite(hi->valuedouble)) continue;
             unsigned i = p->head++ % JS_SPANS;
             p->spans[i].begin = origin + a->valuedouble * seconds;
             p->spans[i].end = origin + b->valuedouble * seconds;
-            p->spans[i].off = utf8_offset(p->source, lo->valueint + base);
-            p->spans[i].len = utf8_offset(p->source, hi->valueint + base) - p->spans[i].off;
+            p->spans[i].off = base + utf8_offset(p->source+base,lo->valueint);
+            p->spans[i].len = base + utf8_offset(p->source+base,hi->valueint) - p->spans[i].off;
             p->spans[i].color=styled?style.color:0;
             p->spans[i].flags=styled?style.flags:0;
         }
@@ -1516,21 +1517,34 @@ int javascript_matches(const JsProgram *p, const char *code) {
     return p && code && !strcmp(p->source,code);
 }
 
+const char *javascript_slot_source(const JsProgram *p, int slot,
+    size_t *length) {
+    if (!p || !p->source || !length) return NULL;
+    for (int i=0;i<p->nslots;i++) {
+        if (p->slot_ids[i]!=slot) continue;
+        int base=p->slot_bases[i];
+        int next=i+1<p->nslots?p->slot_bases[i+1]:(int)strlen(p->source);
+        *length=(size_t)(next-base-1);
+        return p->source+base;
+    }
+    return NULL;
+}
+
 int javascript_slider_site(const JsProgram *p, int index, int *slot,
     int *site) {
     int offset;
     if (!p || !p->source || !slot || !site || index<0) return 0;
     offset=slider_bank_source_offset(p->sliders,index);
-    if (offset<0) return 0;
+    if (offset<0 || (size_t)offset>=strlen(p->source)) return 0;
     if (p->nslots<=0) {
         *slot=0; *site=offset;
         return 1;
     }
     for (int i=0;i<p->nslots;i++) {
-        int base=utf8_offset(p->source,p->slot_bases[i]);
-        int next=i+1<p->nslots?utf8_offset(p->source,p->slot_bases[i+1]):
+        int base=p->slot_bases[i];
+        int next=i+1<p->nslots?p->slot_bases[i+1]:
             (int)strlen(p->source);
-        if (offset>=base && offset<next) {
+        if (offset>=base && offset<next-1) {
             *slot=p->slot_ids[i]; *site=offset-base;
             return 1;
         }
@@ -1545,14 +1559,10 @@ int javascript_slider_set(JsProgram *p, int slot, int site, double value) {
         if (slot!=0) return 0;
         absolute=site;
     } else {
-        for (int i=0;i<p->nslots;i++) {
-            if (p->slot_ids[i]!=slot) continue;
-            int base=utf8_offset(p->source,p->slot_bases[i]);
-            int next=i+1<p->nslots?utf8_offset(p->source,p->slot_bases[i+1]):
-                (int)strlen(p->source);
-            if (site<next-base) absolute=base+site;
-            break;
-        }
+        size_t length;
+        const char *source=javascript_slot_source(p,slot,&length);
+        if (source && (size_t)site<length)
+            absolute=(int)(source-p->source)+site;
     }
     if (absolute<0) return 0;
     int index=slider_bank_find_site(p->sliders,absolute);

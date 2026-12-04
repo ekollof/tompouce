@@ -209,6 +209,7 @@ static int collab_editor_active=0;
 static int collab_ui_slot=-1;
 static int collab_editor_undo(void);
 static int collab_editor_redo(void);
+static void collab_editor_apply_deltas(void);
 #endif
 static int cur_line = 0, cur_col = 0;
 static int view_top = 0;
@@ -2567,21 +2568,42 @@ static void slider_walk(TSNode node, const char *text, int depth) {
 
 static void slider_refresh_sites(void) {
     static unsigned cached_hash;
+    static int cached_slot=-1;
     unsigned hash=hash_code();
+    int slot=-1;
+#ifdef HAVE_COLLAB
+    if (collab_editor_active) slot=collab_ui_slot;
+#endif
     pthread_mutex_lock(&tracks_lock);
-    unsigned generation=track_count && tracks[0].javascript?tracks[0].compile_generation:0;
-    if (slider_document && generation==slider_document_generation && hash==cached_hash) {
+    JsProgram *program=track_count?tracks[0].javascript:NULL;
+    unsigned generation=program?tracks[0].compile_generation:0;
+    if (slider_document && generation==slider_document_generation &&
+        slot==cached_slot && hash==cached_hash) {
         pthread_mutex_unlock(&tracks_lock); return;
     }
     char *text=editor_flatten();
     if (!text) { pthread_mutex_unlock(&tracks_lock); return; }
-    if (generation!=slider_document_generation || !slider_document) {
+    if (generation!=slider_document_generation || slot!=cached_slot ||
+        !slider_document) {
         free(slider_document);
-        const char *source=track_count?javascript_source(tracks[0].javascript):NULL;
-        slider_document=strdup_safe(source?source:text);
+        if (slot>=0) {
+            size_t length;
+            const char *source=javascript_slot_source(program,slot,&length);
+            slider_document=source?strndup(source,length):strdup_safe(text);
+            for (int i=0;i<64;i++) {
+                int owner, site;
+                slider_offsets[i]=source &&
+                    javascript_slider_site(program,i,&owner,&site) &&
+                    owner==slot?site:-1;
+            }
+        } else {
+            const char *source=javascript_source(program);
+            slider_document=strdup_safe(source?source:text);
+            for (int i=0;i<64;i++) slider_offsets[i]=slider_source_offset(i);
+        }
+        cached_slot=slot;
         slider_document_generation=generation;
         slider_sites_count=0;
-        for (int i=0;i<64;i++) slider_offsets[i]=slider_source_offset(i);
     }
     pthread_mutex_unlock(&tracks_lock);
     if (!slider_document) { free(text); return; }
@@ -2604,8 +2626,9 @@ static void slider_refresh_sites(void) {
     if (tree) { slider_walk(ts_tree_root_node(tree),text,0); ts_tree_delete(tree); }
 }
 
-static int slider_write_number(int index, double value) {
+static int slider_write_number(int index, double value, unsigned generation) {
     slider_refresh_sites();
+    if (generation && slider_document_generation!=generation) return 0;
     for (int i=0;i<slider_sites_count;i++) if (slider_sites[i].index==index) {
         char number[48]; snprintf(number,sizeof(number),"%.15g",value);
         int a=slider_sites[i].a, b=slider_sites[i].b, line=slider_sites[i].line;
@@ -2624,35 +2647,68 @@ static int slider_write_number(int index, double value) {
 static int slider_write_value(int index) {
     double value;
     if (!slider_info(index,&value,NULL,NULL,NULL)) return 0;
-    return slider_write_number(index,value);
+    return slider_write_number(index,value,0);
 }
 #ifdef HAVE_COLLAB
-/* A room slider nudge changes the shared query-time bank at the signed
-   cycle. The author's literal is rewritten for future evaluations, but the
-   live value is not applied early: that would desync the author from every
-   other member by the room lead. */
-static int slider_room_commit(int index, double value) {
-    int slot=0, site=0, have;
+/* Send without mutating either the live bank or the editor literal. */
+static int slider_room_commit(int index, int direction, double position) {
+    int slot=0, site=0, have, changed=0;
+    double value=0;
     char err[256]="";
     pthread_mutex_lock(&tracks_lock);
     {
         JsProgram *program=track_count==1?tracks[0].javascript:NULL;
-        have=program && javascript_slider_site(program,index,&slot,&site);
+        have=program && collab_editor_active &&
+            tracks[0].compile_generation==slider_document_generation &&
+            javascript_slider_site(program,index,&slot,&site) &&
+            slot==collab_ui_slot;
+        if (have && direction) changed=slider_nudge_peek(index,direction,&value);
+        if (have && !direction) {
+            double lo, hi;
+            if (slider_info(index,NULL,&lo,&hi,NULL))
+                changed=slider_set_peek(index,(1-position)*lo+position*hi,&value);
+        }
     }
     pthread_mutex_unlock(&tracks_lock);
-    if (!have || !collab_editor_can_write(slot)) {
+    if (!have || editor_read_only || !collab_editor_can_write(slot)) {
         snprintf(status_msg,sizeof(status_msg),
             "slider %d is read-only in this room",index+1);
         return 0;
     }
+    if (!changed) return 0;
     if (!collab_slider_send(slot,site,value,err,sizeof(err))) {
         snprintf(status_msg,sizeof(status_msg),"%s",err);
         return 0;
     }
-    (void)slider_write_number(index,value);
-    snprintf(status_msg,sizeof(status_msg),"slider %d queued = %.3g",
+    snprintf(status_msg,sizeof(status_msg),"slider %d sent = %.3g",
         index+1,value);
     return 1;
+}
+
+static void slider_room_confirm(void) {
+    int slot, site, index=-1;
+    double value;
+    unsigned generation;
+    if (!collab_slider_take_local(&slot,&site,&value) ||
+        slot!=collab_ui_slot || !collab_editor_can_write(slot)) return;
+    collab_editor_apply_deltas();
+    slider_refresh_sites();
+    generation=slider_document_generation;
+    pthread_mutex_lock(&tracks_lock);
+    if (track_count==1 && tracks[0].compile_generation==generation) {
+        for (int i=0;i<slider_sites_count;i++) {
+            int mapped_slot, mapped_site;
+            int candidate=slider_sites[i].index;
+            if (javascript_slider_site(tracks[0].javascript,candidate,
+                    &mapped_slot,&mapped_site) &&
+                mapped_slot==slot && mapped_site==site) {
+                index=candidate;
+                break;
+            }
+        }
+    }
+    pthread_mutex_unlock(&tracks_lock);
+    if (index>=0) (void)slider_write_number(index,value,generation);
 }
 #endif
 
@@ -4695,7 +4751,7 @@ static void collab_editor_sync(void) {
     collab_editor_flush_local();
     if (collab_joined()) {
         int i;
-        for (i=0;i<16 && collab_poll(0)>0;i++) {}
+        for (i=0;i<16 && collab_poll(0)>0;i++) slider_room_confirm();
     }
     collab_editor_apply_deltas();
     editor_read_only=!collab_editor_can_write(collab_ui_slot);
@@ -6415,9 +6471,7 @@ static void read_mouse(void) {
             if (t > 1) t = 1;
 #ifdef HAVE_COLLAB
             if (collab_joined()) {
-                double next=0;
-                if (slider_set_peek(mouse_slider, lo+(hi-lo)*t, &next))
-                    (void)slider_room_commit(mouse_slider,next);
+                (void)slider_room_commit(mouse_slider,0,t);
             } else
 #endif
             if (slider_set(mouse_slider, lo + (hi - lo) * t)) {
@@ -6954,14 +7008,7 @@ void tui_run(void) {
                 snprintf(status_msg,sizeof(status_msg),"no evaluated slider at cursor (F5 activates new controls)");
 #ifdef HAVE_COLLAB
             } else if (collab_joined()) {
-                int dir=ch==2002?1:-1;
-                double next=0;
-                if (!slider_nudge_peek(i,dir,&next)) {
-                    double v=0;
-                    slider_info(i,&v,NULL,NULL,NULL);
-                    snprintf(status_msg,sizeof(status_msg),
-                        "slider %d stays %.3g",i+1,v);
-                } else (void)slider_room_commit(i,next);
+                (void)slider_room_commit(i,ch==2002?1:-1,0);
             } else if (!slider_nudge(i, ch == 2002 ? 1 : -1)) {
 #else
             } else if (!slider_nudge(i, ch == 2002 ? 1 : -1)) {

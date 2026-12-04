@@ -2,6 +2,7 @@
 #include "collab_proto.h"
 #include <cjson/cJSON.h>
 #include <sodium.h>
+#include <inttypes.h>
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
@@ -627,8 +628,9 @@ done:
 char *ccr_slider_json(int site, double value, uint64_t num, unsigned den) {
     cJSON *root=NULL, *cycle=NULL;
     char *text=NULL;
-    if (site<0 || site>INT_MAX || !isfinite(value) ||
-        num>9007199254740992ULL ||
+    char numerator[24];
+    if (site<0 || site>=CP_EVAL_BODY_MAX || !isfinite(value) ||
+        num>=9007199254740992ULL ||
         (den!=1 && den!=2 && den!=4 && den!=8 && den!=16 && den!=32 &&
             den!=64)) return NULL;
     root=cJSON_CreateObject();
@@ -641,8 +643,18 @@ char *ccr_slider_json(int site, double value, uint64_t num, unsigned den) {
     cycle=NULL;
     {
         cJSON *pair=cJSON_GetObjectItemCaseSensitive(root,"at_cycle");
-        if (!cJSON_AddItemToArray(pair,cJSON_CreateNumber((double)num)) ||
-            !cJSON_AddItemToArray(pair,cJSON_CreateNumber(den))) goto done;
+        int n=snprintf(numerator,sizeof(numerator),"%" PRIu64,num);
+        if (n<0 || (size_t)n>=sizeof(numerator)) goto done;
+        cJSON *item=cJSON_CreateRaw(numerator);
+        if (!item || !cJSON_AddItemToArray(pair,item)) {
+            cJSON_Delete(item);
+            goto done;
+        }
+        item=cJSON_CreateNumber(den);
+        if (!item || !cJSON_AddItemToArray(pair,item)) {
+            cJSON_Delete(item);
+            goto done;
+        }
     }
     text=cJSON_PrintUnformatted(root);
 done:
@@ -651,15 +663,63 @@ done:
     return text;
 }
 
+/* Check the numeric spelling before cJSON rounds it to binary64. The
+   only fractional field is value. Slider keys are fixed ASCII literals. */
+static int slider_json_tokens(const char *p, const char *end) {
+    int fractional=0;
+    while (p<end) {
+        if (*p=='"') {
+            const char *key=++p;
+            while (p<end && *p!='"') {
+                if (*p<'a' || *p>'z') {
+                    if (*p!='_') return 0;
+                }
+                p++;
+            }
+            if (p==end) return 0;
+            fractional=p-key==5 && !memcmp(key,"value",5);
+            p++;
+        } else if (*p=='-' || (*p>='0' && *p<='9')) {
+            if (*p=='-') p++;
+            if (p==end || *p<'0' || *p>'9') return 0;
+            if (*p++!='0')
+                while (p<end && *p>='0' && *p<='9') p++;
+            if (fractional && p<end && *p=='.') {
+                p++;
+                if (p==end || *p<'0' || *p>'9') return 0;
+                while (p<end && *p>='0' && *p<='9') p++;
+            }
+            if (fractional && p<end && (*p=='e' || *p=='E')) {
+                p++;
+                if (p<end && (*p=='+' || *p=='-')) p++;
+                if (p==end || *p<'0' || *p>'9') return 0;
+                while (p<end && *p>='0' && *p<='9') p++;
+            }
+            fractional=0;
+            if (p<end && !strchr(",]} \t\r\n",*p)) return 0;
+        } else {
+            if (!strchr("{}[],: \t\r\n",*p)) return 0;
+            p++;
+        }
+    }
+    return 1;
+}
+
 int ccr_slider_parse(const char *text, size_t len, int *site, double *value,
     uint64_t *num, unsigned *den) {
     cJSON *root=NULL;
     const cJSON *version, *site_item, *value_item, *cycle, *n, *d;
     double sv, vv, nv, dv;
+    const char *end=NULL;
     int ok=0;
-    if (!text || !len || len>512 || !site || !value || !num || !den) return 0;
-    root=cJSON_ParseWithLength(text,len);
+    if (!text || !len || len>CCR_SLIDER_JSON_MAX || !site || !value ||
+        !num || !den || memchr(text,0,len) ||
+        !slider_json_tokens(text,text+len)) return 0;
+    root=cJSON_ParseWithLengthOpts(text,len,&end,0);
     if (!root) return 0;
+    while (end<text+len && strchr(" \t\r\n",*end)) end++;
+    if (end!=text+len || !cJSON_IsObject(root) ||
+        cJSON_GetArraySize(root)!=4) goto done;
     version=cJSON_GetObjectItemCaseSensitive(root,"v");
     site_item=cJSON_GetObjectItemCaseSensitive(root,"site");
     value_item=cJSON_GetObjectItemCaseSensitive(root,"value");
@@ -667,7 +727,8 @@ int ccr_slider_parse(const char *text, size_t len, int *site, double *value,
     if (!cJSON_IsNumber(version) || version->valuedouble!=1) goto done;
     if (!cJSON_IsNumber(site_item)) goto done;
     sv=site_item->valuedouble;
-    if (sv<0 || sv>INT_MAX || sv!=(double)(int)sv) goto done;
+    if (!isfinite(sv) || sv<0 || sv>=CP_EVAL_BODY_MAX ||
+        sv!=(double)(int)sv) goto done;
     if (!cJSON_IsNumber(value_item)) goto done;
     vv=value_item->valuedouble;
     if (!isfinite(vv)) goto done;
@@ -676,7 +737,7 @@ int ccr_slider_parse(const char *text, size_t len, int *site, double *value,
     d=cJSON_GetArrayItem(cycle,1);
     if (!cJSON_IsNumber(n) || !cJSON_IsNumber(d)) goto done;
     nv=n->valuedouble; dv=d->valuedouble;
-    if (nv<0 || nv>9007199254740992.0 ||
+    if (!isfinite(nv) || nv<0 || nv>=9007199254740992.0 ||
         nv!=(double)(uint64_t)nv) goto done;
     if (!(dv==1 || dv==2 || dv==4 || dv==8 || dv==16 || dv==32 || dv==64))
         goto done;

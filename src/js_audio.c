@@ -2881,6 +2881,7 @@ int js_audio_schedule_clock(JsProgram *program, JsAudioClock *clock,
         if (!changed) return 1;
         begin=end;
         end=clock->anchor_cycle+(tick_end-clock->anchor_time)/clock->seconds;
+        if (clock->has_cycle_limit) end=fmin(end,clock->cycle_limit);
         clock->end=end;
         if (end<begin || !isfinite(clock->seconds)) return 1;
     }

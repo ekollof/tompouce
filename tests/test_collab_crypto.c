@@ -383,18 +383,36 @@ static void test_records(void) {
         free(json);
         assert(!ccr_slider_json(-1,1,1,8));
         assert(!ccr_slider_json(0,NAN,1,8));
-        assert(!ccr_slider_parse(
+        assert(!ccr_slider_json(CP_EVAL_BODY_MAX,1,1,8));
+        assert(!ccr_slider_json(0,1,1,3));
+        assert(!ccr_slider_json(0,1,9007199254740992ULL,8));
+        const char *bad[]={
+            "{\"v\":2,\"site\":0,\"value\":1,\"at_cycle\":[1,8]}",
             "{\"v\":1,\"site\":0,\"value\":1,\"at_cycle\":[1.5,8]}",
-            strlen("{\"v\":1,\"site\":0,\"value\":1,\"at_cycle\":[1.5,8]}"),
-            &site,&value,&num,&den));
-        assert(!ccr_slider_parse(
+            "{\"v\":1,\"site\":0,\"value\":1,\"at_cycle\":[1.00000000000000001,8]}",
+            "{\"v\":1,\"site\":0,\"value\":1,\"at_cycle\":[1,0]}",
+            "{\"v\":1,\"site\":0,\"value\":1,\"at_cycle\":[1,8.5]}",
+            "{\"v\":1,\"site\":0,\"value\":1,\"at_cycle\":[1,128]}",
+            "{\"v\":1,\"site\":0,\"value\":1,\"at_cycle\":[1,8,2]}",
             "{\"v\":1,\"site\":0,\"value\":1}",
-            strlen("{\"v\":1,\"site\":0,\"value\":1}"),
-            &site,&value,&num,&den));
-        assert(!ccr_slider_parse(
             "{\"v\":1,\"site\":-1,\"value\":1,\"at_cycle\":[1,8]}",
-            strlen("{\"v\":1,\"site\":-1,\"value\":1,\"at_cycle\":[1,8]}"),
-            &site,&value,&num,&den));
+            "{\"v\":1,\"site\":262144,\"value\":1,\"at_cycle\":[1,8]}",
+            "{\"v\":1,\"site\":0,\"value\":1e999,\"at_cycle\":[1,8]}",
+            "{\"v\":1,\"site\":0,\"value\":\"1\",\"at_cycle\":[1,8]}",
+            "{\"v\":1,\"site\":0,\"site\":1,\"value\":1,\"at_cycle\":[1,8]}",
+            "{\"v\":1,\"site\":0,\"value\":1,\"at_cycle\":[1,8]}{}",
+        };
+        for (size_t i=0;i<sizeof(bad)/sizeof(*bad);i++) {
+            assert(!ccr_slider_parse(bad[i],strlen(bad[i]),
+                &site,&value,&num,&den));
+            assert(site==12 && value==0.75 && num==513 && den==8);
+        }
+        json=ccr_slider_json(0,1e-100,9007199254740991ULL,64);
+        assert(json && !ccr_slider_parse(json,strlen(json)+1,&site,&value,
+            &num,&den));
+        assert(ccr_slider_parse(json,strlen(json),&site,&value,&num,&den));
+        assert(site==0 && value==1e-100 && num==9007199254740991ULL && den==64);
+        free(json);
     }
     puts("crypto records ok");
 }

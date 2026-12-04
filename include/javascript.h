@@ -57,6 +57,8 @@ void javascript_activate_sliders(JsProgram *program);
 int javascript_slider_site(const JsProgram *program, int index, int *slot,
     int *site);
 int javascript_slider_set(JsProgram *program, int slot, int site, double value);
+const char *javascript_slot_source(const JsProgram *program, int slot,
+    size_t *length);
 const char *javascript_source(const JsProgram *program);
 /* Owned JSON arrays. Generator queries run outside tracks_lock. */
 cJSON *javascript_query(JsProgram *program, double begin, double end);

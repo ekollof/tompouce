@@ -937,6 +937,38 @@ static void test_collab_slots(void) {
         }
         cJSON_Delete(haps); javascript_free(program);
     }
+    /* Equal slot-local byte positions, including a non-BMP character
+       before the second slot, bind independent query-time values. */
+    {
+        const char *code="/* 🎵 */ $: note(60).s('sine').gain(slider(.5,0,1,.1))";
+        CollabSlotText slots[]={{0,code},{4,code}};
+        cJSON *metadata=NULL;
+        JsProgram *program=javascript_compile_slots(slots,2,120,NULL,&remote,
+            &metadata,error,sizeof(error));
+        assert(program && metadata);
+        assert(cJSON_GetObjectItemCaseSensitive(metadata,"sliders")->valueint==2);
+        int slot, site, expected=(int)(strstr(code,".5")-code);
+        assert(javascript_slider_site(program,0,&slot,&site) &&
+            slot==0 && site==expected);
+        assert(javascript_slider_site(program,1,&slot,&site) &&
+            slot==4 && site==expected);
+        assert(!javascript_slider_set(program,0,(int)strlen(code)+1+site,.9));
+        assert(!javascript_slider_set(program,5,site,.9));
+        assert(javascript_slider_set(program,4,site,.9));
+        cJSON *haps=javascript_query(program,0,1);
+        assert(cJSON_GetArraySize(haps)==2);
+        const cJSON *hap;
+        cJSON_ArrayForEach(hap,haps) {
+            const cJSON *value=cJSON_GetObjectItemCaseSensitive(hap,"value");
+            const cJSON *gain=cJSON_GetObjectItemCaseSensitive(value,"gain");
+            const cJSON *id=cJSON_GetObjectItemCaseSensitive(value,"id");
+            assert(cJSON_IsNumber(gain) && cJSON_IsString(id));
+            assert(fabs(gain->valuedouble-(id->valuestring[0]=='4'?.9:.5))<1e-12);
+        }
+        cJSON_Delete(haps);
+        cJSON_Delete(metadata);
+        javascript_free(program);
+    }
     /* Per-slot exception: one slot's throw must not silence the other. */
     {
         CollabSlotText slots[]={{0,"throw new Error('boom')"},{1,"$: note(64).s('sine')"}};

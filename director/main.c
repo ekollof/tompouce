@@ -289,6 +289,12 @@ static void protocols_init(void) {
     debug_protocols[0].name="tompouce-debug";
     debug_protocols[0].callback=debug_callback;
 }
+static void director_transport_log(int level, const char *line) {
+    /* Library diagnostics can include peer addresses and HTTP metadata. */
+    (void)line;
+    fputs(level&LLL_ERR?"tompouce-director: WebSocket error\n":
+        "tompouce-director: WebSocket warning\n",stderr);
+}
 int main(int argc, char **argv) {
     struct lws_context_creation_info info;
     struct lws_context *context;
@@ -452,6 +458,7 @@ int main(int argc, char **argv) {
 #endif
     protocols_init();
     director_sessions_init();
+    lws_set_log_level(LLL_ERR|LLL_WARN,director_transport_log);
     context=lws_create_context(&info);
     if (!context) {
         fprintf(stderr,"tompouce-director: cannot listen on %s:%d\n",

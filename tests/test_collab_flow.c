@@ -355,6 +355,27 @@ static void raw_send_json(RawClient *c, cJSON *obj) {
     }
     free(text);
 }
+
+static void raw_send_slider(RawClient *c, const uint8_t sub[32],
+    const uint8_t pk[32], const uint8_t sk[64], uint16_t epoch, uint8_t type,
+    int site, uint64_t num, unsigned den) {
+    char *json=ccr_slider_json(site,.7,num,den);
+    cJSON *req=cJSON_CreateObject();
+    uint8_t *sealed=NULL;
+    size_t len=0;
+    char enc[CCR_SLIDER_B64_MAX+1];
+    CHECK(json && req,"slider fixture allocation");
+    CHECK(ccr_seal_ctrl(sub,TEST_ROOM,epoch,type,0,pk,sk,
+        (const uint8_t *)json,strlen(json),&sealed,&len),"slider fixture seal");
+    free(json);
+    CHECK(cp_b64_encode(sealed,len,enc,sizeof(enc))>0,"slider fixture encoding");
+    free(sealed);
+    CHECK(cJSON_AddStringToObject(req,"t","slider") &&
+        cJSON_AddNumberToObject(req,"slot",0) &&
+        cJSON_AddStringToObject(req,"enc",enc),"slider fixture frame");
+    raw_send_json(c,req);
+    cJSON_Delete(req);
+}
 /* The director pings every joined member on its own clock (§8.2 Phase 3).
    A scripted client answers the echo immediately, like the real client;
    returns 1 when obj was a ping_req (owned by the caller either way). */
@@ -1043,8 +1064,18 @@ int main(void) {
             pthread_mutex_unlock(&tracks_lock);
             CHECK(have && slot==0 && site>=0,"alice slider site");
             CHECK(collab_slider_send(0,site,0.9,err,sizeof(err)),err);
+            CHECK(!scheduler_slider_pending(0,site,NULL,NULL),
+                "slider must wait for verified relay");
+            CHECK(!collab_slider_take_local(&slot,&psite,&pvalue),
+                "slider literal must wait for verified relay");
+            for (tries=0;tries<50 &&
+                !scheduler_slider_pending(0,site,NULL,NULL);tries++)
+                CHECK(collab_poll(1000)>=0,"alice slider echo poll");
             CHECK(scheduler_slider_pending(0,site,&rv,&rc),
-                "alice slider queued locally");
+                "alice verified slider echo queued");
+            CHECK(collab_slider_take_local(&slot,&psite,&pvalue) &&
+                slot==0 && psite==site && pvalue==0.9,
+                "verified slider echo confirms the author's literal");
             for (tries=0;tries<100 && !got;tries++) {
                 cJSON *fr=raw_recv_fresh(&bob,1000);
                 const cJSON *type, *author, *slot_item, *enc_item;
@@ -1083,13 +1114,13 @@ int main(void) {
                 cJSON_Delete(fr);
             }
             CHECK(got,"alice slider relayed to bob");
+            cJSON *req=cJSON_CreateObject();
             {
                 char *json=ccr_slider_json(site,0.7,num,den);
                 uint8_t *enc=NULL;
                 size_t enclen=0;
                 char b64[1024];
-                cJSON *req=cJSON_CreateObject();
-                CHECK(json!=NULL,"bob slider json");
+                CHECK(req && json,"bob slider json");
                 CHECK(ccr_seal_ctrl(bob_sub,TEST_ROOM,0,CCR_CTRL_SLIDER,0,
                     bob_pk,bob_sk,(const uint8_t *)json,strlen(json),&enc,
                     &enclen),"bob slider seal");
@@ -1100,16 +1131,26 @@ int main(void) {
                 free(enc);
                 cJSON_AddStringToObject(req,"t","slider");
                 cJSON_AddNumberToObject(req,"slot",0);
+                cJSON_AddNumberToObject(req,"author",1);
                 cJSON_AddStringToObject(req,"enc",b64);
                 raw_send_json(&bob,req);
-                cJSON_Delete(req);
             }
-            for (tries=0;tries<50;tries++)
-                CHECK(collab_poll(1000)>=0,"bob slider poll");
+            for (tries=0;tries<50;tries++) {
+                CHECK(collab_poll(20)>=0,"bob slider poll");
+                if (scheduler_slider_pending(0,site,&rv,&rc) && rv==0.7)
+                    break;
+            }
             CHECK(scheduler_slider_pending(0,site,&rv,&rc),
                 "bob slider queued");
             CHECK(rv==0.7,"bob slider value");
             CHECK(fabs(rc-(double)num/(double)den)<1e-9,"bob slider cycle");
+            scheduler_slider_clear();
+            raw_send_json(&bob,req);
+            cJSON_Delete(req);
+            for (tries=0;tries<50;tries++)
+                CHECK(collab_poll(20)>=0,"duplicate slider poll");
+            CHECK(!scheduler_slider_pending(0,site,NULL,NULL),
+                "consumed slider cannot queue twice");
         }
     }
     /* Sealed bank digests (§11.2): Alice announced hers on join and
@@ -3749,7 +3790,38 @@ int main(void) {
         CHECK(collab_member_verified(collab_self_id()),
             "owner self verified");
         CHECK(collab_member_verified(2),"preshared bob verified under TOFU");
+        /* Finish the ordered relay batch with a valid record. Bob uses a
+           fresh message bucket here, away from the earlier manifest burst. */
+        {
+            double room_now=0;
+            uint64_t on_grid;
+            int tries;
+            for (tries=0;tries<100;tries++) {
+                if (collab_room_cycle_now(&room_now) && room_now>0.5) break;
+                CHECK(collab_poll(30)>=0,"slider receive window poll");
+            }
+            CHECK(room_now>0.5,"slider receive window clock");
+            on_grid=(uint64_t)ceil((room_now+.4)*8);
+            raw_send_slider(&bob,bob_sub,bob_pk,bob_sk,0,CCR_CTRL_SLIDER,
+                1,on_grid*8+1,64);
+            raw_send_slider(&bob,bob_sub,bob_pk,bob_sk,0,CCR_CTRL_SLIDER,
+                2,on_grid+800,8);
+            raw_send_slider(&bob,bob_sub,bob_pk,bob_sk,0,CCR_CTRL_SLIDER,
+                3,0,8);
+            raw_send_slider(&bob,bob_sub,bob_pk,bob_sk,0,CCR_CTRL_EVAL,
+                4,on_grid,8);
+            raw_send_slider(&bob,bob_sub,bob_pk,bob_sk,0,CCR_CTRL_SLIDER,
+                5,on_grid,8);
+            for (tries=0;tries<100 &&
+                !scheduler_slider_pending(0,5,NULL,NULL);tries++)
+                CHECK(collab_poll(30)>=0,"slider receive validation poll");
+            CHECK(scheduler_slider_pending(0,5,NULL,NULL),"valid grid slider");
+            for (int bad=1;bad<=4;bad++)
+                CHECK(!scheduler_slider_pending(0,bad,NULL,NULL),
+                    "invalid slider left queue untouched");
+        }
         CHECK(collab_leave_room(),"invite leave");
+        CHECK(!scheduler_slider_pending(0,5,NULL,NULL),"sealed leave clears slider");
         msg=RAW_EXPECT(&bob,"member_left",10000);
         cJSON_Delete(msg);
         {

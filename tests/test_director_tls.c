@@ -3,6 +3,7 @@
    an isolated temporary directory at test time; no private key is committed. */
 #include "collab.h"
 #include "collab_proto.h"
+#include "scheduler.h"
 #include <arpa/inet.h>
 #include <sodium.h>
 #include <fcntl.h>
@@ -29,6 +30,7 @@ static char client_ext[1024];
 static char rogue_key[1024], rogue_csr[1024], rogue_cert[1024];
 static char rogue_ext[1024], admission_path[1024];
 #define OWNER_ROOM "bbbbbbbbbbbbbbbbbbbbbbbbb4"
+#define LOBBY_ROOM "aaaaaaaaaaaaaaaaaaaaaaaaaa"
 static const char *binary;
 static void check(int ok, const char *what, int line) {
     if (!ok) {
@@ -222,7 +224,7 @@ static void stop_director(void) {
 static void start_director(int port, int require_client_cert,
     const char *admission_key) {
     char addr[64];
-    char *args[12];
+    char *args[14];
     int n=0;
     pid_t pid=fork();
     CHECK(pid>=0,"director fork");
@@ -235,6 +237,8 @@ static void start_director(int port, int require_client_cert,
         args[n++]=server_cert;
         args[n++]="--key";
         args[n++]=server_key;
+        args[n++]="--lobby";
+        args[n++]="slider-test=" LOBBY_ROOM;
         if (require_client_cert) {
             args[n++]="--client-ca";
             args[n++]=ca_cert;
@@ -306,6 +310,34 @@ int main(void) {
     CHECK(collab_connect(&cfg,err,sizeof(err)),err);
     CHECK(collab_state()==COLLAB_CONNECTED,"TLS connected");
     collab_disconnect();
+
+    /* A public lobby relays unsealed records through the same admission,
+       slot write and cycle checks. The sender waits for the relay. */
+    {
+        CollabLink lobby={.kind=COLLAB_LINK_LOBBY,.host="localhost",
+            .port=(unsigned)port,.room=LOBBY_ROOM};
+        int tries, slot, site;
+        double value;
+        CHECK(collab_join_link_tls(&lobby,NULL,ca_cert,NULL,NULL,err,
+            sizeof(err)),err);
+        CHECK(collab_is_lobby(),"joined the plaintext lobby");
+        for (tries=0;tries<60 && !collab_clock_have_fit();tries++)
+            CHECK(collab_poll(100)>=0,"lobby clock poll");
+        CHECK(collab_clock_have_fit(),"lobby clock fit");
+        CHECK(!collab_slider_send(1,0,.625,err,sizeof(err)),
+            "lobby rejects writes to an unowned slot");
+        CHECK(!scheduler_slider_pending(1,0,NULL,NULL),"no rejected slider");
+        CHECK(collab_slider_send(0,0,.625,err,sizeof(err)),err);
+        CHECK(!scheduler_slider_pending(0,0,NULL,NULL),"lobby waits for relay");
+        for (tries=0;tries<60 && !scheduler_slider_pending(0,0,NULL,NULL);tries++)
+            CHECK(collab_poll(100)>=0,"lobby slider poll");
+        CHECK(scheduler_slider_pending(0,0,&value,NULL) && value==.625,
+            "lobby slider relay queued");
+        CHECK(collab_slider_take_local(&slot,&site,&value) &&
+            slot==0 && site==0 && value==.625,"lobby slider literal confirmed");
+        CHECK(collab_leave_room(),"leave lobby");
+        CHECK(!scheduler_slider_pending(0,0,NULL,NULL),"leave clears slider");
+    }
 
     /* An untrusted server chain and a hostname mismatch both fail closed. */
     memset(&cfg,0,sizeof(cfg));

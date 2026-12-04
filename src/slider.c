@@ -54,7 +54,10 @@ static double bind_locked(SliderBank *bank, double init, double mn, double mx, d
     if (!isfinite(init) || !isfinite(mn) || !isfinite(mx) || !isfinite(step))
         return init;
     if (mx < mn) { double t = mn; mn = mx; mx = t; }
-    if (step <= 0) step = (mx - mn) / 1000.0;
+    if (step <= 0) {
+        double width=mx-mn;
+        step=isfinite(width)?width/1000.0:mx/1000.0-mn/1000.0;
+    }
     if (step <= 0) step = 1;
     if (bank->pass >= SLIDER_MAX) {
         if (init < mn) init = mn;
@@ -180,7 +183,8 @@ static int nudge_bank_locked(SliderBank *bank, int i, int dir, int apply,
     Sld *s=&bank->slots[i];
     double current=fmax(s->min,fmin(s->max,s->value));
     double position=round((current-s->min)/s->step);
-    double value=s->min+(position+(dir>0?1:-1))*s->step;
+    double value=isfinite(position)?s->min+(position+(dir>0?1:-1))*s->step:
+        current+(dir>0?s->step:-s->step);
     if (value<s->min) value=s->min;
     if (value>s->max) value=s->max;
     if (out) *out=value;

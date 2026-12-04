@@ -1510,14 +1510,16 @@ same choice Flok makes (`EvalMessage.body`, §16).
 - **Live sliders.** `slider()` nudges change query-time values without
   re-evaluating (`docs/javascript.md`), which would diverge across clients.
   In collab:
-  - Phase 2 (implemented): a nudge in a slot I own rewrites the evaluated
-    literal and broadcasts a sealed type-6 `slider` record with `site`
+  - Phase 2 (implemented): a nudge in a writable slot sends a sealed
+    type-6 `slider` record with `site`
     (slot-relative source byte), `value` and a rational `at_cycle`. The
     instant uses the live 1/8-cycle grid or the room quantum, with the
     same lead as an eval (§8.7). Every client queues the signed record
     and changes the query-time slider bank at that cycle, splitting the
-    50 ms scheduling window, without re-evaluating the program. The author
-    gets the same treatment; the UI shows the change once the cycle lands.
+    50 ms scheduling window, without re-evaluating the program. Clients
+    and directors advertise `slider-echo` to relay the record back to
+    the author. The author queues the verified relay and rewrites the
+    literal in the active editor slot for future evaluations.
     Receivers re-check the director-supplied author, slot ACL, epoch and
     activation window before queueing; the director relays plaintext
     records in public lobbies (§18.4) without key material.

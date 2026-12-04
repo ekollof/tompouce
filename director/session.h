@@ -20,6 +20,7 @@ typedef struct {
     struct lws *wsi;
     int phase;
     int joined;
+    int slider_echo;
     uint64_t connected_us;
     uint64_t last_rx_us;
     uint8_t challenge[32];

@@ -5,6 +5,7 @@
 #include "audio.h"
 #include "collab.h"
 #include "collab_clock.h"
+#include "collab_proto.h"
 #include "stretch.h"
 #include "common.h"
 #include "midi.h"
@@ -76,10 +77,12 @@ typedef struct {
 static pthread_mutex_t slider_events_lock = PTHREAD_MUTEX_INITIALIZER;
 static ScheduledSlider slider_events[SCHEDULER_SLIDER_MAX];
 static int slider_event_count;
+static unsigned slider_room_generation;
 
 int scheduler_slider_queue(int slot, int site, double value, double at_cycle) {
-    int at=slider_event_count;
-    if (slot<0 || site<0 || !isfinite(value) || !isfinite(at_cycle)) return 0;
+    int at;
+    if (slot<0 || slot>=CP_SLOTS_MAX || site<0 || site>=CP_EVAL_BODY_MAX ||
+        !isfinite(value) || !isfinite(at_cycle) || at_cycle<0) return 0;
     pthread_mutex_lock(&slider_events_lock);
     for (int i=0;i<slider_event_count;i++) {
         if (slider_events[i].slot==slot && slider_events[i].site==site &&
@@ -93,6 +96,7 @@ int scheduler_slider_queue(int slot, int site, double value, double at_cycle) {
         pthread_mutex_unlock(&slider_events_lock);
         return 0;
     }
+    at=slider_event_count;
     while (at>0 && slider_events[at-1].cycle>at_cycle) at--;
     memmove(&slider_events[at+1],&slider_events[at],
         (size_t)(slider_event_count-at)*sizeof(*slider_events));
@@ -103,24 +107,10 @@ int scheduler_slider_queue(int slot, int site, double value, double at_cycle) {
     return 1;
 }
 
-void scheduler_slider_cancel(int slot, int site, double value,
-    double at_cycle) {
-    pthread_mutex_lock(&slider_events_lock);
-    for (int i=0;i<slider_event_count;i++) {
-        if (slider_events[i].slot!=slot || slider_events[i].site!=site ||
-            slider_events[i].cycle!=at_cycle ||
-            slider_events[i].value!=value) continue;
-        memmove(&slider_events[i],&slider_events[i+1],
-            (size_t)(slider_event_count-i-1)*sizeof(*slider_events));
-        slider_event_count--;
-        break;
-    }
-    pthread_mutex_unlock(&slider_events_lock);
-}
-
 void scheduler_slider_clear(void) {
     pthread_mutex_lock(&slider_events_lock);
     slider_event_count=0;
+    slider_room_generation++;
     pthread_mutex_unlock(&slider_events_lock);
 }
 
@@ -140,33 +130,35 @@ int scheduler_slider_pending(int slot, int site, double *value,
     return found;
 }
 
-static int slider_event_next(double after, double *cycle) {
-    int found=0;
+static unsigned slider_event_generation(void) {
+    unsigned generation;
     pthread_mutex_lock(&slider_events_lock);
-    for (int i=0;i<slider_event_count;i++) {
-        if (slider_events[i].cycle>after+1e-9) {
-            if (cycle) *cycle=slider_events[i].cycle;
-            found=1;
-            break;
-        }
-    }
+    generation=slider_room_generation;
     pthread_mutex_unlock(&slider_events_lock);
-    return found;
+    return generation;
 }
 
-static void slider_event_apply_due(JsProgram *program, double cycle) {
-    ScheduledSlider due[SCHEDULER_SLIDER_MAX];
-    int n=0, kept=0;
-    if (!program) return;
+/* Keep bank writes and selection of the next boundary atomic with a room
+   clear. A generator pass from the old room cannot drain the new queue. */
+static double slider_event_boundary(JsProgram *program, double cycle,
+    double limit, unsigned room_generation) {
+    int due=0;
     pthread_mutex_lock(&slider_events_lock);
-    for (int i=0;i<slider_event_count;i++) {
-        if (slider_events[i].cycle<=cycle+1e-9) due[n++]=slider_events[i];
-        else slider_events[kept++]=slider_events[i];
+    if (room_generation==slider_room_generation) {
+        if (program) {
+            while (due<slider_event_count && slider_events[due].cycle<=cycle) {
+                const ScheduledSlider *event=&slider_events[due++];
+                javascript_slider_set(program,event->slot,event->site,event->value);
+            }
+            slider_event_count-=due;
+            memmove(slider_events,&slider_events[due],
+                (size_t)slider_event_count*sizeof(*slider_events));
+        }
+        if (slider_event_count && slider_events[0].cycle>cycle)
+            limit=fmin(limit,slider_events[0].cycle);
     }
-    slider_event_count=kept;
     pthread_mutex_unlock(&slider_events_lock);
-    for (int i=0;i<n;i++)
-        javascript_slider_set(program,due[i].slot,due[i].site,due[i].value);
+    return limit;
 }
 
 /* Throttled console line for window corrections, shared by the
@@ -978,11 +970,12 @@ int scheduler_editor_play_styles(double now, const char *editor, int *off, int *
    a staged activation can split a window across two programs. Returns the
    window end after callee adjustments. */
 static double query_segment(JsProgram *program, double begin, double end,
-    double now, double phase, int audible, unsigned generation,
+    double limit, double now, double phase, int audible, unsigned generation,
     double *seconds, double *anchor_cycle, double *anchor_time,
     double *origin, int *event_tempo) {
     JsAudioClock clock={.seconds=*seconds,.anchor_cycle=*anchor_cycle,
-        .anchor_time=*anchor_time,.end=end};
+        .anchor_time=*anchor_time,.end=end,.cycle_limit=limit,
+        .has_cycle_limit=isfinite(limit)};
     /* Like Cyclist, an error in one callback must not stop the driver's
        later windows. Keep any tempo checkpoint already accepted. */
     if (program && phase>=now && audible && isfinite(*seconds))
@@ -1000,22 +993,25 @@ static double query_segment(JsProgram *program, double begin, double end,
    the signed cycle, not at the next 50 ms window, so the window is cut at
    every queued cycle and the due events land between the segments. */
 static double query_segment_sliders(JsProgram *program, double begin,
-    double end, double now, double phase, int audible, unsigned generation,
+    double end, double limit, double now, double phase, int audible,
+    unsigned generation, unsigned room_generation, int sliders_ready,
     double *seconds, double *anchor_cycle, double *anchor_time,
     double *origin, int *event_tempo) {
     double cursor=begin;
-    slider_event_apply_due(program,cursor);
-    for (;;) {
-        double cut=end, event_cycle=0.0, next;
-        if (cursor>=end-1e-12) return cursor;
-        if (slider_event_next(cursor,&event_cycle) &&
-            event_cycle>cursor+1e-9 && event_cycle<cut) cut=event_cycle;
-        next=query_segment(program,cursor,cut,now,phase,audible,generation,
+    while (cursor<end) {
+        double boundary=sliders_ready ?
+            slider_event_boundary(program,cursor,limit,room_generation) : limit;
+        double cut=fmin(end,boundary);
+        double previous_seconds=*seconds, previous_anchor=*anchor_time;
+        double next=query_segment(program,cursor,cut,boundary,now,phase,
+            audible,generation,
             seconds,anchor_cycle,anchor_time,origin,event_tempo);
-        if (next<=cursor+1e-12) return end;
+        if (next<=cursor || next!=boundary) return fmax(cursor,next);
         cursor=next;
-        slider_event_apply_due(program,cursor);
+        if (*seconds!=previous_seconds || *anchor_time!=previous_anchor)
+            end=fmin(limit,*anchor_cycle+(phase+.15-*anchor_time)/(*seconds));
     }
+    return cursor;
 }
 
 /* Swap in the staged program. tracks_lock must be held. boundary is the
@@ -1235,6 +1231,8 @@ static int schedule_live_javascript(double now) {
     int room_clock=track->collab_clock;
     if (query) track->js_tick=now+.1;
     int audible=track->active && !track->mute;
+    unsigned room_generation=slider_event_generation();
+    int sliders_ready=!collab_joined() || (room_clock && collab_audio_trusted());
     pthread_mutex_unlock(&tracks_lock);
     if (query && phase<now) {
         double gap=now-phase;
@@ -1296,10 +1294,11 @@ static int schedule_live_javascript(double now) {
            queries the old program, then the tail queries the new one. */
         split=have_pending && begin<pending_cycle && pending_cycle<end;
         if (split) window_end=pending_cycle;
-        end=query_segment_sliders(program,begin,window_end,now,phase,audible,
-            generation,&seconds,&anchor_cycle,&anchor_time,&origin,
-            &event_tempo);
-        if (split) {
+        end=query_segment_sliders(program,begin,window_end,
+            have_pending?pending_cycle:HUGE_VAL,now,phase,audible,
+            generation,room_generation,sliders_ready,&seconds,&anchor_cycle,
+            &anchor_time,&origin,&event_tempo);
+        if (have_pending && begin<pending_cycle && end==pending_cycle) {
             pthread_mutex_lock(&tracks_lock);
             if (track_count!=1 || tracks[0].compile_generation!=generation ||
                 tracks[0].transport_revision!=transport_revision ||
@@ -1317,8 +1316,9 @@ static int schedule_live_javascript(double now) {
             if (end<window_end+.05/seconds && end<pending_cycle+.05/seconds) {
                 double tail_end=begin+.05/seconds;
                 if (tail_end<end) tail_end=end;
-                end=query_segment_sliders(program,end,tail_end,now,phase,audible,
-                    generation,&seconds,&anchor_cycle,&anchor_time,&origin,
+                end=query_segment_sliders(program,end,tail_end,HUGE_VAL,now,
+                    phase,audible,generation,room_generation,sliders_ready,
+                    &seconds,&anchor_cycle,&anchor_time,&origin,
                     &event_tempo);
             }
         }

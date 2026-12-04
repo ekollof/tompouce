@@ -86,9 +86,10 @@ static size_t type_cap(CpType type) {
 }
 CpError cp_parse_control(const char *text, size_t len, CpMsg *out) {
     const cJSON *type_item, *id_item;
+    const char *end=NULL;
     cJSON *root;
     if (!text || !out || len==0 || len>CP_JOINED_MAX) return CP_E_SIZE;
-    root=cJSON_ParseWithLength(text,len);
+    root=cJSON_ParseWithLengthOpts(text,len,&end,0);
     if (!root) return CP_E_SCHEMA;
     if (!cJSON_IsObject(root) || !depth_ok(root,1)) {
         cJSON_Delete(root);
@@ -107,6 +108,26 @@ CpError cp_parse_control(const char *text, size_t len, CpMsg *out) {
     if (len>type_cap(out->type)) {
         cJSON_Delete(root);
         return CP_E_SIZE;
+    }
+    if (out->type==CP_T_SLIDER) {
+        const cJSON *item;
+        unsigned fields=0;
+        while (end<text+len && *end && strchr(" \t\r\n",*end)) end++;
+        if (end!=text+len) goto bad_slider;
+        for (size_t i=0;i+6<=len;i++)
+            if (!memcmp(text+i,"\\u0000",6)) goto bad_slider;
+        cJSON_ArrayForEach(item,root) {
+            unsigned field;
+            if (!strcmp(item->string,"t")) field=1;
+            else if (!strcmp(item->string,"slot")) field=2;
+            else if (!strcmp(item->string,"enc")) field=4;
+            else if (!strcmp(item->string,"id")) field=8;
+            else if (!strcmp(item->string,"author")) field=16;
+            else goto bad_slider;
+            if (fields&field) goto bad_slider;
+            fields|=field;
+        }
+        if ((fields&7)!=7) goto bad_slider;
     }
     out->has_id=0;
     out->id=0;
@@ -127,6 +148,9 @@ CpError cp_parse_control(const char *text, size_t len, CpMsg *out) {
     }
     out->owned=root;
     return CP_E_NONE;
+bad_slider:
+    cJSON_Delete(root);
+    return CP_E_SCHEMA;
 }
 void cp_msg_free(CpMsg *msg) {
     if (msg && msg->owned) {
@@ -227,7 +251,7 @@ int cp_get_cycle(const void *obj, const char *key, uint64_t *num,
     if (!cJSON_IsNumber(first) || !cJSON_IsNumber(second)) return 0;
     n=first->valuedouble;
     d=second->valuedouble;
-    if (!isfinite(n) || !isfinite(d) || n<0 ||
+    if (!isfinite(n) || !isfinite(d) || n<0 || d<1 || d>64 || floor(d)!=d ||
         n>=9007199254740992.0 || floor(n)!=n) return 0;
     switch ((int)d) {
     case 1: case 2: case 4: case 8: case 16: case 32: case 64:

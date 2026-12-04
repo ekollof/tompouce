@@ -83,7 +83,7 @@ console ring buffer feeds both UI console pane and music_get_console.
 | `src/collab_link.c`, `include/collab_link.h` | strict invite/owner link parsing, canonical link building and non-secret consent summaries | `cl_parse_link`, `cl_build_link`, `cl_describe_link`, `cl_link_clear` |
 | `src/collab_samples.c`, `include/collab_samples.h` | Jam-mode bank-set digest (canonical lock-file SHA-256) and sealed sample-manifest exchange | `cs_bank_digest`, `cs_bank_digest_hex` |
 | `director/` | standalone room server (no engine linkage): admission, ordering, relay, opaque store, native TLS/optional mTLS | `tompouce-director --listen`, `--admission-key-file`, `--cert`/`--key`, `--client-ca` |
-| `src/main.c` | mode dispatch (`--mcp`, `--mcp --ui`, `--collab URL`, `--collab-nick`, `--join LINK` with consent) | `main` |
+| `src/main.c` | mode dispatch (`--mcp`, `--mcp --ui`, `--collab URL`, `--collab-nick`, `--join LINK` with consent, `--console-log PATH`) | `main` |
 
 ## Data flow
 

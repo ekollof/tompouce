@@ -715,7 +715,29 @@ static void test_collab_host_label(void) {
 }
 #endif
 
+static void test_console_log_file(void) {
+    char path[] = "/tmp/tompouce-console-log-XXXXXX";
+    char buf[4096];
+    FILE *file;
+    ssize_t got;
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    close(fd);
+    assert(console_log_open(path));
+    log_console("console file fixture %d", 42);
+    console_log_close();
+    file = fopen(path, "rb");
+    assert(file);
+    got = fread(buf, 1, sizeof(buf) - 1, file);
+    fclose(file);
+    buf[got] = 0;
+    assert(strstr(buf, "console file fixture 42"));
+    assert(unlink(path) == 0);
+    printf("console log file ok\n");
+}
+
 int main(void) {
+    test_console_log_file();
     graphics_supported = 1;
     assert(queue_inline_graphic(0,1,2,5,6,40,1,123));
     assert(queue_inline_graphic(0,1,3,6,6,40,1,123));

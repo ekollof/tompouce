@@ -25,6 +25,10 @@ typedef struct { double re, im; } complex_t;
 double now_seconds(void);
 void log_console(const char *fmt, ...);
 void log_console_stderr(int on); /* 0 = ring buffer only (for fullscreen UI) */
+/* Optional debug sink: append the same scrubbed lines as the console
+   ring. The path must be absolute; existing symlinks are refused. */
+int console_log_open(const char *path);
+void console_log_close(void);
 char *trim(char *s);
 char *strdup_safe(const char *s);
 

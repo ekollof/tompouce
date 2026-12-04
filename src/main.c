@@ -59,6 +59,7 @@ int main(int argc, char **argv) {
     const char *mcp_socket = NULL;
     double init_bpm = 120.0;
     const char *init_code = NULL;
+    const char *console_log = NULL;
 #ifdef HAVE_COLLAB
     const char *collab_url = NULL;
     const char *collab_nick = NULL;
@@ -75,6 +76,8 @@ int main(int argc, char **argv) {
             audio_set_block((unsigned long)atol(argv[++i]));
         if (strcmp(argv[i], "--code") == 0 && i + 1 < argc)
             init_code = argv[++i];
+        if (strcmp(argv[i], "--console-log") == 0 && i + 1 < argc)
+            console_log = argv[++i];
         if (strcmp(argv[i], "--mcp-port") == 0 && i + 1 < argc) {
             long p = atol(argv[++i]);
             if (p > 0 && p < 65536) mcp_port = (int)p;
@@ -96,9 +99,10 @@ int main(int argc, char **argv) {
         }
 #endif
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
-            printf("usage: tompouce [--mcp [--ui]] [--mcp-port N | --mcp-socket PATH] [--bpm N] [--block N] [--code ...]\n");
+            printf("usage: tompouce [--mcp [--ui]] [--mcp-port N | --mcp-socket PATH] [--bpm N] [--block N] [--code ...] [--console-log PATH]\n");
             printf("  --mcp --ui from a terminal serves MCP on 127.0.0.1:%d (or --mcp-port).\n", MCP_DEFAULT_PORT);
             puts("  --mcp-socket serves authenticated MCP on a named 0600 Unix socket (isolated per instance).");
+            puts("  --console-log PATH appends scrubbed console lines to an absolute file (or set TOMPOUCE_CONSOLE_LOG).");
 #ifdef HAVE_COLLAB
             puts("  --collab URL connects the collab session.");
             puts("  --collab-nick NAME overrides the stored nickname for one run.");
@@ -108,6 +112,12 @@ int main(int argc, char **argv) {
             puts("  --install-prebake switchangel downloads the pinned optional starter without overwriting existing files.");
             return 0;
         }
+    }
+    {
+        const char *log_path = console_log ? console_log :
+            getenv("TOMPOUCE_CONSOLE_LOG");
+        if (log_path && !console_log_open(log_path) && console_log)
+            return 1;
     }
 #ifdef HAVE_COLLAB
     if (join_link) {

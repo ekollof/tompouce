@@ -37,6 +37,7 @@ static void scrub_line(char *dst, const char *src, size_t n) {
 }
 
 static int log_to_stderr = 1;
+static int console_log_fd = -1;
 
 /* stderr duplicate shares the terminal with the Notcurses UI and would
    scribble over panes; the UI disables it (ring buffer still shows) */
@@ -54,6 +55,24 @@ void log_console(const char *fmt, ...) {
     snprintf(console_buf[console_head], MAX_LINE, "%s", clean);
     console_head = (console_head + 1) % MAX_CONSOLE;
     if (console_count < MAX_CONSOLE) console_count++;
+    if (console_log_fd >= 0) {
+        char line[MAX_LINE+2];
+        int n = snprintf(line, sizeof(line), "%s\n", clean);
+        if (n > 0) {
+            const char *p = line;
+            size_t left = (size_t)n;
+            while (left) {
+                ssize_t w = write(console_log_fd, p, left);
+                if (w < 0) {
+                    if (errno == EINTR) continue;
+                    break;
+                }
+                if (w == 0) break;
+                p += w;
+                left -= (size_t)w;
+            }
+        }
+    }
     pthread_mutex_unlock(&console_lock);
     if (log_to_stderr) fprintf(stderr, "%s\n", clean);
 }
@@ -117,6 +136,43 @@ static int env_base_ok(const char *s) {
         while (*p && *p != '/') p++;
     }
     return 1;
+}
+
+int console_log_open(const char *path) {
+    struct stat st;
+    int fd, flags;
+    if (!path || !*path || !env_base_ok(path)) {
+        fprintf(stderr,"tompouce: console log path must be absolute: %s\n",
+            path ? path : "(null)");
+        return 0;
+    }
+    if (console_log_fd >= 0) return 1;
+    flags = O_WRONLY | O_CREAT | O_APPEND;
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+    fd = open(path, flags, 0600);
+    if (fd < 0) {
+        fprintf(stderr,"tompouce: cannot open console log %s: %s\n",path,
+            strerror(errno));
+        return 0;
+    }
+    if (fstat(fd,&st) != 0 || !S_ISREG(st.st_mode)) {
+        fprintf(stderr,"tompouce: console log is not a regular file: %s\n",
+            path);
+        close(fd);
+        return 0;
+    }
+    console_log_fd = fd;
+    return 1;
+}
+
+void console_log_close(void) {
+    if (console_log_fd >= 0) close(console_log_fd);
+    console_log_fd = -1;
 }
 
 void mkdir_p(const char *path) {

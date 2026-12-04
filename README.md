@@ -55,6 +55,9 @@ keys. Native audio does not reproduce every browser waveform or parameter.
 - **Headless and daemon mode.** `tompouce --mcp-socket PATH` serves the same
   tools over a private, token-protected Unix socket, with a systemd user unit
   and `tompoucectl.py` for driving an engine on another box.
+- **Console logs to a file.** `--console-log /absolute/path` (or
+  `TOMPOUCE_CONSOLE_LOG`) appends the same scrubbed lines as the in-app
+  console. Useful when watching a remote TUI or a PTY harness.
 - **SIMD audio kernels.** Spectrum accumulation uses AVX2, AVX, SSE2 or
   portable C, and the supersaw unison bank has a bit-exact AVX2 kernel for
   four or more oscillators. The ISA is chosen once from CPU support before

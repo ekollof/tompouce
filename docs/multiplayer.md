@@ -2828,6 +2828,12 @@ Follow the existing harness conventions:
     and fingerprint; the director's logs and store contain no nick
     plaintext.
 
+For a live-instance smoke test, `tests/test_collab_live.c` creates a
+disposable room through the public PoW endpoint, joins an isolated editor,
+synchronizes a document larger than the live update cap, forces a shared-doc
+deadline, verifies kind 5 recovery and deletes the room. It is skipped unless
+`TOMPOUCE_LIVE_URL` is set; see `docs/hosting.md` §8.1.
+
 ### 17.2a Director TLS (`tests/test_director_tls.c`)
 
 Generate an isolated CA, server certificate (`localhost` SAN) and trusted/

@@ -4454,6 +4454,8 @@ int main(void) {
         sodium_memzero(key1,sizeof(key1));
         sodium_memzero(key2,sizeof(key2));
     }
+    CHECK(collab_room_delete(err,sizeof(err)),err);
+    CHECK(!collab_joined(),"room delete ends the joined session");
     curl_easy_cleanup(bob.handle);
     collab_disconnect();
     sodium_memzero(bob_sk,sizeof(bob_sk));

@@ -58,6 +58,11 @@ if(WITH_COLLAB)
     tompouce_test(collab_crypto)
     tompouce_test(collab_samples)
     tompouce_test(collab_flow)
+    # Network smoke test against a running director; skips unless
+    # TOMPOUCE_LIVE_URL or --url is set. See docs/hosting.md §8.1.
+    tompouce_test(collab_live)
+    target_link_libraries(test_collab_live PRIVATE PkgConfig::LIBSODIUM_COLLAB)
+    set_tests_properties(collab_live PROPERTIES LABELS "live" TIMEOUT 300)
     tompouce_test(collab_latency)
     tompouce_test(collab_link)
     if(WITH_DIRECTOR)

@@ -537,6 +537,50 @@ CSP (header plus the `<meta>` sync note there); the proxied paths never do.
    test join carrying a canary room id.
 5. Timeouts: an idle WebSocket survives past 120 s.
 
+### 8.1 Live collab recovery smoke test
+
+`tests/test_collab_live.c` exercises the current client and director against
+a running instance, not a local fixture. It creates a disposable room through
+the public PoW endpoint, mints a one-use editor invite, joins a second
+isolated client, synchronizes a 70 KiB document (larger than the 64 KiB live
+update cap), forces the owner's shared-document deadline, verifies that the
+editor answers with a kind 5 recovery snapshot and that the owner reloads the
+recovered document, then deletes the room with the owner-only `room_delete`
+control.
+
+```sh
+TOMPOUCE_LIVE_URL=wss://bakery.andrath.nl/v1 \
+    ./build/tests/test_collab_live
+```
+
+or through CTest:
+
+```sh
+TOMPOUCE_LIVE_URL=wss://bakery.andrath.nl/v1 \
+    ctest --test-dir build -R '^collab_live$' --output-on-failure
+```
+
+The test is labelled `live`; without `TOMPOUCE_LIVE_URL` it prints a skip and
+exits successfully, so the default suite never creates a room. `--url URL`
+overrides the environment, `--timeout SECONDS` bounds the run (default 120),
+and `--keep-state` keeps the isolated XDG tree and prints its path. A failed
+run keeps the tree for inspection and prints it.
+
+Each client runs with its own `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` under a
+temporary directory, so the user's config, engine, audio and desktop state
+are untouched. The invite link is written 0600 inside that tree and unlinked
+by the editor; the tree is removed on success. If a run cannot finish, the
+owner attempts a final room deletion; a transport failure before that can
+leave the room until the director's idle sweep, so inspect and remove the
+kept tree once the failure is understood.
+
+For an invite-only instance, export
+`TOMPOUCE_COLLAB_CREATION_TOKEN` before the run. The public
+`POST /v1/rooms` quota is per source prefix (five per day with
+`--trust-proxy`). Delete-on-success releases the active-room slot, but the
+daily creation quota still applies; use a staging director or a creation
+token for high-frequency runs.
+
 ## 9. Known gaps
 
 - `--trust-proxy` consumes `X-ClientIP` (preferred) or the last

@@ -339,6 +339,9 @@ int collab_send_tempo(double cps, char *err, size_t errlen);
 int collab_send_tempo_grant(const uint32_t *member_ids, size_t n,
     char *err, size_t errlen);
 int collab_leave_room(void);
+/* Owner-only room deletion (§7). The director closes every member and
+   destroys the room; the local session ends. */
+int collab_room_delete(char *err, size_t errlen);
 /* Slot moderation backing (§7 slot_create/slot_update/slot_delete,
    §13.5). owner_or_zero 0 means self; naming a slot owned by someone
    else is refused locally (names verify against the owner's key).
@@ -720,6 +723,9 @@ static inline int collab_room_quantum(uint64_t *num, unsigned *den) {
     return 0;
 }
 static inline int collab_leave_room(void) { return 1; }
+static inline int collab_room_delete(char *err, size_t errlen) {
+    (void)err; (void)errlen; return 0;
+}
 static inline const char *collab_room_id(void) { return ""; }
 static inline uint16_t collab_key_epoch(void) { return 0; }
 static inline int collab_rotate(char *err, size_t errlen) {

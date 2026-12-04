@@ -7374,6 +7374,34 @@ int collab_send_tempo_grant(const uint32_t *member_ids, size_t n,
     if (!ok) collab_fail(err,errlen,"collab: tempo_grant send failed");
     return ok;
 }
+int collab_room_delete(char *err, size_t errlen) {
+    cJSON *msg;
+    int ok;
+    if (!collab_transport || !collab_joined_flag) {
+        collab_fail(err,errlen,"collab: join a room first");
+        return 0;
+    }
+    if (!collab_am_owner) {
+        collab_fail(err,errlen,"collab: only the owner deletes the room");
+        return 0;
+    }
+    msg=cJSON_CreateObject();
+    if (!msg) {
+        collab_fail(err,errlen,"collab: out of memory");
+        return 0;
+    }
+    cJSON_AddStringToObject(msg,"t","room_delete");
+    ok=collab_send_json(msg);
+    cJSON_Delete(msg);
+    if (!ok) {
+        collab_fail(err,errlen,"collab: room_delete send failed");
+        return 0;
+    }
+    /* The director closes every member and destroys the room. Treat the
+       successful send as the end of this local session; there is no ack. */
+    collab_leave_room();
+    return 1;
+}
 int collab_leave_room(void) {
     if (collab_transport && collab_joined_flag) {
         cJSON *msg=cJSON_CreateObject();

@@ -1727,6 +1727,10 @@ green, docs updated. Milestones map to brief §19 phases.
       snapshot, the status line and F9 show `⚠resync`, and the state clears
       when the snapshot applies. `test_collab_flow` forces the timeout and
       verifies the peer recovery.
+- [x] Live-instance recovery harness: `tests/test_collab_live.c` creates a
+      disposable room, syncs a >64 KiB document, forces a deadline and
+      verifies kind 5 recovery plus owner room deletion. It skips without
+      `TOMPOUCE_LIVE_URL`; documented in `docs/hosting.md` §8.1.
 - [ ] Extend the §13.7 checks with dynamic-input XSS coverage (T31) and
       terminal rendering of duplicate-nick fingerprints (T35). Staging
       behind relayd still needs TLS/header/quota checks.

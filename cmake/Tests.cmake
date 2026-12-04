@@ -72,6 +72,8 @@ if(WITH_COLLAB)
             PkgConfig::LIBWEBSOCKETS)
         tompouce_test(director_log)
         target_include_directories(test_director_log PRIVATE director)
+        tompouce_test(director_config)
+        target_include_directories(test_director_config PRIVATE director)
         target_include_directories(test_director_codes PRIVATE director)
         target_include_directories(test_director_api PRIVATE director)
         target_sources(test_director_api PRIVATE director/client_limit.c

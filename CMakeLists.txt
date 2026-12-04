@@ -90,8 +90,9 @@ if(WITH_DIRECTOR)
     add_executable(tompouce-director director/main.c director/session.c
         director/room.c director/store.c director/blob_store.c director/blob_http.c
         director/codes.c director/web_api.c director/web_http.c director/census.c
-        director/admin.c director/client_limit.c director/log.c
-        director/rate_limits.c src/collab_proto.c src/collab_crypto.c)
+        director/admin.c director/client_limit.c director/config.c
+        director/log.c director/rate_limits.c src/collab_proto.c
+        src/collab_crypto.c)
     target_include_directories(tompouce-director PRIVATE include director
         "${CMAKE_CURRENT_BINARY_DIR}/generated")
     add_dependencies(tompouce-director embedded_web_assets)

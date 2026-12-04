@@ -22,6 +22,14 @@
 #define STORE_FILE_MAX (300u*1024u*1024u)
 #define STORE_BLOB_MAX (1024u*1024u)
 static char store_dir[1024]="";
+static uint64_t store_total=0;
+static uint64_t store_total_limit=0;
+uint64_t director_store_total_bytes(void) {
+    return store_total;
+}
+void director_store_set_total_limit(uint64_t limit) {
+    store_total_limit=limit;
+}
 /* mkdir -p with 0700 leaves; succeeds when the path already exists. */
 static int store_mkdir_p(const char *dir) {
     size_t i, length;
@@ -56,6 +64,7 @@ int director_store_set_dir(const char *path) {
         return 0;
     }
     snprintf(store_dir,sizeof(store_dir),"%s",path);
+    store_total=0;
     return 1;
 }
 int director_store_active(void) {
@@ -187,6 +196,8 @@ int director_store_save(const DirectorRoom *room) {
     char path[2048], tmp[2064], *text=NULL;
     int fd=-1, ok=0, have_tmp=0;
     FILE *file=NULL;
+    struct stat oldst;
+    uint64_t new_size, old_size=0, base;
     unsigned i;
     if (!store_dir[0] || !room || !room->used || !store_room_ok(room->id))
         return 0;
@@ -424,7 +435,16 @@ int director_store_save(const DirectorRoom *room) {
     cJSON_Delete(root);
     root=NULL;
     if (!text) goto done;
+    new_size=(uint64_t)strlen(text);
     store_path(path,sizeof(path),room->id);
+    if (stat(path,&oldst)==0) {
+        if (!S_ISREG(oldst.st_mode) || oldst.st_size<0) goto done;
+        old_size=(uint64_t)oldst.st_size;
+    } else if (errno!=ENOENT) goto done;
+    base=store_total>=old_size?store_total-old_size:0;
+    if (store_total_limit &&
+        (new_size>store_total_limit || base>store_total_limit-new_size))
+        goto done;
     snprintf(tmp,sizeof(tmp),"%s/.%s.XXXXXX",store_dir,room->id);
     fd=mkstemp(tmp);
     if (fd<0) goto done;
@@ -442,6 +462,7 @@ int director_store_save(const DirectorRoom *room) {
     }
     file=NULL;
     if (rename(tmp,path)!=0) goto done;
+    store_total=base+new_size;
     ok=1;
 done:
     if (fd>=0) close(fd);
@@ -460,10 +481,17 @@ done:
 }
 int director_store_delete(const char *room_id) {
     char path[2048];
+    struct stat st;
+    uint64_t size=0;
     if (!store_room_ok(room_id)) return 0;
     if (!store_dir[0]) return 1;
     store_path(path,sizeof(path),room_id);
-    return unlink(path)==0 || errno==ENOENT;
+    if (stat(path,&st)==0 && S_ISREG(st.st_mode) && st.st_size>0)
+        size=(uint64_t)st.st_size;
+    if (unlink(path)!=0 && errno!=ENOENT) return 0;
+    if (size<=store_total) store_total-=size;
+    else store_total=0;
+    return 1;
 }
 void director_store_drop(const char *room_id) {
     (void)director_store_delete(room_id);
@@ -932,6 +960,7 @@ done:
 void director_store_load_all(void) {
     DIR *dir;
     struct dirent *entry;
+    struct stat st;
     uint64_t now_us;
     unsigned loaded=0, skipped=0;
     if (!store_dir[0]) return;
@@ -940,6 +969,7 @@ void director_store_load_all(void) {
         fprintf(stderr,"tompouce-director: cannot read --state-dir\n");
         return;
     }
+    store_total=0;
     now_us=director_now_us();
     while ((entry=readdir(dir))!=NULL) {
         const char *name=entry->d_name;
@@ -953,6 +983,11 @@ void director_store_load_all(void) {
             continue;
         }
         snprintf(path,sizeof(path),"%s/%s",store_dir,name);
+        if (stat(path,&st)==0 && S_ISREG(st.st_mode) && st.st_size>0) {
+            uint64_t size=(uint64_t)st.st_size;
+            store_total=size>UINT64_MAX-store_total?
+                UINT64_MAX:store_total+size;
+        }
         if (store_load_room(id,path,now_us)) loaded++;
         else {
             fprintf(stderr,"tompouce-director: skipping bad room file %s\n",

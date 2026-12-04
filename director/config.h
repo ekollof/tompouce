@@ -1,0 +1,18 @@
+#ifndef DIRECTOR_CONFIG_H
+#define DIRECTOR_CONFIG_H
+#include <stddef.h>
+#include <stdint.h>
+enum {
+    DIRECTOR_ROOM_CREATION_OPEN=0,
+    DIRECTOR_ROOM_CREATION_CLOSED=1
+};
+typedef struct {
+    int room_creation;
+    uint64_t store_total_bytes;
+} DirectorSettings;
+void director_settings_default(DirectorSettings *settings);
+int director_settings_parse(const char *path, DirectorSettings *settings,
+    char *err, size_t errlen);
+int director_room_creation_parse(const char *value, int *out);
+const char *director_room_creation_name(int mode);
+#endif

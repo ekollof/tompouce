@@ -3,6 +3,7 @@
 #include "collab_proto.h"
 #include "admin.h"
 #include "blob_http.h"
+#include "config.h"
 #include "blob_store.h"
 #include "codes.h"
 #include "log.h"
@@ -11,6 +12,7 @@
 #include "session.h"
 #include "store.h"
 #include <arpa/inet.h>
+#include <errno.h>
 #include <libwebsockets.h>
 #include <signal.h>
 #include <stdio.h>
@@ -173,6 +175,14 @@ static void usage(const char *program) {
         "  --state-dir DIR     persist rooms (opaque sealed blobs only)\n"
         "                      to DIR/<room>.json, mode 0600, flushed every\n"
         "                      second and on clean shutdown\n"
+        "  --config PATH       strict key=value settings file:\n"
+        "                      room_creation=open-pow|closed,\n"
+        "                      store_total_bytes=BYTES\n"
+        "  --room-creation MODE\n"
+        "                      override room_creation (open-pow default;\n"
+        "                      closed refuses /v1/pow and /v1/rooms)\n"
+        "  --store-total-bytes BYTES\n"
+        "                      total room-file backstop; 0 disables\n"
         "  --blob-store        enable the opt-in user-sound ciphertext\n"
         "                      store (2 MiB/file, 16 MiB/room; self-hosted\n"
         "                      only, never on the public instance)\n"
@@ -312,11 +322,35 @@ int main(int argc, char **argv) {
     int no_syslog=0;
     static char admin_socket_path[1024];
     const char *admin_path=NULL;
+    const char *config_path=NULL;
+    DirectorSettings settings;
+    int room_creation;
+    uint64_t store_total_bytes;
+    char settings_error[256]="";
     int i;
     memset(&config,0,sizeof(config));
     config.server_name="tompouce-director";
     config.server_version=DIRECTOR_VERSION;
     config.server_source=DIRECTOR_SOURCE;
+    director_settings_default(&settings);
+    for (i=1;i<argc;i++) {
+        if (!strcmp(argv[i],"--config")) {
+            if (i+1>=argc || config_path) {
+                fprintf(stderr,"tompouce-director: --config needs one "
+                    "path\n");
+                return 1;
+            }
+            config_path=argv[++i];
+        }
+    }
+    if (config_path && !director_settings_parse(config_path,&settings,
+            settings_error,sizeof(settings_error))) {
+        fprintf(stderr,"tompouce-director: %s\n",
+            settings_error[0]?settings_error:"bad configuration");
+        return 1;
+    }
+    room_creation=settings.room_creation;
+    store_total_bytes=settings.store_total_bytes;
     for (i=1;i<argc;i++) {
         if (!strcmp(argv[i],"--help") || !strcmp(argv[i],"-h")) {
             usage(argv[0]);
@@ -417,6 +451,37 @@ int main(int argc, char **argv) {
             trust_proxy=1;
             continue;
         }
+        if (!strcmp(argv[i],"--config") && i+1<argc) {
+            i++;
+            continue;
+        }
+        if (!strcmp(argv[i],"--room-creation") && i+1<argc) {
+            if (!director_room_creation_parse(argv[++i],&room_creation)) {
+                fprintf(stderr,"tompouce-director: room_creation must be "
+                    "open-pow or closed\n");
+                return 1;
+            }
+            continue;
+        }
+        if (!strcmp(argv[i],"--store-total-bytes") && i+1<argc) {
+            const char *text=argv[++i];
+            char *end=NULL;
+            unsigned long long value;
+            if (text[0]<'0' || text[0]>'9') {
+                fprintf(stderr,"tompouce-director: --store-total-bytes "
+                    "needs a decimal byte count\n");
+                return 1;
+            }
+            errno=0;
+            value=strtoull(text,&end,10);
+            if (errno || !end || end==text || *end) {
+                fprintf(stderr,"tompouce-director: --store-total-bytes "
+                    "needs a decimal byte count\n");
+                return 1;
+            }
+            store_total_bytes=(uint64_t)value;
+            continue;
+        }
         if (!strcmp(argv[i],"--syslog")) {
             want_syslog=1;
             continue;
@@ -467,6 +532,8 @@ int main(int argc, char **argv) {
         return 1;
     }
     director_web_api_set_trust_proxy(trust_proxy);
+    director_web_api_set_room_creation(room_creation);
+    director_store_set_total_limit(store_total_bytes);
     if (no_admin_socket && admin_socket_arg) {
         fprintf(stderr,"tompouce-director: --admin-socket and "
             "--no-admin-socket are exclusive\n");

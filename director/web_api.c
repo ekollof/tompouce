@@ -4,6 +4,7 @@
 #include "web_api.h"
 #include "client_limit.h"
 #include "collab_proto.h"
+#include "config.h"
 #include "log.h"
 #include "room.h"
 #include <cjson/cJSON.h>
@@ -40,9 +41,14 @@ typedef struct {
 } ApiChallenge;
 static ApiChallenge challenges[API_CHALLENGES];
 static int trust_proxy=0;
+static int room_creation_mode=0;
 void director_web_api_set_trust_proxy(int on) {
     trust_proxy=on?1:0;
     director_quota_reset();
+}
+void director_web_api_set_room_creation(int mode) {
+    room_creation_mode=mode==DIRECTOR_ROOM_CREATION_CLOSED?
+        DIRECTOR_ROOM_CREATION_CLOSED:DIRECTOR_ROOM_CREATION_OPEN;
 }
 void director_web_api_reset(void) {
     memset(challenges,0,sizeof(challenges));
@@ -205,6 +211,15 @@ static int refuse_quota(struct lws *wsi) {
     if (!obj) return -1;
     cJSON_AddStringToObject(obj,"error","quota");
     rc=send_json(wsi,429,obj);
+    cJSON_Delete(obj);
+    return rc;
+}
+static int refuse_closed(struct lws *wsi) {
+    cJSON *obj=cJSON_CreateObject();
+    int rc;
+    if (!obj) return -1;
+    cJSON_AddStringToObject(obj,"error","closed");
+    rc=send_json(wsi,HTTP_STATUS_FORBIDDEN,obj);
     cJSON_Delete(obj);
     return rc;
 }
@@ -587,10 +602,15 @@ int director_web_api(struct lws *wsi, enum lws_callback_reasons reason,
         if (!path_len || path_len>=sizeof(path)) return 0;
         memcpy(path,uri,path_len);
         path[path_len]=0;
-        if (!strcmp(path,"/v1/pow") && !query)
+        if (!strcmp(path,"/v1/pow") && !query) {
+            if (room_creation_mode==DIRECTOR_ROOM_CREATION_CLOSED)
+                return refuse_closed(wsi);
             return method==LWSHUMETH_GET?handle_pow(wsi):refuse(wsi);
+        }
         if (!strcmp(path,"/v1/rooms")) {
             if (method!=LWSHUMETH_POST) return refuse(wsi);
+            if (room_creation_mode==DIRECTOR_ROOM_CREATION_CLOSED)
+                return refuse_closed(wsi);
             if (create_pending.wsi) return refuse(wsi);
             memset(&create_pending,0,sizeof(create_pending));
             create_pending.wsi=wsi;

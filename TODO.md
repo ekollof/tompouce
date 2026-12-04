@@ -1679,8 +1679,11 @@ green, docs updated. Milestones map to brief §19 phases.
       20-active-rooms-per-prefix cap, `/about` asset hashes and director
       event-log redaction are implemented; idle expiry, metrics and health
       exist.
-- [ ] Config system + store accounting (`store_total_bytes` backstop, unified
-      `room_creation`), `rc.d` + systemd units, SIGHUP reload, director
+- [x] Config file (`--config`), `store_total_bytes` backstop and unified
+      `room_creation = open-pow|closed` (`--room-creation`,
+      `--store-total-bytes`).
+- [ ] Remaining config/ops work: `invite-only` creation tokens, the rest of
+      the planned keys, `rc.d` + systemd units, SIGHUP reload, director
       load-shedding, container build.
 - [ ] Fuzz client (30 min, bounded memory), load test, §13.7 review pass
       (every row: test or written rationale), staging deploy behind relayd

@@ -12,6 +12,8 @@ void director_web_api_reset(void);
 /* Honor X-ClientIP / X-Forwarded-For only from a loopback TCP peer and
    apply per-prefix PoW/creation quotas. Off unless --trust-proxy. */
 void director_web_api_set_trust_proxy(int on);
+/* 0 open-pow, 1 closed; closed refuses /v1/pow and /v1/rooms. */
+void director_web_api_set_room_creation(int mode);
 int director_web_api_verify_invite(const uint8_t opk[32],
     const uint8_t challenge[32], const char *room, const char *id,
     const uint8_t ipk[32], int role, uint64_t ttl, uint32_t uses,

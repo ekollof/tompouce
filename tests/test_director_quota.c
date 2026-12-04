@@ -439,6 +439,49 @@ static void check_prefix_cap_live(void) {
     cleanup_prefix_dir(dir,ids);
     printf("quota prefix live ok\n");
 }
+static pid_t start_director_config(const char *binary, int port,
+    const char *config_path) {
+    char addr[64];
+    pid_t pid;
+    snprintf(addr,sizeof(addr),"127.0.0.1:%d",port);
+    pid=fork();
+    assert(pid>=0);
+    if (pid==0) {
+        execl(binary,binary,"--listen",addr,"--no-admin-socket",
+            "--config",config_path,(char *)NULL);
+        _exit(127);
+    }
+    wait_tcp(port);
+    return pid;
+}
+static void check_closed_live(void) {
+    const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
+    char path[]="/tmp/tompouce-closed-XXXXXX";
+    char out[4096];
+    int fd, port, status=0;
+    pid_t pid;
+    static const char config[]=
+        "room_creation = closed\nstore_total_bytes = 0\n";
+    if (!binary || !*binary) binary="./build/tompouce-director";
+    if (access(binary,X_OK)!=0) {
+        printf("quota closed live skipped (no director binary)\n");
+        return;
+    }
+    fd=mkstemp(path);
+    assert(fd>=0);
+    assert(write(fd,config,sizeof(config)-1)==(ssize_t)(sizeof(config)-1));
+    close(fd);
+    port=free_port(17971);
+    assert(port>0);
+    pid=start_director_config(binary,port,path);
+    assert(http_get(port,"/v1/pow","X-ClientIP","203.0.113.7",out,
+        sizeof(out),&status));
+    assert(status==403 && strstr(out,"closed"));
+    kill(pid,SIGTERM);
+    assert(waitpid(pid,NULL,0)==pid);
+    assert(unlink(path)==0);
+    printf("quota closed live ok\n");
+}
 static void check_live(void) {
     const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
     char out[4096];
@@ -498,6 +541,7 @@ int main(void) {
     check_quota();
     check_live();
     check_prefix_cap_live();
+    check_closed_live();
     printf("director quota ok\n");
     return 0;
 }

@@ -3145,6 +3145,10 @@ Environment variables (NEW):
 flags override it. Defaults shown are for a **self-hosted** director.
 `director.public.conf.example` (§18.4) holds the public-instance profile.
 
+The current binary implements `room_creation = open-pow|closed` and
+`store_total_bytes = BYTES`; the other keys below remain the design
+target. `invite-only` is rejected until its creation-token flow lands.
+
 ```
 # Self-hosted defaults below. The public instance overrides room_creation,
 # quotas and the store caps; see the §18.4 table (500 rooms max, 256 KiB /
@@ -3251,7 +3255,7 @@ overrides of the §18.3 self-hosted defaults above):
 | Room lifetime | Deleted after `room_idle_days = 14` without a connection, with all invites and codes. The owner reconnecting resets the clock. | Self-cleaning, no accounts needed. |
 | Members and slots | 16 members, 16 slots (the §7.1 limits) | |
 | Store | `store_slot_bytes = 262144`, `store_room_bytes = 524288` (512 KiB) | Ciphertext is not compressible. Worst case is bounded: 500 rooms × 512 KiB = 256 MiB. Tune after Phase 6 measurements. |
-| Store total | `store_total_bytes = 268435456` (256 MiB, NEW with the config system; enforced across all rooms, `error quota` past it) | The global backstop so many small rooms cannot add up past the box. Until the config system and its accounting land (TODO), the protocol caps (1 MiB snapshot, 64 KiB frames, 256-entry log ring) are the only bound — do not raise room counts past the static table until then. |
+| Store total | `store_total_bytes = 268435456` (256 MiB; enabled with `--config`/`--store-total-bytes`, enforced across all room files; a save that would exceed it fails and leaves the previous file) | The global backstop so many small rooms cannot add up past the box. The default is `0` (disabled) for compatibility; set 256 MiB on the public instance. The static room table remains the other bound. |
 | Invites and codes | 64 invites and 16 active codes per room, TTL ≤ 7 days | |
 | Connections | 10 new connections per minute per IP (burst 20), 64 concurrent per IP, global `LimitNOFILE` sized to the cap | See §13.6. |
 | Lookups | `GET /v1/codes/<code>` 5 per minute per IP, `GET /v1/invites/<id>` 30 per minute, `GET /v1/pow` 30 per minute | Enumeration defense (T24). |

@@ -1,0 +1,76 @@
+/* Strict director configuration: known keys only, bounded file, defaults,
+   CLI-compatible room_creation and store_total_bytes parsing. */
+#include "../director/config.c"
+#include <assert.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+static void write_config(char *path, const char *text) {
+    char local[]="/tmp/tompouce-cfg-XXXXXX";
+    int fd=mkstemp(local);
+    size_t length=strlen(text);
+    assert(fd>=0);
+    assert(write(fd,text,length)==(ssize_t)length);
+    close(fd);
+    snprintf(path,64,"%s",local);
+}
+static void expect_bad(const char *text) {
+    char path[]="/tmp/tompouce-cfg-XXXXXX";
+    char err[256];
+    DirectorSettings settings;
+    write_config(path,text);
+    assert(!director_settings_parse(path,&settings,err,sizeof(err)));
+    assert(err[0]!=0);
+    assert(unlink(path)==0);
+}
+int main(void) {
+    char path[]="/tmp/tompouce-cfg-XXXXXX";
+    char err[256];
+    DirectorSettings settings;
+    write_config(path,
+        " # comment\nroom_creation = closed\n"
+        "store_total_bytes = 1048576\n");
+    assert(director_settings_parse(path,&settings,err,sizeof(err)));
+    assert(settings.room_creation==DIRECTOR_ROOM_CREATION_CLOSED);
+    assert(settings.store_total_bytes==1048576);
+    assert(!strcmp(director_room_creation_name(settings.room_creation),
+        "closed"));
+    assert(unlink(path)==0);
+
+    write_config(path,"room_creation=open-pow\nstore_total_bytes=0\n");
+    assert(director_settings_parse(path,&settings,err,sizeof(err)));
+    assert(settings.room_creation==DIRECTOR_ROOM_CREATION_OPEN);
+    assert(settings.store_total_bytes==0);
+    assert(unlink(path)==0);
+
+    write_config(path,"# only defaults\n");
+    assert(director_settings_parse(path,&settings,err,sizeof(err)));
+    assert(settings.room_creation==DIRECTOR_ROOM_CREATION_OPEN);
+    assert(settings.store_total_bytes==0);
+    assert(unlink(path)==0);
+
+    expect_bad("unknown_key = 1\n");
+    expect_bad("room_creation = closed\nroom_creation = open-pow\n");
+    expect_bad("room_creation = invite-only\n");
+    expect_bad("store_total_bytes = -1\n");
+    expect_bad("store_total_bytes = nope\n");
+    expect_bad("store_total_bytes = 12x\n");
+    expect_bad("store_total_bytes = +12\n");
+    expect_bad("room_creation\n");
+    expect_bad("room_creation = closed\nroom_creation\n");
+
+    assert(!director_settings_parse("/does/not/exist",&settings,err,
+        sizeof(err)));
+    assert(err[0]!=0);
+
+    {
+        char big[CONFIG_MAX+2];
+        memset(big,'#',sizeof(big)-1);
+        big[sizeof(big)-1]=0;
+        expect_bad(big);
+    }
+    printf("director config ok\n");
+    return 0;
+}

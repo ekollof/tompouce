@@ -235,13 +235,33 @@ curl -s http://127.0.0.1:7420/about
 # same page through the existing `/j/*` proxy rule.
 ```
 
-There is no config-file system yet (TODO): the director is configured
-with CLI flags, and `--state-dir` is the only persistence knob that
-matters here. The `--config /etc/tompouce/director.conf` path in the
-service files below is reserved for it. Minimal viable run:
+The director accepts a strict key=value file with `--config PATH`;
+command-line flags override it. The currently implemented keys are:
+
+```
+room_creation = open-pow       # open-pow | closed
+store_total_bytes = 0          # 0 disables; bytes across all room files
+```
+
+`room_creation = closed` refuses both `/v1/pow` and `/v1/rooms`; the
+`invite-only` mode is not implemented yet and is rejected at startup.
+`store_total_bytes` is a backstop over the JSON room files (the opaque
+snapshot/log records); a save that would exceed it fails and leaves the
+previous file in place. Existing state still loads if the limit is
+lowered below its current size, but no new room can grow until it fits.
+`--room-creation` and `--store-total-bytes` provide one-run overrides.
+Minimal viable run:
 
 ```
 tompouce-director --listen 127.0.0.1:7420 --state-dir /var/lib/tompouce-director
+```
+
+With a config file:
+
+```
+tompouce-director --listen 127.0.0.1:7420 \
+  --state-dir /var/lib/tompouce-director \
+  --config /etc/tompouce/director.conf
 ```
 
 Keep it on loopback and put a proxy from §5–§7 in front for TLS, or pass

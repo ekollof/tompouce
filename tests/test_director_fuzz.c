@@ -15,7 +15,7 @@
 #include <time.h>
 #define DIRECTOR_SESSIONS_MAX 64
 #define DIRECTOR_SESSION_TX_MAX (64u*1024u)
-static int writable_calls;
+static uint64_t writable_calls;
 static int test_writable(struct lws *wsi) {
     (void)wsi;
     writable_calls++;

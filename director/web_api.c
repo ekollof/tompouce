@@ -15,6 +15,15 @@
 #define API_CHALLENGES 16
 #define API_CHALLENGE_TTL_US (120u*1000000u)
 #define API_BODY_MAX 8192
+#define API_POW_CHALLENGES 64
+#define API_POW_SALT_BYTES 16
+#define API_POW_BITS 16
+typedef struct {
+    int used;
+    uint8_t salt[API_POW_SALT_BYTES];
+    uint64_t issued;
+} ApiPow;
+static ApiPow pow_challenges[API_POW_CHALLENGES];
 typedef struct {
     int used;
     char room[27];
@@ -24,6 +33,7 @@ typedef struct {
 static ApiChallenge challenges[API_CHALLENGES];
 void director_web_api_reset(void) {
     memset(challenges,0,sizeof(challenges));
+    memset(pow_challenges,0,sizeof(pow_challenges));
 }
 static ApiChallenge *challenge_find(const char *room) {
     unsigned i;
@@ -160,9 +170,16 @@ static int refuse(struct lws *wsi) {
 }
 static struct {
     struct lws *wsi;
+    char path[256];
     unsigned char data[API_BODY_MAX+1];
     size_t len;
 } pending;
+static struct {
+    struct lws *wsi;
+    char path[256];
+    unsigned char data[API_BODY_MAX+1];
+    size_t len;
+} create_pending;
 /* Owner proof from a POST body: room, live challenge and signature. */
 static int owner_proof(const cJSON *body, DirectorRoom **room_out,
     const uint8_t **challenge_out) {
@@ -346,6 +363,120 @@ static int handle_challenge(struct lws *wsi) {
     cJSON_Delete(reply);
     return rc;
 }
+static int pow_leading_zero(const uint8_t hash[32], unsigned bits) {
+    unsigned zero=0, i;
+    for (i=0;i<32;i++) {
+        uint8_t v=hash[i];
+        if (!v) { zero+=8; if (zero>=bits) return 1; continue; }
+        while (!(v&0x80)) { zero++; v<<=1; if (zero>=bits) return 1; }
+        break;
+    }
+    return zero>=bits;
+}
+static int pow_consume(const uint8_t opk[32], const char *salt_b64,
+    uint64_t nonce) {
+    uint8_t salt[API_POW_SALT_BYTES], msg[API_POW_SALT_BYTES+8+32];
+    uint8_t hash[32];
+    size_t outlen=0;
+    unsigned i;
+    if (!opk || !salt_b64 ||
+        !cp_b64_decode(salt_b64,salt,sizeof(salt),&outlen) ||
+        outlen!=sizeof(salt)) return 0;
+    for (i=0;i<API_POW_CHALLENGES;i++) {
+        ApiPow *p=&pow_challenges[i];
+        if (!p->used ||
+            director_now_us()-p->issued>API_CHALLENGE_TTL_US ||
+            memcmp(p->salt,salt,sizeof(salt))) continue;
+        memcpy(msg,salt,sizeof(salt));
+        msg[16]=(uint8_t)(nonce>>56);
+        msg[17]=(uint8_t)(nonce>>48);
+        msg[18]=(uint8_t)(nonce>>40);
+        msg[19]=(uint8_t)(nonce>>32);
+        msg[20]=(uint8_t)(nonce>>24);
+        msg[21]=(uint8_t)(nonce>>16);
+        msg[22]=(uint8_t)(nonce>>8);
+        msg[23]=(uint8_t)nonce;
+        memcpy(msg+24,opk,32);
+        crypto_hash_sha256(hash,msg,sizeof(msg));
+        if (!pow_leading_zero(hash,API_POW_BITS)) return 0;
+        p->used=0;
+        return 1;
+    }
+    return 0;
+}
+static int handle_pow(struct lws *wsi) {
+    ApiPow *p=NULL;
+    char salt_b64[64];
+    cJSON *reply;
+    unsigned i;
+    for (i=0;i<API_POW_CHALLENGES;i++) {
+        if (!pow_challenges[i].used ||
+            director_now_us()-pow_challenges[i].issued>API_CHALLENGE_TTL_US) {
+            p=&pow_challenges[i];
+            break;
+        }
+    }
+    if (!p) return refuse(wsi);
+    memset(p,0,sizeof(*p));
+    randombytes_buf(p->salt,sizeof(p->salt));
+    p->issued=director_now_us();
+    p->used=1;
+    if (cp_b64_encode(p->salt,sizeof(p->salt),salt_b64,
+            sizeof(salt_b64))==0) return refuse(wsi);
+    reply=cJSON_CreateObject();
+    if (!reply) return -1;
+    cJSON_AddStringToObject(reply,"salt",salt_b64);
+    cJSON_AddNumberToObject(reply,"bits",API_POW_BITS);
+    cJSON_AddNumberToObject(reply,"expires_s",120);
+    {
+        int rc=send_json(wsi,HTTP_STATUS_OK,reply);
+        cJSON_Delete(reply);
+        return rc<0?-1:1;
+    }
+}
+static int handle_room_create(struct lws *wsi, const cJSON *body) {
+    const cJSON *opk_item, *pow, *salt, *nonce;
+    uint8_t opk[32], raw[16];
+    char id[27];
+    size_t outlen=0;
+    double nv;
+    DirectorRoom *room=NULL;
+    unsigned tries;
+    cJSON *reply;
+    if (!cJSON_IsObject(body) ||
+        !(opk_item=cJSON_GetObjectItemCaseSensitive(body,"opk")) ||
+        !cJSON_IsString(opk_item) ||
+        !cp_b64_decode(opk_item->valuestring,opk,sizeof(opk),&outlen) ||
+        outlen!=sizeof(opk) ||
+        !(pow=cJSON_GetObjectItemCaseSensitive(body,"pow")) ||
+        !cJSON_IsObject(pow) ||
+        !(salt=cJSON_GetObjectItemCaseSensitive(pow,"salt")) ||
+        !cJSON_IsString(salt) ||
+        !(nonce=cJSON_GetObjectItemCaseSensitive(pow,"nonce")) ||
+        !cJSON_IsNumber(nonce) || !isfinite(nonce->valuedouble) ||
+        nonce->valuedouble<0 || nonce->valuedouble>=9007199254740992.0 ||
+        floor(nonce->valuedouble)!=nonce->valuedouble)
+        return refuse(wsi);
+    nv=nonce->valuedouble;
+    if (!pow_consume(opk,salt->valuestring,(uint64_t)nv))
+        return refuse(wsi);
+    for (tries=0;tries<32;tries++) {
+        randombytes_buf(raw,sizeof(raw));
+        if (cp_b32_encode(raw,sizeof(raw),id,sizeof(id))!=26) continue;
+        if (director_room_find(id)) continue;
+        room=director_room_create(id,opk,director_now_us());
+        if (room) break;
+    }
+    if (!room) return refuse(wsi);
+    reply=cJSON_CreateObject();
+    if (!reply) return -1;
+    cJSON_AddStringToObject(reply,"room",id);
+    {
+        int rc=send_json(wsi,HTTP_STATUS_OK,reply);
+        cJSON_Delete(reply);
+        return rc<0?-1:1;
+    }
+}
 /* Returns 0 for unhandled, 1 for handled-keep-open, -1 for answered. */
 int director_web_api(struct lws *wsi, enum lws_callback_reasons reason,
     const char *uri, const void *in, size_t len) {
@@ -359,6 +490,16 @@ int director_web_api(struct lws *wsi, enum lws_callback_reasons reason,
     memcpy(path,uri,path_len);
     path[path_len]=0;
     if (reason==LWS_CALLBACK_HTTP) {
+        if (!strcmp(path,"/v1/pow") && !query)
+            return handle_pow(wsi);
+        if (!strcmp(path,"/v1/rooms")) {
+            if (create_pending.wsi) return refuse(wsi);
+            memset(&create_pending,0,sizeof(create_pending));
+            create_pending.wsi=wsi;
+            snprintf(create_pending.path,sizeof(create_pending.path),
+                "%s",path);
+            return 1;
+        }
         if (!strncmp(path,"/v1/owner-challenge",19) && !query)
             return refuse(wsi);
         if (!strncmp(path,"/v1/owner-challenge",19))
@@ -368,6 +509,7 @@ int director_web_api(struct lws *wsi, enum lws_callback_reasons reason,
             if (pending.wsi) return refuse(wsi);
             memset(&pending,0,sizeof(pending));
             pending.wsi=wsi;
+            snprintf(pending.path,sizeof(pending.path),"%s",path);
             return 1;
         }
         if (!strncmp(path,"/v1/invites/",12) &&
@@ -376,11 +518,21 @@ int director_web_api(struct lws *wsi, enum lws_callback_reasons reason,
             if (pending.wsi) return refuse(wsi);
             memset(&pending,0,sizeof(pending));
             pending.wsi=wsi;
+            snprintf(pending.path,sizeof(pending.path),"%s",path);
             return 1;
         }
         return 0;
     }
     if (reason==LWS_CALLBACK_HTTP_BODY) {
+        if (create_pending.wsi==wsi) {
+            if (!in || !len || create_pending.len+(size_t)len>API_BODY_MAX) {
+                memset(&create_pending,0,sizeof(create_pending));
+                return refuse(wsi);
+            }
+            memcpy(create_pending.data+create_pending.len,in,(size_t)len);
+            create_pending.len+=(size_t)len;
+            return 1;
+        }
         if (pending.wsi!=wsi) return 0;
         if (!in || !len || pending.len+(size_t)len>API_BODY_MAX) {
             memset(&pending,0,sizeof(pending));
@@ -393,6 +545,19 @@ int director_web_api(struct lws *wsi, enum lws_callback_reasons reason,
     if (reason==LWS_CALLBACK_HTTP_BODY_COMPLETION) {
         cJSON *body;
         int rc;
+        if (create_pending.wsi==wsi) {
+            create_pending.data[create_pending.len]=0;
+            body=cp_parse_object((const char *)create_pending.data,
+                create_pending.len);
+            if (!body) {
+                memset(&create_pending,0,sizeof(create_pending));
+                return refuse(wsi);
+            }
+            rc=handle_room_create(wsi,body);
+            cJSON_Delete(body);
+            memset(&create_pending,0,sizeof(create_pending));
+            return rc;
+        }
         if (pending.wsi!=wsi) return 0;
         pending.data[pending.len]=0;
         body=cp_parse_object((const char *)pending.data,pending.len);
@@ -400,12 +565,12 @@ int director_web_api(struct lws *wsi, enum lws_callback_reasons reason,
             memset(&pending,0,sizeof(pending));
             return refuse(wsi);
         }
-        if (!strncmp(path,"/v1/invites",11) && !uri[11])
+        if (!strncmp(pending.path,"/v1/invites",11) && !pending.path[11])
             rc=handle_invite_create(wsi,body);
-        else if (!strncmp(uri,"/v1/invites/",12) &&
-            strlen(uri)==12+26+8)
-            rc=handle_invite_revoke(wsi,body,uri+12);
-        else if (!strcmp(uri,"/v1/rooms/lock"))
+        else if (!strncmp(pending.path,"/v1/invites/",12) &&
+            strlen(pending.path)==12+26+8)
+            rc=handle_invite_revoke(wsi,body,pending.path+12);
+        else if (!strcmp(pending.path,"/v1/rooms/lock"))
             rc=handle_lock(wsi,body);
         else rc=refuse(wsi);
         cJSON_Delete(body);
@@ -415,6 +580,8 @@ int director_web_api(struct lws *wsi, enum lws_callback_reasons reason,
     if (reason==LWS_CALLBACK_CLOSED ||
         reason==LWS_CALLBACK_HTTP_DROP_PROTOCOL) {
         if (pending.wsi==wsi) memset(&pending,0,sizeof(pending));
+        if (create_pending.wsi==wsi)
+            memset(&create_pending,0,sizeof(create_pending));
         return 0;
     }
     return 0;

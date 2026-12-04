@@ -642,6 +642,11 @@ int collab_connect(const CollabConfig *cfg, char *err, size_t errlen) {
     }
     collab_disconnect();
     collab_current_state=COLLAB_CONNECTING;
+    if (!ccr_init()) {
+        collab_current_state=COLLAB_FAILED;
+        if (err && errlen>0) snprintf(err,errlen,"collab: sodium init failed");
+        return 0;
+    }
     if (!collab_ensure_nick(cfg->nick_override[0]?cfg->nick_override:NULL,
             fail,sizeof(fail))) {
         collab_current_state=COLLAB_FAILED;
@@ -7340,25 +7345,248 @@ int collab_generate_room(char *room_id_out, uint8_t key_out[32]) {
     randombytes_buf(key_out,32);
     return 1;
 }
+/* --- public room creation: PoW + POST /v1/rooms (§18.4) --- */
+static int collab_http_origin(char *out, size_t cap) {
+    const char *rest;
+    size_t hostlen;
+    int w;
+    if (!out || !cap || !collab_url[0]) return 0;
+    if (!strncmp(collab_url,"ws://",5)) {
+        rest=collab_url+5;
+        hostlen=strcspn(rest,"/?#");
+        if (!hostlen || hostlen>512) return 0;
+        w=snprintf(out,cap,"http://%.*s",(int)hostlen,rest);
+    } else if (!strncmp(collab_url,"wss://",6)) {
+        rest=collab_url+6;
+        hostlen=strcspn(rest,"/?#");
+        if (!hostlen || hostlen>512) return 0;
+        w=snprintf(out,cap,"https://%.*s",(int)hostlen,rest);
+    } else return 0;
+    return w>0 && (size_t)w<cap;
+}
+static size_t collab_http_write(void *contents, size_t size, size_t nmemb,
+    void *userp) {
+    return collab_blob_write(contents,size,nmemb,userp);
+}
+static int collab_http_json(const char *url, const char *post, char **out,
+    size_t *outlen) {
+    CURL *h=NULL;
+    struct curl_slist *hdrs=NULL;
+    CollabBlobBody body={0};
+    CURLcode code;
+    long status=0;
+    int ok=0;
+    if (out) *out=NULL;
+    if (outlen) *outlen=0;
+    if (!url || !out || !outlen) return 0;
+    h=curl_easy_init();
+    if (!h) return 0;
+    if (post) {
+        hdrs=curl_slist_append(hdrs,"Content-Type: application/json");
+        if (!hdrs) goto done;
+    }
+    curl_easy_setopt(h,CURLOPT_URL,url);
+    if (hdrs) curl_easy_setopt(h,CURLOPT_HTTPHEADER,hdrs);
+    curl_easy_setopt(h,CURLOPT_TIMEOUT,30L);
+    curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,8L);
+    curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L);
+    curl_easy_setopt(h,CURLOPT_FOLLOWLOCATION,0L);
+    curl_easy_setopt(h,CURLOPT_PROXY,"");
+    if (post) {
+        curl_easy_setopt(h,CURLOPT_POST,1L);
+        curl_easy_setopt(h,CURLOPT_POSTFIELDS,post);
+        curl_easy_setopt(h,CURLOPT_POSTFIELDSIZE,(long)strlen(post));
+    }
+    if (!strncmp(url,"https://",8)) {
+        curl_easy_setopt(h,CURLOPT_SSL_VERIFYPEER,1L);
+        curl_easy_setopt(h,CURLOPT_SSL_VERIFYHOST,2L);
+        if (collab_tls_ca[0])
+            curl_easy_setopt(h,CURLOPT_CAINFO,collab_tls_ca);
+        if (collab_tls_client_cert[0] && collab_tls_client_key[0]) {
+            curl_easy_setopt(h,CURLOPT_SSLCERT,collab_tls_client_cert);
+            curl_easy_setopt(h,CURLOPT_SSLKEY,collab_tls_client_key);
+        }
+    }
+    curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,collab_http_write);
+    curl_easy_setopt(h,CURLOPT_WRITEDATA,&body);
+    code=curl_easy_perform(h);
+    if (code==CURLE_OK)
+        curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&status);
+    if (code==CURLE_OK && status==200 && body.data &&
+        body.len<=65536) {
+        *out=(char *)body.data;
+        *outlen=body.len;
+        body.data=NULL;
+        ok=1;
+    }
+done:
+    if (body.data) {
+        sodium_memzero(body.data,body.len);
+        free(body.data);
+    }
+    if (hdrs) curl_slist_free_all(hdrs);
+    if (h) curl_easy_cleanup(h);
+    return ok;
+}
+static int collab_pow_ok(const uint8_t hash[32], unsigned bits) {
+    unsigned zero=0, i;
+    for (i=0;i<32;i++) {
+        uint8_t v=hash[i];
+        if (!v) { zero+=8; if (zero>=bits) return 1; continue; }
+        while (!(v&0x80)) { zero++; v<<=1; if (zero>=bits) return 1; }
+        break;
+    }
+    return zero>=bits;
+}
+static int collab_public_room_create(char room[27], uint8_t key[32],
+    uint8_t owner_seed[32], uint8_t owner_sk[64], uint8_t owner_pk[32],
+    char *err, size_t errlen) {
+    char base[640], url[768], *text=NULL, *post=NULL;
+    size_t textlen=0;
+    cJSON *pow=NULL, *body=NULL;
+    const cJSON *salt_item, *bits_item, *room_item;
+    uint8_t salt[16], hash[32], msg[16+8+32];
+    size_t saltlen=0;
+    uint64_t nonce, limit, i;
+    unsigned bits;
+    int ok=0;
+    if (!collab_http_origin(base,sizeof(base))) {
+        collab_fail(err,errlen,"collab: no HTTP origin for PoW");
+        return 0;
+    }
+    snprintf(url,sizeof(url),"%s/v1/pow",base);
+    if (!collab_http_json(url,NULL,&text,&textlen)) {
+        collab_fail(err,errlen,"collab: proof-of-work challenge unavailable");
+        return 0;
+    }
+    pow=cJSON_ParseWithLength(text,textlen);
+    if (!pow || !cJSON_IsObject(pow) ||
+        !(salt_item=cJSON_GetObjectItemCaseSensitive(pow,"salt")) ||
+        !cJSON_IsString(salt_item) ||
+        !cp_b64_decode(salt_item->valuestring,salt,sizeof(salt),&saltlen) ||
+        saltlen!=sizeof(salt) ||
+        !(bits_item=cJSON_GetObjectItemCaseSensitive(pow,"bits")) ||
+        !cJSON_IsNumber(bits_item) || bits_item->valuedouble<1 ||
+        bits_item->valuedouble>20 ||
+        floor(bits_item->valuedouble)!=bits_item->valuedouble) {
+        collab_fail(err,errlen,"collab: bad proof-of-work challenge");
+        goto done;
+    }
+    bits=(unsigned)bits_item->valuedouble;
+    randombytes_buf(key,32);
+    randombytes_buf(owner_seed,32);
+    if (crypto_sign_seed_keypair(owner_pk,owner_sk,owner_seed)!=0) {
+        collab_fail(err,errlen,"collab: owner key generation failed");
+        goto done;
+    }
+    limit=1ULL<<bits;
+    for (nonce=0;nonce<limit;nonce++) {
+        for (i=0;i<16;i++) msg[i]=salt[i];
+        for (i=0;i<8;i++) msg[16+i]=(uint8_t)(nonce>>(56-8*i));
+        memcpy(msg+24,owner_pk,32);
+        crypto_hash_sha256(hash,msg,sizeof(msg));
+        if (collab_pow_ok(hash,bits)) break;
+    }
+    if (nonce>=limit) {
+        collab_fail(err,errlen,"collab: proof-of-work exhausted");
+        goto done;
+    }
+    body=cJSON_CreateObject();
+    if (!body) {
+        collab_fail(err,errlen,"collab: out of memory");
+        goto done;
+    }
+    {
+        char opk_b64[64], salt_b64[64];
+        cJSON *pobj=cJSON_CreateObject();
+        if (!pobj || cp_b64_encode(owner_pk,32,opk_b64,sizeof(opk_b64))==0 ||
+            cp_b64_encode(salt,sizeof(salt),salt_b64,sizeof(salt_b64))==0) {
+            cJSON_Delete(pobj);
+            collab_fail(err,errlen,"collab: out of memory");
+            goto done;
+        }
+        cJSON_AddStringToObject(pobj,"salt",salt_b64);
+        cJSON_AddNumberToObject(pobj,"nonce",(double)nonce);
+        cJSON_AddStringToObject(body,"opk",opk_b64);
+        cJSON_AddItemToObject(body,"pow",pobj);
+    }
+    post=cJSON_PrintUnformatted(body);
+    if (!post) {
+        collab_fail(err,errlen,"collab: out of memory");
+        goto done;
+    }
+    free(text);
+    text=NULL;
+    textlen=0;
+    snprintf(url,sizeof(url),"%s/v1/rooms",base);
+    if (!collab_http_json(url,post,&text,&textlen)) {
+        collab_fail(err,errlen,"collab: room creation refused");
+        goto done;
+    }
+    {
+        cJSON *reply=cJSON_ParseWithLength(text,textlen);
+        if (!reply ||
+            !(room_item=cJSON_GetObjectItemCaseSensitive(reply,"room")) ||
+            !cJSON_IsString(room_item) || !room_item->valuestring ||
+            strlen(room_item->valuestring)!=26 ||
+            !ccr_room_ok(room_item->valuestring)) {
+            cJSON_Delete(reply);
+            collab_fail(err,errlen,"collab: bad room creation reply");
+            goto done;
+        }
+        snprintf(room,27,"%s",room_item->valuestring);
+        cJSON_Delete(reply);
+    }
+    ok=1;
+done:
+    cJSON_Delete(pow);
+    cJSON_Delete(body);
+    free(post);
+    if (text) {
+        sodium_memzero(text,textlen);
+        free(text);
+    }
+    return ok;
+}
 int collab_host_room(char *err, size_t errlen) {
     char room_id[CCR_ROOM_ID_LEN+1];
-    uint8_t key[32];
-    int ok;
+    uint8_t key[32], owner_seed[32], owner_sk[CCR_SK_BYTES];
+    uint8_t owner_pk[CCR_PK_BYTES];
+    int ok=0, public_room=0;
     if (!collab_transport || collab_current_state!=COLLAB_CONNECTED) {
         collab_fail(err,errlen,"collab: connect first");
         return 0;
     }
-    if (!collab_generate_room(room_id,key)) {
+    memset(room_id,0,sizeof(room_id));
+    memset(key,0,sizeof(key));
+    memset(owner_seed,0,sizeof(owner_seed));
+    memset(owner_sk,0,sizeof(owner_sk));
+    memset(owner_pk,0,sizeof(owner_pk));
+    if (collab_public_room_create(room_id,key,owner_seed,owner_sk,owner_pk,
+            err,errlen))
+        public_room=1;
+    else if (!collab_generate_room(room_id,key)) {
         collab_fail(err,errlen,"collab: no randomness available");
-        return 0;
+        goto done;
     }
-    ok=collab_join_room(room_id,key,1,err,errlen);
-    if (ok && !collab_owner_store(room_id,collab_self_sk,collab_self_pk,
-            err,errlen)) {
-        collab_leave_room();
-        ok=0;
+    if (public_room) {
+        ok=collab_join_inner(room_id,key,1,0,NULL,NULL,NULL,0,NULL,
+            owner_seed,0,-1,err,errlen);
+        if (ok) ok=collab_owner_store(room_id,owner_sk,owner_pk,err,errlen);
+    } else {
+        ok=collab_join_room(room_id,key,1,err,errlen);
+        if (ok && !collab_owner_store(room_id,collab_self_sk,collab_self_pk,
+                err,errlen)) {
+            collab_leave_room();
+            ok=0;
+        }
     }
+    if (!ok && public_room) collab_leave_room();
+done:
     sodium_memzero(key,sizeof(key));
+    sodium_memzero(owner_seed,sizeof(owner_seed));
+    sodium_memzero(owner_sk,sizeof(owner_sk));
+    sodium_memzero(owner_pk,sizeof(owner_pk));
     return ok;
 }
 const char *collab_room_id(void) {

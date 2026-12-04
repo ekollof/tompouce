@@ -182,6 +182,8 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
             if (lws_hdr_copy(wsi,api_uri,sizeof(api_uri),
                     WSI_TOKEN_GET_URI)>0 ||
                 lws_hdr_copy(wsi,api_uri,sizeof(api_uri),
+                    WSI_TOKEN_POST_URI)>0 ||
+                lws_hdr_copy(wsi,api_uri,sizeof(api_uri),
                     WSI_TOKEN_PUT_URI)>0)
                 api_rc=director_web_api(wsi,reason,api_uri,in,len);
             if (api_rc) return api_rc<0?-1:0;

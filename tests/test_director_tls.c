@@ -2,6 +2,7 @@
    and the plaintext non-loopback bind policy. Certificates are generated in
    an isolated temporary directory at test time; no private key is committed. */
 #include "collab.h"
+#include "collab_crypto.h"
 #include "collab_proto.h"
 #include "scheduler.h"
 #include <arpa/inet.h>
@@ -254,6 +255,18 @@ static void start_director(int port, int require_client_cert,
     test_child=pid;
     wait_tcp(port);
 }
+static void start_director_plain(int port) {
+    char addr[64];
+    pid_t pid=fork();
+    CHECK(pid>=0,"plain director fork");
+    if (pid==0) {
+        snprintf(addr,sizeof(addr),"127.0.0.1:%d",port);
+        execl(binary,"tompouce-director","--listen",addr,(char *)NULL);
+        _exit(127);
+    }
+    test_child=pid;
+    wait_tcp(port);
+}
 static void expect_refused(const char *listen) {
     pid_t pid=fork();
     int status=0, tries=0, done=0;
@@ -478,6 +491,20 @@ int main(void) {
                 collab_key_epoch()==before+1,"same-epoch join stays current");
         }
         collab_leave_room();
+        stop_director();
+        /* Public room creation: no admission key, PoW + POST /v1/rooms,
+           then owner auth with the generated owner key. */
+        start_director_plain(port);
+        memset(&cfg,0,sizeof(cfg));
+        snprintf(cfg.url,sizeof(cfg.url),"ws://localhost:%d/v1",port);
+        CHECK(collab_connect(&cfg,err,sizeof(err)),err);
+        CHECK(collab_host_room(err,sizeof(err)),err);
+        CHECK(collab_joined() && collab_synced(),"public host joined");
+        CHECK(ccr_room_ok(collab_room_id()),"public room id");
+        CHECK(collab_invite_create(1,1,60,invite_id,invite_isk,err,
+            sizeof(err)),"public host can invite");
+        collab_leave_room();
+        collab_disconnect();
         stop_director();
         sodium_memzero(admission,sizeof(admission));
         sodium_memzero(seed,sizeof(seed));

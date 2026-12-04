@@ -566,7 +566,7 @@ tompouce-director: eval room=<id> member=2 slot=0 seq=1
 tompouce-director: tempo room=<id> cps=0.500000 clock_seq=3
 tompouce-director: kick room=<id> by=1 target=2 ban=0 members=1
 tompouce-director: leave room=<id> member=1 explicit members=0
-tompouce-director: leave room=<id> member=2 dropped members=0
+tompouce-director: leave room=<id> member=2 retained members=1
 tompouce-director: delete room=<id> by=1
 tompouce-director: disconnect connections=0
 tompouce-director: error room=<id> member=1 code=perm msg=...
@@ -577,7 +577,10 @@ drops, resume-timeout reaps, replacements, evals (slot + director seq),
 tempo applications, kicks and bans, room config changes and every
 refused request show up with room and member ids plus live member
 counts. Nicknames are E2E sealed and never logged; `members=` and the
-member/role ids are the director's view. When two clients disagree about
+member/role ids are the director's view. Event lines pass through a
+redactor: labeled secrets, long base64/hex tokens, URLs and fragments,
+IPv4/IPv6 literals and private-key blocks become `[redacted]`; room and
+member ids and counters remain readable. When two clients disagree about
 room state ("we joined but we don't see each other"), compare this log
 against their F7 rosters: members present here but missing there means
 the client dropped the roster, not the join. The log carries ids, roles

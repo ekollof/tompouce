@@ -4,6 +4,7 @@
 #include "web_api.h"
 #include "client_limit.h"
 #include "collab_proto.h"
+#include "log.h"
 #include "room.h"
 #include <cjson/cJSON.h>
 #include <libwebsockets.h>
@@ -549,7 +550,7 @@ static int handle_room_create(struct lws *wsi, const cJSON *body) {
         if (director_room_find(id)) continue;
         room=director_room_create(id,opk,director_now_us());
         if (room) {
-            fprintf(stderr,"tompouce-director: create room=%s\n",id);
+            director_log("create room=%s",id);
             break;
         }
     }

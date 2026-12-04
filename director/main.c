@@ -5,6 +5,7 @@
 #include "blob_http.h"
 #include "blob_store.h"
 #include "codes.h"
+#include "log.h"
 #include "web_api.h"
 #include "web_http.h"
 #include "session.h"
@@ -247,8 +248,7 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
                 sizeof(busy)-1);
             return -1;
         }
-        fprintf(stderr,"tompouce-director: connect connections=%u\n",
-            director_session_count());
+        director_log("connect connections=%u",director_session_count());
         break;
     case LWS_CALLBACK_RECEIVE:
         session=director_session_lookup(wsi);
@@ -274,7 +274,7 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
         if (session) {
             director_session_closed(session,1);
             director_session_free(session);
-            fprintf(stderr,"tompouce-director: disconnect connections=%u\n",
+            director_log("disconnect connections=%u",
                 director_session_count());
         }
         break;

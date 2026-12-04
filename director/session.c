@@ -1,6 +1,7 @@
 #include "session.h"
 #include "collab_proto.h"
 #include "collab_crypto.h"
+#include "log.h"
 #include "store.h"
 #include <cjson/cJSON.h>
 #include <libwebsockets.h>
@@ -253,8 +254,7 @@ static void send_error(DirectorSession *s, CpError code, const char *msg,
             }
         }
         clean[n]=0;
-        fprintf(stderr,
-            "tompouce-director: error room=%s member=%s code=%s msg=%s\n",
+        director_log("error room=%s member=%s code=%s msg=%s",
             room,member,cp_error_string(code),clean);
     }
 }
@@ -428,10 +428,8 @@ static void auth_success(DirectorSession *s, DirectorRoom *room,
     for (i=0;i<DIRECTOR_SESSIONS_MAX;i++) {
         DirectorSession *peer=sessions[i];
         if (peer && peer!=s && peer->member==member) {
-            fprintf(stderr,
-                "tompouce-director: leave room=%s member=%u replaced "
-                "members=%u\n",room->id,member->id,
-                room_member_count(room));
+            director_log("leave room=%s member=%u replaced members=%u",
+                room->id,member->id,room_member_count(room));
             peer->member=NULL;
             peer->room=NULL;
             peer->joined=0;
@@ -461,14 +459,13 @@ static void auth_success(DirectorSession *s, DirectorRoom *room,
     {
         const char *lobby=debug_lobby_name(room->id);
         if (lobby)
-            fprintf(stderr,"tompouce-director: join room=%s lobby=%s "
-                "member=%u role=%s members=%u\n",room->id,lobby,member->id,
+            director_log("join room=%s lobby=%s member=%u role=%s members=%u",
+                room->id,lobby,member->id,
                 director_member_role_name(member),
                 room_member_count(room));
         else
-            fprintf(stderr,"tompouce-director: join room=%s member=%u "
-                "role=%s members=%u\n",room->id,member->id,
-                director_member_role_name(member),
+            director_log("join room=%s member=%u role=%s members=%u",
+                room->id,member->id,director_member_role_name(member),
                 room_member_count(room));
     }
 }
@@ -1373,9 +1370,8 @@ static void handle_eval_req(DirectorSession *s, const CpMsg *msg) {
     if (!text) return;
     director_broadcast_text(s->room,NULL,text,strlen(text));
     free(text);
-    fprintf(stderr,"tompouce-director: eval room=%s member=%u slot=%u "
-        "seq=%llu\n",s->room->id,s->member->id,slot,
-        (unsigned long long)seq);
+    director_log("eval room=%s member=%u slot=%u seq=%llu",
+        s->room->id,s->member->id,slot,(unsigned long long)seq);
     if (msg->has_id) send_ack(s,msg->id);
 }
 /* --- tempo grants (owner-managed holder list, Q2) --- */
@@ -1939,8 +1935,8 @@ static void handle_room_update(DirectorSession *s, const CpMsg *msg) {
         }
     }
     s->room->dirty=1;
-    fprintf(stderr,"tompouce-director: roomcfg room=%s member=%u locked=%d "
-        "quantum=%llu/%u solos_off=%d max_members=%u\n",
+    director_log("roomcfg room=%s member=%u locked=%d quantum=%llu/%u "
+        "solos_off=%d max_members=%u",
         s->room->id,s->member->id,s->room->locked,
         (unsigned long long)s->room->quantum_num,s->room->quantum_den,
         s->room->solos_off,s->room->max_members);
@@ -1992,8 +1988,7 @@ static void handle_room_delete(DirectorSession *s, const CpMsg *msg) {
             close_with(peer,1000,"room deleted");
         }
     }
-    fprintf(stderr,"tompouce-director: delete room=%s by=%u\n",room->id,
-        owner);
+    director_log("delete room=%s by=%u",room->id,owner);
     director_room_destroy(room);
 }
 /* --- invites (owner managed, section 14.2) --- */
@@ -2517,8 +2512,8 @@ static void handle_member_kick(DirectorSession *s, const CpMsg *msg,
     }
     director_member_remove(s->room,target);
     s->room->dirty=1;
-    fprintf(stderr,"tompouce-director: kick room=%s by=%u target=%u "
-        "ban=%d members=%u\n",s->room->id,s->member->id,id,ban?1:0,
+    director_log("kick room=%s by=%u target=%u ban=%d members=%u",
+        s->room->id,s->member->id,id,ban?1:0,
         room_member_count(s->room));
     send_ack(s,msg->has_id?msg->id:0);
 }
@@ -2607,8 +2602,7 @@ static void dispatch_control(DirectorSession *s, const CpMsg *msg,
                 if (rl_error_ok(&s->last_rate_err_us,now))
                     send_error(s,CP_E_RATE,"too fast",msg->has_id,msg->id);
                 if (close_conn) {
-                    fprintf(stderr,
-                        "tompouce-director: rate abuse from member %u\n",
+                    director_log("rate abuse from member %u",
                         s->member->id);
                     close_with(s,1008,"rate limit exceeded");
                 }
@@ -3111,9 +3105,8 @@ void director_session_closed(DirectorSession *session, int keep_member) {
         session->member=NULL;
         session->room=NULL;
         session->joined=0;
-        fprintf(stderr,"tompouce-director: leave room=%s member=%u "
-            "%s members=%u\n",room->id,member->id,
-            keep_member?"retained":"explicit",
+        director_log("leave room=%s member=%u %s members=%u",room->id,
+            member->id,keep_member?"retained":"explicit",
             room_members_after(room,!keep_member));
         if (keep_member) {
             send_member_event(room,"member_left",member,NULL);
@@ -3146,8 +3139,8 @@ void director_session_sweep(uint64_t now_us, const DirectorConfig *config) {
             s->room->clock_seq++;
             s->room->has_next=0;
             s->room->dirty=1;
-            fprintf(stderr,"tompouce-director: tempo room=%s cps=%.6f "
-                "clock_seq=%llu\n",s->room->id,s->room->epoch_cps,
+            director_log("tempo room=%s cps=%.6f clock_seq=%llu",
+                s->room->id,s->room->epoch_cps,
                 (unsigned long long)s->room->clock_seq);
             broadcast_clock(s->room);
         }
@@ -3170,9 +3163,8 @@ void director_sweep_rooms(uint64_t now_us) {
             if (!member_has_session(member) &&
                 now_us-member->last_seen_us>
                 (uint64_t)DIRECTOR_RESUME_SECS*1000000u) {
-                fprintf(stderr,"tompouce-director: leave room=%s member=%u "
-                    "timeout members=%u\n",room->id,member->id,
-                    room_members_after(room,1));
+                director_log("leave room=%s member=%u timeout members=%u",
+                    room->id,member->id,room_members_after(room,1));
                 send_member_event(room,"member_left",member,NULL);
                 director_member_remove(room,member);
                 room->dirty=1;

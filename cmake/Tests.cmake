@@ -70,9 +70,12 @@ if(WITH_COLLAB)
         add_dependencies(test_director_health embedded_web_assets)
         target_link_libraries(test_director_health PRIVATE
             PkgConfig::LIBWEBSOCKETS)
+        tompouce_test(director_log)
+        target_include_directories(test_director_log PRIVATE director)
         target_include_directories(test_director_codes PRIVATE director)
         target_include_directories(test_director_api PRIVATE director)
-        target_sources(test_director_api PRIVATE director/client_limit.c)
+        target_sources(test_director_api PRIVATE director/client_limit.c
+            director/log.c)
         target_link_libraries(test_director_codes PRIVATE
             PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB)
         target_link_libraries(test_director_api PRIVATE
@@ -119,6 +122,7 @@ endif()
 if(WITH_COLLAB AND TARGET tompouce-director)
     tompouce_test(director_admin)
     target_include_directories(test_director_admin PRIVATE director include)
+    target_sources(test_director_admin PRIVATE director/log.c)
     target_link_libraries(test_director_admin PRIVATE PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB PkgConfig::LIBCJSON)
     add_dependencies(test_director_admin tompouce-director tompouce-directorctl)
     target_compile_definitions(test_director_admin PRIVATE

@@ -3236,7 +3236,8 @@ Notes that stay here because they constrain the deployment:
   creator prefix is persisted and released on deletion or idle expiry.
   The director's `/about` page lists the version and SHA-256 of every
   embedded Jam asset; add `/about` to the proxy (or use `/j/about`).
-  IP-based moderation and log redaction remain open.
+  Director event lines redact labeled secrets, long tokens, URLs,
+  fragments and IP literals. IP-based moderation remains open.
 
 **Quotas and abuse controls** (`director.public.conf.example`, public
 overrides of the §18.3 self-hosted defaults above):

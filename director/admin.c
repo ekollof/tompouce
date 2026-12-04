@@ -5,6 +5,7 @@
 #include "admin.h"
 #include "census.h"
 #include "collab_proto.h"
+#include "log.h"
 #include "room.h"
 #include "store.h"
 #include <cjson/cJSON.h>
@@ -195,7 +196,7 @@ static cJSON *admin_room_delete(DirectorRoom *room) {
     memcpy(id,room->id,sizeof(id));
     if (!director_store_delete(id)) return admin_error("delete_failed");
     director_room_destroy(room);
-    fprintf(stderr,"tompouce-director: delete room=%s operator\n",id);
+    director_log("delete room=%s operator",id);
     resp=cJSON_CreateObject();
     if (!resp) return admin_error("out_of_memory");
     if (!cJSON_AddBoolToObject(resp,"ok",1) ||

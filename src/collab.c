@@ -1873,8 +1873,6 @@ static double collab_resync_reply_at[CP_SLOTS_MAX];
 static int collab_awareness_warned=0;
 /* M4 clock filter (§8.2-8.3): NTP-style offset/drift fit over ping rounds. */
 static CollabClock collab_clock;
-static double collab_clock_offset_ref;
-static int collab_clock_offset_ref_valid;
 static pthread_mutex_t collab_clock_lock=PTHREAD_MUTEX_INITIALIZER;
 /* Auto-schedule (§8.2): 16-ping burst at 100 ms on synced, one ping every
    2 s, 500 ms cadence while the filter flags a step. At most one ping per
@@ -2028,8 +2026,6 @@ static void collab_doc_session_reset(void) {
     memset(collab_doc_seen,0,sizeof(collab_doc_seen));
     pthread_mutex_lock(&collab_clock_lock);
     cc_init(&collab_clock);
-    collab_clock_offset_ref=0.0;
-    collab_clock_offset_ref_valid=0;
     pthread_mutex_unlock(&collab_clock_lock);
     collab_clock_burst_left=0;
     collab_clock_burst_next=0.0;
@@ -3210,24 +3206,6 @@ double collab_clock_offset_us(void) {
     pthread_mutex_unlock(&collab_clock_lock);
     return off;
 }
-double collab_clock_offset_rel_us(void) {
-    uint64_t now_us;
-    double off, ref;
-    pthread_mutex_lock(&collab_clock_lock);
-    if (!collab_clock.have_fit) {
-        pthread_mutex_unlock(&collab_clock_lock);
-        return 0.0;
-    }
-    now_us=(uint64_t)(now_seconds()*1000000.0);
-    off=cc_server_time(&collab_clock,now_us)-(double)now_us;
-    if (!collab_clock_offset_ref_valid) {
-        collab_clock_offset_ref=off;
-        collab_clock_offset_ref_valid=1;
-    }
-    ref=collab_clock_offset_ref;
-    pthread_mutex_unlock(&collab_clock_lock);
-    return off-ref;
-}
 double collab_clock_epsilon_us(void) {
     double eps;
     pthread_mutex_lock(&collab_clock_lock);
@@ -3316,8 +3294,6 @@ void collab_clock_audio_reset(void) {
 void collab_clock_reset(void) {
     pthread_mutex_lock(&collab_clock_lock);
     cc_init(&collab_clock);
-    collab_clock_offset_ref=0.0;
-    collab_clock_offset_ref_valid=0;
     pthread_mutex_unlock(&collab_clock_lock);
     collab_clock_burst_left=16;
     collab_clock_burst_next=0.0;

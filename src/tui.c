@@ -4502,13 +4502,16 @@ static void draw_state_at(int r0, int c0, int h, int w) {
         now, audio_sec_per_beat(), audio_sec_per_cycle());
 #ifdef HAVE_COLLAB
     if (collab_joined()) {
-        if (collab_clock_have_fit())
+        if (collab_clock_have_fit()) {
+            char delay[32]="?";
+            double max_delay=collab_clock_max_delay_ms();
+            if (max_delay>=0)
+                snprintf(delay,sizeof(delay),"%.1fms",max_delay);
             state_line(&row,maxrow,c0+1,w-2,
-                "jam clock delta %+.1fms ±%.1fms drift %+.0fppm audio rho %.7f",
-                collab_clock_offset_rel_us()/1000.0,
+                "jam clock eps %.1fms drift %+.0fppm max_delay %s audio rho %.7f",
                 collab_clock_epsilon_us()/1000.0,
-                collab_clock_drift()*1e6,collab_audio_rho());
-        else
+                collab_clock_drift()*1e6,delay,collab_audio_rho());
+        } else
             state_line(&row,maxrow,c0+1,w-2,"jam clock syncing…");
         {
             unsigned long long rcount=0;
@@ -5586,10 +5589,12 @@ static void collab_status_console(void) {
         collab_solos_off()?"off":"on",
         (unsigned long long)collab_last_eval_seq());
     if (collab_clock_have_fit()) {
-        log_console("Jam: clock delta %+.1fms eps %.1fms drift %+.0fppm",
-            collab_clock_offset_rel_us()/1000.0,
+        double max_delay=collab_clock_max_delay_ms();
+        log_console("Jam: clock eps %.1fms drift %+.0fppm",
             collab_clock_epsilon_us()/1000.0,
             collab_clock_drift()*1e6);
+        if (max_delay>=0)
+            log_console("Jam: max delay %.1fms",max_delay);
         if (collab_have_audio_fit())
             log_console("Jam: audio rho %.7f",collab_audio_rho());
     } else {

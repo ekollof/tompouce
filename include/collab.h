@@ -197,10 +197,6 @@ int collab_clock_have_fit(void);
    discontinuity: test skew hook engage/disengage). */
 void collab_clock_reset(void);
 double collab_clock_offset_us(void);
-/* Change in the room-local clock offset since the first fitted sample.
-   Absolute offset is dominated by each host's monotonic-clock origin;
-   this is the meaningful drift for status displays. */
-double collab_clock_offset_rel_us(void);
 double collab_clock_epsilon_us(void);
 double collab_clock_drift(void);
 /* M4 audio mapping (§8.4-8.6): generator feeds one (m, a) pair per
@@ -556,7 +552,6 @@ static inline int collab_awareness_set(const char *json_state, char *err,
 static inline int collab_ping_send(void) { return 0; }
 static inline int collab_clock_have_fit(void) { return 0; }
 static inline double collab_clock_offset_us(void) { return 0.0; }
-static inline double collab_clock_offset_rel_us(void) { return 0.0; }
 static inline double collab_clock_epsilon_us(void) { return -1.0; }
 static inline double collab_clock_drift(void) { return 0.0; }
 static inline void collab_clock_audio_sample(uint64_t m, double a) {

@@ -119,17 +119,20 @@ or jittery for a 5 ms claim; fix the network first).
 Record the baseline on each machine with `/collab status`:
 
 ```text
-Jam: clock delta +0.1ms eps 0.1ms drift +3ppm
+Jam: clock eps 0.1ms drift +3ppm
+Jam: max delay 0.3ms
 Jam: audio rho 1.0000000
 ```
 
-`clock delta` is the change since the first fitted sample; the absolute
-room-local offset includes each host's monotonic boot origin and is not a
-sync error. What good looks like on a LAN: epsilon a few hundred
-microseconds, drift well under 200 ppm, `audio rho` within a few ppm of
-exactly 1. The F4 state pane shows the same numbers on one line starting
-with `jam clock`, or `jam clock syncing…` before the first fit. Leave the
-tempo at its default while measuring.
+`eps` is the clock-fit uncertainty, `drift` is the fitted rate error,
+`max delay` is the director-measured worst one-way delay used for the
+activation lead, and `audio rho` is the audio-to-monotonic rate. The
+absolute room-local offset is not shown: it includes each host's monotonic
+boot origin and says nothing about sync quality. What good looks like on a
+LAN: epsilon a few hundred microseconds, drift well under 200 ppm,
+`audio rho` within a few ppm of exactly 1. The F4 state pane shows the same
+metrics on one line starting with `jam clock`, or `jam clock syncing…`
+before the first fit. Leave the tempo at its default while measuring.
 
 ## 2. Play the click pattern
 

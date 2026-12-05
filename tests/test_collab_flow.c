@@ -2700,8 +2700,11 @@ int main(void) {
         CHECK(collab_clock_have_fit(),"clock filter fitted");
         {
             double off=collab_clock_offset_us();
+            double rel=collab_clock_offset_rel_us();
             double eps=collab_clock_epsilon_us();
             CHECK(off>-1000000.0 && off<1000000.0,"clock offset sane");
+            CHECK(isfinite(rel) && fabs(rel)<100000.0,
+                "relative clock delta bounded");
             CHECK(eps>=0.0 && eps<100000.0,"clock epsilon tight");
             fprintf(stderr,"flow: clock offset %.0f us eps %.0f us drift %.2f ppm\n",
                 off,eps,collab_clock_drift()*1e6);

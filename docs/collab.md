@@ -119,14 +119,16 @@ or jittery for a 5 ms claim; fix the network first).
 Record the baseline on each machine with `/collab status`:
 
 ```text
-Jam: clock offset +0.1ms eps 0.1ms drift +3ppm
+Jam: clock delta +0.1ms eps 0.1ms drift +3ppm
 Jam: audio rho 1.0000000
 ```
 
-What good looks like on a LAN: epsilon a few hundred microseconds,
-drift well under 200 ppm, `audio rho` within a few ppm of exactly 1.
-The F4 state pane shows the same numbers on one line starting with
-`jam clock`, or `jam clock syncing…` before the first fit. Leave the
+`clock delta` is the change since the first fitted sample; the absolute
+room-local offset includes each host's monotonic boot origin and is not a
+sync error. What good looks like on a LAN: epsilon a few hundred
+microseconds, drift well under 200 ppm, `audio rho` within a few ppm of
+exactly 1. The F4 state pane shows the same numbers on one line starting
+with `jam clock`, or `jam clock syncing…` before the first fit. Leave the
 tempo at its default while measuring.
 
 ## 2. Play the click pattern

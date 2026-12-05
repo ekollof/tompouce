@@ -4504,8 +4504,8 @@ static void draw_state_at(int r0, int c0, int h, int w) {
     if (collab_joined()) {
         if (collab_clock_have_fit())
             state_line(&row,maxrow,c0+1,w-2,
-                "jam clock %+.1fms ±%.1fms drift %+.0fppm audio rho %.7f",
-                collab_clock_offset_us()/1000.0,
+                "jam clock delta %+.1fms ±%.1fms drift %+.0fppm audio rho %.7f",
+                collab_clock_offset_rel_us()/1000.0,
                 collab_clock_epsilon_us()/1000.0,
                 collab_clock_drift()*1e6,collab_audio_rho());
         else
@@ -5586,8 +5586,8 @@ static void collab_status_console(void) {
         collab_solos_off()?"off":"on",
         (unsigned long long)collab_last_eval_seq());
     if (collab_clock_have_fit()) {
-        log_console("Jam: clock offset %+.1fms eps %.1fms drift %+.0fppm",
-            collab_clock_offset_us()/1000.0,
+        log_console("Jam: clock delta %+.1fms eps %.1fms drift %+.0fppm",
+            collab_clock_offset_rel_us()/1000.0,
             collab_clock_epsilon_us()/1000.0,
             collab_clock_drift()*1e6);
         if (collab_have_audio_fit())

@@ -10,6 +10,7 @@
 #include "log.h"
 #include "node.h"
 #include "room.h"
+#include <arpa/inet.h>
 #include <cjson/cJSON.h>
 #include <libwebsockets.h>
 #include <math.h>
@@ -45,6 +46,56 @@ typedef struct {
 static ApiChallenge challenges[API_CHALLENGES];
 static int trust_proxy=0;
 static int room_creation_mode=0;
+static int lan_enabled=0;
+
+void director_web_api_set_lan(int on) {
+    lan_enabled=on;
+}
+
+int director_lan_request_ok(struct lws *wsi) {
+    char host[320], origin[328];
+    char *end, *port=NULL;
+    struct in_addr v4;
+    struct in6_addr v6;
+    if (lws_hdr_copy(wsi,host,sizeof(host),WSI_TOKEN_HOST)<=0 ||
+        strpbrk(host," /?#@\\\t\r\n")) return 0;
+    if (lws_hdr_total_length(wsi,WSI_TOKEN_ORIGIN) &&
+        (lws_hdr_copy(wsi,origin,sizeof(origin),WSI_TOKEN_ORIGIN)<=0 ||
+         strncasecmp(origin,"http://",7) || strcasecmp(origin+7,host)))
+        return 0;
+    /* A browser-supplied DNS name can rebind to the LAN listener. */
+    if (host[0]=='[') {
+        char *pct;
+        end=strchr(host,']');
+        if (!end || (end[1] && end[1]!=':')) return 0;
+        if (end[1]) port=end+2;
+        *end=0;
+        pct=strchr(host+1,'%');
+        if (pct) {
+            if (strncmp(pct,"%25",3) || !pct[3] ||
+                strlen(pct+3)>32 ||
+                pct[3+strspn(pct+3,"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                    "abcdefghijklmnopqrstuvwxyz._-")]) return 0;
+            *pct=0;
+        }
+        if (inet_pton(AF_INET6,host+1,&v6)!=1 ||
+            (pct && !IN6_IS_ADDR_LINKLOCAL(&v6))) return 0;
+    } else {
+        end=strchr(host,':');
+        if (end) {
+            *end=0;
+            port=end+1;
+        }
+        if (inet_pton(AF_INET,host,&v4)!=1 && strcasecmp(host,"localhost"))
+            return 0;
+    }
+    if (port) {
+        size_t digits=strspn(port,"0123456789");
+        if (!digits || digits>5 || port[digits] ||
+            !atoi(port) || atoi(port)>65535) return 0;
+    }
+    return 1;
+}
 void director_web_api_set_trust_proxy(int on) {
     trust_proxy=on?1:0;
     director_quota_reset();
@@ -155,6 +206,7 @@ int director_web_api_verify_lock(const uint8_t opk[32],
 }
 static int send_json(struct lws *wsi, int code, cJSON *obj) {
     unsigned char buf[LWS_PRE+4096];
+    unsigned char *body=buf;
     unsigned char *p=buf+LWS_PRE, *end=buf+sizeof(buf);
     char *text=cJSON_PrintUnformatted(obj);
     size_t text_len;
@@ -164,9 +216,16 @@ static int send_json(struct lws *wsi, int code, cJSON *obj) {
     int n;
     if (!text) return -1;
     text_len=strlen(text);
-    if (text_len>sizeof(buf)-LWS_PRE) {
+    if (text_len>65536) {
         free(text);
         return -1;
+    }
+    if (text_len>sizeof(buf)-LWS_PRE) {
+        body=malloc(LWS_PRE+text_len);
+        if (!body) {
+            free(text);
+            return -1;
+        }
     }
     if (lws_add_http_header_status(wsi,(unsigned int)code,&p,end) ||
         lws_add_http_header_content_length(wsi,(lws_filepos_t)text_len,
@@ -178,16 +237,19 @@ static int send_json(struct lws *wsi, int code, cJSON *obj) {
             (int)(sizeof(no_store)-1),&p,end) ||
         lws_finalize_http_header(wsi,&p,end)) {
         free(text);
+        if (body!=buf) free(body);
         return -1;
     }
     n=(int)(p-(buf+LWS_PRE));
     if (lws_write(wsi,buf+LWS_PRE,(size_t)n,LWS_WRITE_HTTP_HEADERS)!=n) {
         free(text);
+        if (body!=buf) free(body);
         return -1;
     }
-    memcpy(buf+LWS_PRE,text,text_len);
+    memcpy(body+LWS_PRE,text,text_len);
     free(text);
-    n=lws_write(wsi,buf+LWS_PRE,text_len,LWS_WRITE_HTTP_FINAL);
+    n=lws_write(wsi,body+LWS_PRE,text_len,LWS_WRITE_HTTP_FINAL);
+    if (body!=buf) free(body);
     return n==(int)text_len && !lws_http_transaction_completed(wsi)?1:-1;
 }
 static int refuse(struct lws *wsi) {
@@ -578,7 +640,10 @@ static int handle_room_list(struct lws *wsi) {
         cJSON_AddNumberToObject(entry,"members",
             (double)room_list_members(room));
         cJSON_AddNumberToObject(entry,"max",(double)room->max_members);
-        cJSON_AddItemToArray(rooms,entry);
+        if (room->is_lobby)
+            cJSON_InsertItemInArray(rooms,0,entry);
+        else
+            cJSON_AddItemToArray(rooms,entry);
         count++;
     }
     cJSON_AddNumberToObject(reply,"count",(double)count);
@@ -690,7 +755,8 @@ int director_web_api(struct lws *wsi, enum lws_callback_reasons reason,
             return method==LWSHUMETH_GET?handle_pow(wsi):refuse(wsi);
         }
         if (!strcmp(path,"/v1/rooms") && method==LWSHUMETH_GET)
-            return handle_room_list(wsi);
+            return lan_enabled && director_lan_request_ok(wsi)?
+                handle_room_list(wsi):refuse(wsi);
         if (!strcmp(path,"/v1/rooms")) {
             if (method!=LWSHUMETH_POST) return refuse(wsi);
             if (room_creation_mode==DIRECTOR_ROOM_CREATION_CLOSED)

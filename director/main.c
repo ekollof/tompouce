@@ -18,7 +18,9 @@
 #include "store.h"
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <libwebsockets.h>
+#include <netdb.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -259,6 +261,35 @@ static int listen_is_loopback(const char *host) {
         return IN6_IS_ADDR_LOOPBACK(&v6);
     return 0;
 }
+
+/* LWS's numeric iface parser does not preserve IPv6 scope IDs. Pass an
+   already-bound socket so a scoped request keeps the exact bind address. */
+static int listen_scoped(const char *host, int port) {
+    struct addrinfo hints={.ai_family=AF_INET6,.ai_socktype=SOCK_STREAM,
+        .ai_flags=AI_NUMERICHOST|AI_NUMERICSERV};
+    struct addrinfo *res=NULL;
+    char service[8];
+    int fd=-1, one=1;
+    snprintf(service,sizeof(service),"%d",port);
+    if (getaddrinfo(host,service,&hints,&res)!=0) return -1;
+    const struct sockaddr_in6 *addr=(const struct sockaddr_in6 *)res->ai_addr;
+    if (IN6_IS_ADDR_LINKLOCAL(&addr->sin6_addr) && addr->sin6_scope_id) {
+        fd=socket(AF_INET6,SOCK_STREAM|SOCK_CLOEXEC,0);
+        if (fd==0) {
+            fd=fcntl(0,F_DUPFD_CLOEXEC,3);
+            close(0);
+        }
+        if (fd>=0 &&
+            (setsockopt(fd,SOL_SOCKET,SO_REUSEADDR,&one,sizeof(one))!=0 ||
+             bind(fd,res->ai_addr,res->ai_addrlen)!=0 ||
+             listen(fd,SOMAXCONN)!=0)) {
+            close(fd);
+            fd=-1;
+        }
+    }
+    freeaddrinfo(res);
+    return fd;
+}
 static void usage(const char *program) {
     fprintf(stderr,
         "usage: %s [--listen [HOST:]PORT] [--admission-key-file PATH]\n"
@@ -366,6 +397,12 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
            the certificate even when OpenSSL preverify failed. Enforce the
            CA result explicitly for --client-ca. */
         return len?0:1;
+    case LWS_CALLBACK_HTTP_CONFIRM_UPGRADE:
+        if (insecure_lan && !director_lan_request_ok(wsi)) {
+            lws_return_http_status(wsi,HTTP_STATUS_FORBIDDEN,NULL);
+            return 1;
+        }
+        break;
     case LWS_CALLBACK_FILTER_PROTOCOL_CONNECTION:
         /* Headers are guaranteed present here. Capture the normalized
            client prefix before the HTTP upgrade state is released; the
@@ -738,6 +775,7 @@ int main(int argc, char **argv) {
         }
     }
     director_web_api_set_trust_proxy(trust_proxy);
+    director_web_api_set_lan(insecure_lan);
     director_codes_set_trust_proxy(trust_proxy);
     config.trust_proxy=trust_proxy;
     director_web_api_set_room_creation(room_creation);
@@ -768,7 +806,13 @@ int main(int argc, char **argv) {
     signal(SIGHUP,on_signal);
     memset(&info,0,sizeof(info));
     info.port=listen_port;
-    info.iface=listen_host;
+    if (!listen_host || !*listen_host || !strcmp(listen_host,"*") ||
+        !strcmp(listen_host,"0.0.0.0") || !strcmp(listen_host,"::")) {
+        /* LWS creates an IPv4 listener and a separate IPv6-only listener. */
+        info.iface=NULL;
+    } else {
+        info.iface=listen_host;
+    }
     info.protocols=protocols;
 #if defined(LWS_WITH_TLS)
     if (tls_cert_file) {
@@ -791,24 +835,47 @@ int main(int argc, char **argv) {
     director_session_set_limits((unsigned)max_connections,
         (size_t)max_queued_bytes);
     lws_set_log_level(LLL_ERR|LLL_WARN,director_transport_log);
+    if (info.iface && strchr(info.iface,'%')) {
+        int fd=listen_scoped(info.iface,listen_port);
+        if (fd<0) {
+            fprintf(stderr,"tompouce-director: cannot bind scoped IPv6 address [%s]:%d\n",
+                info.iface,listen_port);
+            return 1;
+        }
+        info.vh_listen_sockfd=fd;
+    } else if (info.iface) {
+        struct in6_addr addr;
+        if (inet_pton(AF_INET6,info.iface,&addr)==1 && IN6_IS_ADDR_LINKLOCAL(&addr)) {
+            fprintf(stderr,"tompouce-director: link-local IPv6 listen address needs an interface zone\n");
+            return 1;
+        }
+    }
     context=lws_create_context(&info);
+    if (info.vh_listen_sockfd) close(info.vh_listen_sockfd);
     if (!context) {
         fprintf(stderr,"tompouce-director: cannot listen on %s:%d\n",
-            listen_host,listen_port);
+            listen_host?listen_host:"*",listen_port);
         return 1;
     }
-    fprintf(stderr,"tompouce-director: listening on %s://%s:%d%s\n",
-        tls_cert_file?"wss":"ws",listen_host?listen_host:"*",listen_port,
-        tls_client_ca_file?" (client certificates required)":"");
+    {
+        char display[300];
+        if (info.iface && strchr(info.iface,':'))
+            snprintf(display,sizeof(display),"[%s]",info.iface);
+        else
+            snprintf(display,sizeof(display),"%s",info.iface?info.iface:"*");
+        fprintf(stderr,"tompouce-director: listening on %s://%s:%d%s\n",
+            tls_cert_file?"wss":"ws",display,listen_port,
+            tls_client_ca_file?" (client certificates required)":"");
+    }
     if (insecure_lan)
         fprintf(stderr,"tompouce-director: warning: plaintext non-loopback "
             "listener enabled by --insecure-lan\n");
     director_node_init(node_name_arg);
-    director_lan_start(listen_host,(unsigned)listen_port);
     if (admin_path && !director_admin_open(admin_path)) {
         lws_context_destroy(context);
         return 1;
     }
+    if (insecure_lan) director_lan_start(info.iface,(unsigned)listen_port);
     director_store_load_all();
     director_lobbies_reconcile(director_now_us());
     service_context=context;

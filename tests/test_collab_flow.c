@@ -7,6 +7,7 @@
 #include <assert.h>
 #include <curl/curl.h>
 #include <errno.h>
+#include <ftw.h>
 #include <math.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -47,6 +48,14 @@ static pid_t test_proxy=-1;
 static char test_keypath[1024]="";
 static char test_proxy_ready[1024]="";
 static char test_sound_root[128]="";
+static int test_sound_created;
+static int remove_sound_fixture(const char *path, const struct stat *st,
+    int type, struct FTW *info) {
+    (void)st;
+    (void)type;
+    (void)info;
+    return remove(path);
+}
 static void test_cleanup(void) {
     if (test_proxy>0) {
         kill(test_proxy,15);
@@ -60,9 +69,9 @@ static void test_cleanup(void) {
     }
     if (test_keypath[0]) unlink(test_keypath);
     if (test_proxy_ready[0]) unlink(test_proxy_ready);
-    if (test_sound_root[0]) {
-        (void)rmdir(test_sound_root);
-        test_sound_root[0]=0;
+    if (test_sound_created) {
+        (void)nftw(test_sound_root,remove_sound_fixture,16,FTW_DEPTH|FTW_PHYS);
+        test_sound_created=0;
     }
 }
 static void check(int ok, const char *what, int line) {
@@ -836,6 +845,7 @@ int main(void) {
     (void)snprintf(test_sound_root,sizeof(test_sound_root),
         "/tmp/tompouce-flow-sounds-XXXXXX");
     CHECK(mkdtemp(test_sound_root)!=NULL,"sound root");
+    test_sound_created=1;
     CHECK(setenv("TOMPOUCE_TEST_SOUND_ROOT",test_sound_root,1)==0,
         "sound root env");
     keyfd=mkstemp(keypath);
@@ -3243,7 +3253,11 @@ int main(void) {
         /* Director-sent pings ran throughout: the echo fed the
            director-measured delay and a clock broadcast carried the
            room maximum back to the client. */
-        CHECK(collab_clock_max_delay_ms()>=0.0,"director delay measured");
+        {
+            double ms=collab_clock_max_delay_ms();
+            CHECK(ms>=0.0 && ms<=650.0 && floor(ms)==ms,
+                "director delay is ceiling milliseconds within its cap");
+        }
         for (i=0;i<10;i++) {
             cJSON *fr=raw_recv(&bob,1000);
             const cJSON *t;
@@ -4472,6 +4486,7 @@ int main(void) {
     }
     CHECK(collab_room_delete(err,sizeof(err)),err);
     CHECK(!collab_joined(),"room delete ends the joined session");
+    CHECK(collab_clock_max_delay_ms()<0.0,"leaving clears director delay");
     curl_easy_cleanup(bob.handle);
     collab_disconnect();
     sodium_memzero(bob_sk,sizeof(bob_sk));

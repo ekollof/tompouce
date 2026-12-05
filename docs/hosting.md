@@ -563,13 +563,14 @@ TOMPOUCE_LIVE_URL=wss://bakery.andrath.nl/v1 \
 The test is labelled `live`; without `TOMPOUCE_LIVE_URL` it prints a skip and
 exits successfully, so the default suite never creates a room. `--url URL`
 overrides the environment, `--timeout SECONDS` bounds the run (default 120),
-and `--keep-state` keeps the isolated XDG tree and prints its path. A failed
-run keeps the tree for inspection and prints it.
+and `--keep-state` keeps the isolated XDG tree and prints its path.
 
 Each client runs with its own `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` under a
 temporary directory, so the user's config, engine, audio and desktop state
 are untouched. The invite link is written 0600 inside that tree and unlinked
-by the editor; the tree is removed on success. If a run cannot finish, the
+by the editor. The test removes the tree unless `--keep-state` is set.
+It checks the room's owner challenge before and after the delete request.
+If a run cannot finish, the
 owner attempts a final room deletion; a transport failure before that can
 leave the room until the director's idle sweep, so inspect and remove the
 kept tree once the failure is understood.
@@ -601,19 +602,28 @@ The client scans and joins a public lobby from the discovered room list:
 /collab join 1
 ```
 
-Use `/node-name` on the director (the TUI `/node servername` is still
-planned). Open UDP 5353 for the mDNS group, UDP 5354 for the fallback and
-TCP to the director port on the LAN interface. Multicast is IPv4 for now.
+Use `--node-name` on the director (the TUI `/node servername` is still
+planned). Open UDP 5353 for the IPv4/IPv6 mDNS groups, UDP 5354 for the
+IPv4 broadcast/IPv6 fallback group, and TCP to the director port on the LAN
+interface. A wildcard `--listen 0.0.0.0:PORT` or `--listen [::]:PORT` binds both
+address families. Wildcard binds advertise an available private IPv4 address
+and an available IPv6 ULA or link-local address. A
+specific IPv4 or IPv6 address restricts both the listener and the
+announcement to that family. An explicit link-local IPv6 bind needs an
+interface zone, for example `--listen '[fe80::1%eth0]:7420'`.
 
-`GET /v1/rooms` is unauthenticated LAN metadata: node name/fingerprint,
+`GET /v1/rooms` is unauthenticated metadata on `--insecure-lan` listeners.
+It includes the node name/fingerprint,
 public lobby ids, and private-room labels/counts with `invite:true`. It
 never contains room keys or invite secrets. A public lobby is plaintext;
-private rooms are E2E. On a LAN, `/collab invite editor --link` prints an
-`http://` invite link whose fragment carries the room key and invite
+private rooms are E2E. Browser requests to the room list and WebSocket on
+these listeners use a numeric host or localhost and a matching Origin
+when the browser sends one. On a LAN, `/collab invite editor --link` shows
+an `http://` invite link in a private view. Its fragment carries the room key and invite
 secret; share it only through a private channel, and join it with
-`/collab join <link>` (plaintext `ws://` on the LAN). Discovery leaks node
-presence, names, fingerprints and lobby ids; treat that as inherent to LAN
-mode.
+`/collab join <link>` (plaintext `ws://` on the LAN). Discovery exposes node
+presence, names, fingerprints and lobby ids. The fingerprint is announced
+without authentication. Use a trusted network for plaintext control traffic.
 
 ## 9. Known gaps
 

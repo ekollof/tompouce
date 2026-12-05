@@ -12,6 +12,7 @@
    invite-only instance, set TOMPOUCE_COLLAB_CREATION_TOKEN in the
    environment. */
 #include <errno.h>
+#include <curl/curl.h>
 #include <fcntl.h>
 #include <ftw.h>
 #include <limits.h>
@@ -63,10 +64,11 @@ static int write_bytes(const char *path, const void *data, size_t len,
     char tmp[PATH_MAX];
     const char *bytes=data;
     int fd;
+    int n;
     size_t done=0;
     if (!path || (!data && len)) return 0;
-    if (snprintf(tmp,sizeof(tmp),"%s.tmp",path)<0 ||
-        strlen(tmp)>=sizeof(tmp)) return 0;
+    n=snprintf(tmp,sizeof(tmp),"%s.tmp",path);
+    if (n<0 || (size_t)n>=sizeof(tmp)) return 0;
     fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC,mode);
     if (fd<0) return 0;
     while (done<len) {
@@ -147,9 +149,40 @@ static void role_fail(const char *role, const char *what) {
     fprintf(stderr,"live %s FAILED: %s\n",role,what?what:"unknown error");
 }
 
+static size_t discard_body(char *data, size_t size, size_t n, void *arg) {
+    (void)data;
+    (void)arg;
+    return size*n;
+}
+
+static long room_status(const char *ws, const char *room) {
+    const char *authority=strstr(ws,"://");
+    const char *scheme=!strncmp(ws,"wss://",6)?"https":"http";
+    char url[512];
+    long status=0;
+    CURL *curl;
+    int n;
+    if (!authority || !ccr_room_ok(room)) return 0;
+    authority+=3;
+    n=snprintf(url,sizeof(url),"%s://%.*s/v1/owner-challenge?room=%s",
+        scheme,(int)strcspn(authority,"/?#"),authority,room);
+    if (n<0 || (size_t)n>=sizeof(url)) return 0;
+    curl=curl_easy_init();
+    if (!curl) return 0;
+    curl_easy_setopt(curl,CURLOPT_URL,url);
+    curl_easy_setopt(curl,CURLOPT_TIMEOUT,3L);
+    curl_easy_setopt(curl,CURLOPT_FOLLOWLOCATION,0L);
+    curl_easy_setopt(curl,CURLOPT_PROXY,"");
+    curl_easy_setopt(curl,CURLOPT_WRITEFUNCTION,discard_body);
+    if (curl_easy_perform(curl)==CURLE_OK)
+        curl_easy_getinfo(curl,CURLINFO_RESPONSE_CODE,&status);
+    curl_easy_cleanup(curl);
+    return status;
+}
+
 static int run_owner(const char *url, const char *coord, int timeout_s) {
     char err[512]="";
-    char path[PATH_MAX], id[27], isk[88], link[CL_LINK_MAX+1];
+    char path[PATH_MAX], id[27], isk[88], link[CL_LINK_MAX+1], room[27];
     char chunk[LIVE_CHUNK_BYTES+1];
     char *base=NULL, *blob=NULL, *text=NULL;
     CollabConfig cfg;
@@ -178,6 +211,7 @@ static int run_owner(const char *url, const char *coord, int timeout_s) {
         return 1;
     }
     fprintf(stderr,"live owner: room %s\n",collab_room_id());
+    snprintf(room,sizeof(room),"%s",collab_room_id());
     if (!join_path(path,sizeof(path),coord,"room.txt") ||
         !write_string(path,collab_room_id(),0600)) {
         role_fail("owner","could not record room id");
@@ -301,12 +335,23 @@ static int run_owner(const char *url, const char *coord, int timeout_s) {
         role_fail("owner","editor did not leave");
         goto done;
     }
+    if (room_status(url,room)!=200) {
+        role_fail("owner","room challenge unavailable before deletion");
+        goto done;
+    }
     if (!collab_room_delete(err,sizeof(err))) {
         role_fail("owner",err);
         goto done;
     }
     owner_done=1;
-    ok=1;
+    do {
+        if (room_status(url,room)==403) {
+            ok=1;
+            break;
+        }
+        usleep(50000);
+    } while (mono_now()<end);
+    if (!ok) role_fail("owner","room still discoverable after deletion request");
 done:
     sodium_memzero(isk,sizeof(isk));
     sodium_memzero(link,sizeof(link));
@@ -323,13 +368,11 @@ done:
 
 static int run_editor(const char *url, const char *coord, int timeout_s) {
     char err[512]="";
-    char path[PATH_MAX], link[CL_LINK_MAX+1], nick[64], invite_id[27];
+    char path[PATH_MAX], link[CL_LINK_MAX+1], nick[64];
     char *base=NULL, *text=NULL;
-    CollabConfig cfg;
     CollabLink parsed;
     double end;
     int have=0, owner_done=0, ok=0;
-    memset(&cfg,0,sizeof(cfg));
     memset(&parsed,0,sizeof(parsed));
     memset(link,0,sizeof(link));
     end=mono_now()+(double)timeout_s;
@@ -352,23 +395,8 @@ static int run_editor(const char *url, const char *coord, int timeout_s) {
         goto done;
     }
     snprintf(nick,sizeof(nick),"live-editor-%ld",(long)getpid());
-    if (strlen(url)>=sizeof(cfg.url)) {
-        role_fail("editor","URL too long");
-        goto done;
-    }
-    if (cp_b32_encode(parsed.invite_id,sizeof(parsed.invite_id),invite_id,
-            sizeof(invite_id))!=26) {
-        role_fail("editor","bad invite id");
-        goto done;
-    }
-    snprintf(cfg.url,sizeof(cfg.url),"%s",url);
-    snprintf(cfg.nick_override,sizeof(cfg.nick_override),"%s",nick);
-    if (!collab_connect(&cfg,err,sizeof(err))) {
-        role_fail("editor",err);
-        goto done;
-    }
-    if (!collab_join_invite(parsed.room,parsed.room_key,invite_id,
-            parsed.isk,parsed.opk,err,sizeof(err))) {
+    (void)url;
+    if (!collab_join_link(&parsed,nick,err,sizeof(err))) {
         role_fail("editor",err);
         goto done;
     }
@@ -539,6 +567,7 @@ int main(int argc, char **argv) {
         if (editor>0) kill(editor,SIGTERM);
         if (owner>0) waitpid(owner,NULL,0);
         if (editor>0) waitpid(editor,NULL,0);
+        if (!keep_state) remove_tree(state);
         return 1;
     }
     end=mono_now()+(double)timeout_s+30.0;
@@ -578,8 +607,8 @@ int main(int argc, char **argv) {
         if (nl) *nl=0;
     }
     if (failed) {
-        printf("live collab FAILED: room=%s state=%s\n",
-            room[0]?room:"?",state);
+        printf("live collab FAILED: room=%s\n",room[0]?room:"?");
+        if (!keep_state) remove_tree(state);
         return 1;
     }
     printf("live collab ok: room=%s base=%u kind5-recovery=ok "

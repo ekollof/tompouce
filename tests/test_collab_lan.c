@@ -34,6 +34,7 @@ static void malformed_probe(void) {
 
 static void udp_fallback_probe(void) {
     static const char query[]="{\"t\":\"tompouce-discover\",\"v\":1}";
+    static const char malformed[]="{\"t\":\"tompouce-discover\",\"v\":1}junk";
     struct sockaddr_in addr;
     struct timeval tv={.tv_sec=2,.tv_usec=0};
     char buf[2048];
@@ -47,6 +48,10 @@ static void udp_fallback_probe(void) {
     addr.sin_family=AF_INET;
     addr.sin_port=htons(COLLAB_LAN_UDP_PORT);
     assert(inet_pton(AF_INET,"127.0.0.1",&addr.sin_addr)==1);
+    assert(sendto(fd,malformed,sizeof(malformed)-1,0,
+        (struct sockaddr *)&addr,sizeof(addr))==(ssize_t)(sizeof(malformed)-1));
+    collab_lan_announce_poll();
+    assert(recv(fd,buf,sizeof(buf),MSG_DONTWAIT)<0);
     assert(sendto(fd,query,sizeof(query)-1,0,(struct sockaddr *)&addr,
         sizeof(addr))==(ssize_t)(sizeof(query)-1));
     for (i=0;i<40 && n<=0;i++) {
@@ -77,23 +82,40 @@ static void udp_fallback_probe(void) {
 int main(void) {
     CollabLanNode nodes[8];
     char err[256]="";
-    int n, i, found=0;
+    int n, i, found=0, found6=0;
+    int probe6=socket(AF_INET6,SOCK_DGRAM,0);
     assert(collab_lan_name_ok("living-room"));
     assert(!collab_lan_name_ok("bad.name"));
     assert(!collab_lan_name_ok(""));
-    assert(collab_lan_announce_init("test-node","127.0.0.1",7420,
+    assert(!collab_lan_host_ok("127.0.0.1@other.example"));
+    assert(!collab_lan_host_ok("224.0.0.251"));
+    assert(collab_lan_host_ok("fd00::1"));
+    assert(collab_lan_host_ok("fe80::1%lo"));
+    assert(!collab_lan_host_ok("fe80::1%"));
+    assert(!collab_lan_host_ok("2001:db8::1"));
+    {
+        char url[64];
+        assert(collab_lan_url_host("fd00::1",url,sizeof(url)) &&
+            !strcmp(url,"[fd00::1]"));
+        assert(collab_lan_url_host("fe80::1%lo",url,sizeof(url)) &&
+            !strcmp(url,"[fe80::1%25lo]"));
+    }
+    assert(collab_lan_announce_init_dual("test-node","127.0.0.1",
+        probe6>=0?"::1":NULL,7420,
         "abcdefghijklmnop",err,sizeof(err)));
+    if (probe6>=0) close(probe6);
     assert(collab_lan_announce_active());
     malformed_probe();
     udp_fallback_probe();
     n=collab_lan_scan(nodes,8,1500,err,sizeof(err));
     for (i=0;i<n;i++) {
-        if (!strcmp(nodes[i].name,"test-node") &&
-            !strcmp(nodes[i].host,"127.0.0.1") &&
-            nodes[i].port==7420 &&
-            !strcmp(nodes[i].fp,"abcdefghijklmnop")) found=1;
+        if (strcmp(nodes[i].name,"test-node") || nodes[i].port!=7420 ||
+            strcmp(nodes[i].fp,"abcdefghijklmnop")) continue;
+        if (!strcmp(nodes[i].host,"127.0.0.1")) found++;
+        if (!strcmp(nodes[i].host,"::1")) found6++;
     }
-    assert(found);
+    assert(found==1);
+    if (probe6>=0) assert(found6==1);
     collab_lan_announce_close();
     assert(!collab_lan_announce_active());
     puts("collab lan discovery ok");

@@ -23,7 +23,10 @@ volatile int scheduler_running = 0;
 double scheduler_start_time = 0.0;
 /* Jam-mode re-anchor count (§8.6 acceptance): incremented whenever the
    generator re-anchors the room mapping instead of slewing. The soak
-   gate reads it through the accessor below. */
+   gate reads it through the accessor below. Scoped to the current room
+   membership: joining or leaving a room resets count and last, so a
+   steady-state nonzero means drift inside this room, not a previous
+   room's switch jump. */
 static unsigned long long schedule_collab_reanchors = 0;
 /* Steering waits until the fit's uncertainty has stopped moving. A slew
    while epsilon is still settling, or after a compile hitch, is the
@@ -31,6 +34,13 @@ static unsigned long long schedule_collab_reanchors = 0;
 static int collab_steer_settled;
 static double collab_steer_quiet_since;
 static double collab_steer_eps;
+/* Membership generation last seen by the generator (see
+   collab_membership_gen). When it changes, the room changed under us:
+   drop the old room's alignment so the next lock-in starts clean
+   instead of measuring the old room's cycle numbers against the new
+   room's epoch (a minutes-scale phantom "re-anchor"). */
+static unsigned collab_room_gen_seen=0;
+static int collab_room_lock_fresh=0;
 static int collab_steer_ready(double now) {
     double eps;
     if (!collab_audio_trusted()) {
@@ -1049,9 +1059,25 @@ static int schedule_live_javascript(double now) {
        from the room clock; each iteration then corrects the window
        against a_sch (dead band, capped slew, re-anchor). L_total is 0
        until output-latency plumbing lands. */
-    if (collab_joined())
+    if (collab_joined()) {
+        unsigned gen=collab_membership_gen();
+        if (gen!=collab_room_gen_seen) {
+            /* New membership episode (join, switch, resume): the old
+               room's cycle numbers must never be measured against the
+               new room's epoch. Force a clean lock-in and scope the
+               re-anchor stats to this room. */
+            collab_room_gen_seen=gen;
+            collab_steer_quiet_since=0.0;
+            collab_steer_settled=0;
+            tracks[0].collab_clock=0;
+            schedule_collab_reanchors=0;
+            schedule_reanchor_last_ms=0.0;
+            cc_reanchor_log_done(&schedule_reanchor_log,now);
+            collab_room_lock_fresh=1;
+        }
         collab_clock_audio_sample((uint64_t)(now_seconds()*1000000.0),
             now*1000000.0);
+    }
     else {
         collab_steer_quiet_since=0.0;
         collab_steer_settled=0;
@@ -1091,7 +1117,8 @@ static int schedule_live_javascript(double now) {
     double phase=track->js_phase;
     /* M4 anchor alignment + window correction (§8.5-8.6). Once the clock
        and audio fits plus the joined epoch are ready, jump to the room
-       position (timing continues: phase/js_tick untouched). Afterwards
+       position (a fresh room also takes its own phase/js_tick at
+       lock-in; continuing rooms leave timing untouched). Afterwards
        each iteration corrects the window against a_sch: dead band, capped
        slew of the window start, or re-anchor at the next integer cycle
        (also on tempo epochs). L_total is 0 until latency plumbing lands. */
@@ -1107,6 +1134,7 @@ static int schedule_live_javascript(double now) {
             if (collab_room_cycle_now(&c_now) &&
                 collab_audio_time_for_cycle(floor(c_now),collab_latency_total_us(),&a_at)) {
                 double placed;
+                double begin_was=begin;
                 anchor=floor(c_now);
                 seconds=1.0/cps;
                 /* The cycle is the room tick. A mapping that places that
@@ -1119,12 +1147,30 @@ static int schedule_live_javascript(double now) {
                 anchor_time=a_at;
                 origin=a_at-anchor*seconds;
                 begin=end=c_now;
-                if (!program) {
+                if (!program || collab_room_lock_fresh) {
+                    /* A fresh room needs its own phase even with a
+                       program loaded: carrying the old room's phase
+                       into the first correction measures stale cycle
+                       numbers against the new epoch (a minutes-scale
+                       phantom re-anchor). Snap here, uncounted, and
+                       pre-ack the epoch so the first correction
+                       measures the new mapping instead of snapping. */
                     phase=a_at+(c_now-anchor)*seconds;
                     track->js_tick=now;
                 }
                 track->collab_clock=1;
                 audio_set_bpm(cps*240.0);
+                if (collab_room_lock_fresh) {
+                    /* A program staged before this lock-in (join
+                       replay) carries a cycle number computed from the
+                       old room's cursor. Rebase it into the new room's
+                       frame so its activation does not teleport begin
+                       back across rooms. */
+                    if (track->pending)
+                        track->pending_cycle+=c_now-begin_was;
+                    collab_room_epoch_ack();
+                    collab_room_lock_fresh=0;
+                }
             }
         }
         if (track->collab_clock && trusted) {

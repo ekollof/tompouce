@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#define CL_ZONE_MAX 32
+
 static void cl_fail(char *err, size_t errlen, const char *what) {
     if (err && errlen) {
         snprintf(err,errlen,"collab link: %s",what);
@@ -45,29 +47,42 @@ static int cl_dns_label(const char *text, size_t len) {
     }
     return 1;
 }
-static int cl_host(const char *text, size_t len) {
+int cl_host_ok(const char *text, size_t len) {
+    char copy[CL_HOST_MAX+1];
+    char *zone;
     struct in6_addr v6;
     struct in_addr v4;
     size_t start=0, i;
     int numeric=1;
-    if (!len || len>CL_HOST_MAX) return 0;
-    if (memchr(text,':',len)) {
-        char copy[CL_HOST_MAX+1];
-        memcpy(copy,text,len);
-        copy[len]=0;
-        return inet_pton(AF_INET6,copy,&v6)==1;
+    if (!text || !len || len>CL_HOST_MAX || memchr(text,0,len)) return 0;
+    memcpy(copy,text,len);
+    copy[len]=0;
+    zone=strchr(copy,'%');
+    if (zone) {
+        size_t zn;
+        *zone=0;
+        zone++;
+        zn=strlen(zone);
+        if (!zn || zn>CL_ZONE_MAX) return 0;
+        for (i=0;i<zn;i++) {
+            char c=zone[i];
+            if (!((c>='a' && c<='z') || (c>='A' && c<='Z') ||
+                  (c>='0' && c<='9') || c=='.' || c=='_' || c=='-'))
+                return 0;
+        }
+        if (!strchr(copy,':')) return 0;
     }
+    len=strlen(copy);
+    if (!len) return 0;
+    if (memchr(copy,':',len))
+        return inet_pton(AF_INET6,copy,&v6)==1 &&
+            (!zone || IN6_IS_ADDR_LINKLOCAL(&v6));
     for (i=0;i<len;i++)
-        if ((text[i]<'0' || text[i]>'9') && text[i]!='.') numeric=0;
-    if (numeric) {
-        char copy[CL_HOST_MAX+1];
-        memcpy(copy,text,len);
-        copy[len]=0;
-        return inet_pton(AF_INET,copy,&v4)==1;
-    }
+        if ((copy[i]<'0' || copy[i]>'9') && copy[i]!='.') numeric=0;
+    if (numeric) return inet_pton(AF_INET,copy,&v4)==1;
     for (i=0;i<=len;i++) {
-        if (i==len || text[i]=='.') {
-            if (!cl_dns_label(text+start,i-start)) return 0;
+        if (i==len || copy[i]=='.') {
+            if (!cl_dns_label(copy+start,i-start)) return 0;
             start=i+1;
         }
     }
@@ -80,11 +95,13 @@ static int cl_authority(const char *text, size_t len, char *host,
     size_t host_len, i;
     unsigned parsed=default_port;
     if (explicit_port) *explicit_port=0;
-    if (!len || memchr(text,'@',len) || memchr(text,'/',len) ||
+    if (!text || !host || !port || !len || memchr(text,0,len) ||
+        memchr(text,'@',len) || memchr(text,'/',len) ||
         memchr(text,'?',len) || memchr(text,'#',len)) return 0;
     if (text[0]=='[') {
         close=memchr(text,']',len);
-        if (!close || close==text+1) return 0;
+        if (!close || close==text+1 || !memchr(text+1,':',
+                (size_t)(close-text-1))) return 0;
         host_len=(size_t)(close-text-1);
         if (close+1<text+len) {
             if (close[1]!=':' ||
@@ -105,14 +122,28 @@ static int cl_authority(const char *text, size_t len, char *host,
             host_len=len;
         }
     }
-    if (!cl_host(text,host_len) || host_len>=host_cap) return 0;
+    if (!host_len || host_len>=host_cap) return 0;
     memcpy(host,text,host_len);
-    for (i=0;i<host_len;i++)
+    host[host_len]=0;
+    for (i=0;i<host_len;i++) {
+        if (host[i]=='%') {
+            if (i+3>=host_len || host[i+1]!='2' || host[i+2]!='5')
+                return 0;
+            memmove(host+i+1,host+i+3,host_len-(i+3)+1);
+            host_len-=2;
+            break;
+        }
         if (host[i]>='A' && host[i]<='Z')
             host[i]=(char)(host[i]-'A'+'a');
+    }
+    if (!cl_host_ok(host,host_len)) return 0;
     host[host_len]=0;
     *port=parsed;
     return 1;
+}
+int cl_parse_authority(const char *text, size_t len, char *host,
+    size_t host_cap, unsigned default_port, unsigned *port) {
+    return cl_authority(text,len,host,host_cap,default_port,port,NULL);
 }
 static int cl_epoch(const char *text, size_t len, uint16_t *epoch) {
     unsigned value=0;
@@ -131,7 +162,7 @@ static int cl_secret(const char *text, uint8_t out[64], uint8_t seed[32]) {
     size_t decoded_len=0;
     int ok=0;
     if (!cp_b64_decode(text,decoded,sizeof(decoded),&decoded_len) ||
-        (decoded_len!=32 && decoded_len!=64)) return 0;
+        (decoded_len!=32 && decoded_len!=64)) goto done;
     if (decoded_len==64) {
         if (crypto_sign_seed_keypair(pk,sk,decoded)!=0 ||
             sodium_memcmp(sk,decoded,sizeof(sk))!=0) goto done;
@@ -197,7 +228,8 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
         return 0;
     }
     path_len=(size_t)((fragment?fragment:text+len)-path);
-    if (!fragment) {
+    if (!fragment || (scheme_len==16 && path_len==27 &&
+            (size_t)(text+len-fragment)==4 && !memcmp(fragment,"#p=1",4))) {
         /* Bare room link: a public-lobby join carries no secret
            material, so there is no fragment to parse. Anything that is
            not exactly /j/<room> (or the tompouce-native /<room>) is
@@ -210,6 +242,10 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
         }
         kind=COLLAB_LINK_LOBBY;
         room_offset=path_len==27?1:3;
+        if (fragment) {
+            plaintext=1;
+            if (!explicit_port) port=80;
+        }
     } else if ((path_len==29 && !memcmp(path,"/j/",3)) ||
         (scheme_len==16 && path_len==27 && path[0]=='/')) {
         kind=COLLAB_LINK_INVITE;
@@ -229,7 +265,7 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
         cl_fail(err,errlen,"bad room id");
         return 0;
     }
-    if (!fragment) {
+    if (kind==COLLAB_LINK_LOBBY) {
         out->kind=kind;
         snprintf(out->host,sizeof(out->host),"%s",host);
         out->port=port;
@@ -325,6 +361,10 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
             }
             plaintext=1;
         }
+        if (end==text+len-1) {
+            cl_fail(err,errlen,"empty fragment parameter");
+            goto done;
+        }
         part=end<text+len?end+1:text+len;
     }
     if (kind==COLLAB_LINK_INVITE) {
@@ -351,7 +391,8 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
     out->plaintext=plaintext;
     snprintf(out->room,sizeof(out->room),"%s",room);
     memcpy(out->opk,opk,sizeof(opk));
-    memcpy(out->invite_id,invite_id,sizeof(invite_id));
+    if (kind==COLLAB_LINK_INVITE)
+        memcpy(out->invite_id,invite_id,sizeof(invite_id));
     memcpy(out->isk,isk,sizeof(isk));
     memcpy(out->room_key,room_key,sizeof(room_key));
     out->epoch=epoch;
@@ -373,22 +414,34 @@ int cl_parse_link(const char *text, CollabLink *out, char *err, size_t errlen) {
         errlen);
 }
 static int cl_build_authority(const CollabLink *link, char *out, size_t cap) {
-    char host[CL_HOST_MAX+1];
-    size_t i, len=strnlen(link->host,sizeof(link->host));
+    char host[CL_HOST_MAX+1], enc[CL_HOST_MAX+8];
+    size_t i, e=0, len=strnlen(link->host,sizeof(link->host));
     int n;
-    if (len==sizeof(link->host)) return 0;
+    if (!cl_host_ok(link->host,len)) return 0;
     memcpy(host,link->host,len+1);
-    for (i=0;i<len;i++)
+    for (i=0;i<len && host[i]!='%';i++)
         if (host[i]>='A' && host[i]<='Z')
             host[i]=(char)(host[i]-'A'+'a');
+    for (i=0;i<len;i++) {
+        if (host[i]=='%') {
+            if (e+3>=sizeof(enc)) return 0;
+            enc[e++]='%';
+            enc[e++]='2';
+            enc[e++]='5';
+        } else {
+            if (e+1>=sizeof(enc)) return 0;
+            enc[e++]=host[i];
+        }
+    }
+    enc[e]=0;
     if ((!link->plaintext && link->port==443) ||
         (link->plaintext && link->port==80)) {
-        if (strchr(host,':')) n=snprintf(out,cap,"[%s]",host);
-        else n=snprintf(out,cap,"%s",host);
+        if (strchr(host,':')) n=snprintf(out,cap,"[%s]",enc);
+        else n=snprintf(out,cap,"%s",enc);
     } else if (strchr(host,':')) {
-        n=snprintf(out,cap,"[%s]:%u",host,link->port);
+        n=snprintf(out,cap,"[%s]:%u",enc,link->port);
     } else {
-        n=snprintf(out,cap,"%s:%u",host,link->port);
+        n=snprintf(out,cap,"%s:%u",enc,link->port);
     }
     return n>0 && (size_t)n<cap;
 }
@@ -397,19 +450,19 @@ size_t cl_build_link(const CollabLink *link, int custom_scheme, char *out,
     char authority[CL_HOST_MAX+16], o[45], n[27], i[87], k[45], s[45];
     size_t olen, nlen, ilen, klen, slen, wrote=0;
     int len;
-    if (!link || !out || !cap ||
-        strnlen(link->host,sizeof(link->host))==sizeof(link->host) ||
+    if (!out || !cap) return 0;
+    out[0]=0;
+    if (!link ||
         strnlen(link->room,sizeof(link->room))==sizeof(link->room) ||
-        !cl_host(link->host,strnlen(link->host,sizeof(link->host))) ||
         !link->port || link->port>65535 || !ccr_room_ok(link->room) ||
         !cl_build_authority(link,authority,sizeof(authority))) return 0;
     olen=cp_b64_encode(link->opk,sizeof(link->opk),o,sizeof(o));
     klen=cp_b64_encode(link->room_key,sizeof(link->room_key),k,sizeof(k));
     if (link->kind==COLLAB_LINK_LOBBY) {
-        /* Bare lobby link: no secret material, no fragment. */
+        /* Native plaintext lobbies need a transport marker. */
         if (custom_scheme)
-            len=snprintf(out,cap,"tompouce://join/%s/%s",
-                authority,link->room);
+            len=snprintf(out,cap,"tompouce://join/%s/%s%s",
+                authority,link->room,link->plaintext?"#p=1":"");
         else
             len=snprintf(out,cap,"%s%s/j/%s",
                 link->plaintext?"http://":"https://",authority,link->room);
@@ -457,6 +510,7 @@ done:
     sodium_memzero(i,sizeof(i));
     sodium_memzero(k,sizeof(k));
     sodium_memzero(s,sizeof(s));
+    if (!wrote) sodium_memzero(out,cap);
     return wrote;
 }
 int cl_describe_link(const CollabLink *link, char *out, size_t cap) {

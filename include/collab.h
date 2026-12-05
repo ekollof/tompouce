@@ -142,6 +142,10 @@ int collab_join_room(const char *room_id, const uint8_t room_key[32],
     int as_owner, char *err, size_t errlen);
 int collab_joined(void);
 int collab_synced(void);
+/* Membership generation for the scheduler: bumped whenever room
+   membership starts or ends, so room-clock alignment and re-anchor
+   stats stay scoped to the current membership. */
+unsigned collab_membership_gen(void);
 /* Public-lobby state: set when joined.room advertises lobby:true (plaintext
    transport, no room key). The name is the director's, for join banners. */
 int collab_is_lobby(void);
@@ -253,6 +257,11 @@ int collab_editor_can_write(int slot);
    Returns 1 when a frame was processed, 0 on timeout, -1 on fatal error
    (kicked, banned, auth failure: already disconnected). */
 int collab_poll(int timeout_ms);
+/* Active transport socket for foreground waits (-1 when disconnected).
+   Lets the UI idle loop wake the moment a frame arrives instead of
+   discovering it on the next tick, which would inflate measured round
+   trips by up to the whole idle wait. */
+int collab_poll_fd(void);
 /* Last applied director eval_seq (0 when none). Advances only on
    successful activation, so a duplicate broadcast is observable by its
    absence. */
@@ -529,6 +538,7 @@ static inline int collab_join_room(const char *room_id,
 }
 static inline int collab_joined(void) { return 0; }
 static inline int collab_synced(void) { return 0; }
+static inline unsigned collab_membership_gen(void) { return 0; }
 static inline int collab_is_lobby(void) { return 0; }
 static inline const char *collab_lobby_name(void) { return ""; }
 static inline int collab_reconnect(char *err, size_t errlen) {
@@ -545,6 +555,7 @@ static inline int collab_slider_send(int slot, int site, double value,
 static inline int collab_poll(int timeout_ms) {
     (void)timeout_ms; return 0;
 }
+static inline int collab_poll_fd(void) { return -1; }
 static inline int collab_awareness_set(const char *json_state, char *err,
     size_t errlen) {
     (void)json_state; (void)err; (void)errlen; return 0;

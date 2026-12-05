@@ -16,12 +16,26 @@
 #include <sys/wait.h>
 #include <unistd.h>
 static pid_t test_child=-1;
+static char nick_dir[]="/tmp/tompouce-collab-nick-XXXXXX";
+static char loop_dir[]="/tmp/tompouce-collab-loop-XXXXXX";
+static char *nick_config, *loop_config;
+static void remove_config(const char *dir) {
+    char path[128];
+    if (!dir) return;
+    snprintf(path,sizeof(path),"%s/tompouce/collab.json",dir);
+    unlink(path);
+    snprintf(path,sizeof(path),"%s/tompouce",dir);
+    rmdir(path);
+    rmdir(dir);
+}
 static void test_cleanup(void) {
     if (test_child>0) {
         kill(test_child,15);
         waitpid(test_child,NULL,0);
         test_child=-1;
     }
+    remove_config(nick_config);
+    remove_config(loop_config);
 }
 static void check(int ok, const char *what, int line) {
     if (!ok) {
@@ -60,7 +74,6 @@ static int free_port(int base) {
 int main(void) {
     char err[256]="";
     char nick[64]="";
-    char template[]="/tmp/tompouce-collab-nick-XXXXXX";
     char *tmpdir;
     const char *binary;
     int port;
@@ -90,17 +103,28 @@ int main(void) {
         CHECK(ctr_ws_policy_ok("ws://172.31.255.255/",NULL,NULL,0),"rfc1918 /12 high");
         CHECK(ctr_ws_policy_ok("ws://169.254.10.20/",NULL,NULL,0),"link-local v4");
         CHECK(ctr_ws_policy_ok("ws://[fe80::1]/",NULL,NULL,0),"link-local v6");
+        CHECK(ctr_ws_policy_ok("ws://[fd00::1]/",NULL,NULL,0),"ULA v6");
+        CHECK(ctr_ws_policy_ok("ws://[fe80::1%25lo]/",NULL,NULL,0),
+            "zonal link-local v6");
+        CHECK(!ctr_ws_policy_ok("ws://[fe80::1%25]/",NULL,NULL,0),
+            "empty zone refused");
+        CHECK(!ctr_ws_policy_ok("ws://127.0../",NULL,NULL,0),"malformed IPv4 refused");
+        CHECK(!ctr_ws_policy_ok("ws://127.1/",NULL,NULL,0),"abbreviated IPv4 refused");
+        CHECK(!ctr_ws_policy_ok("ws://[2001:db8::1]/",NULL,err,sizeof(err)),
+            "global IPv6 requires TLS or an override");
         CHECK(ctr_ws_policy_ok("wss://example.com:443/v1",NULL,NULL,0),"wss anywhere");
         CHECK(!ctr_ws_policy_ok("ws://8.8.8.8/",NULL,err,sizeof(err)),"public refused");
         CHECK(strstr(err,"non-LAN")!=NULL,"policy text set");
         CHECK(!ctr_ws_policy_ok("ws://172.32.0.1/",NULL,NULL,0),"172.32 not private");
         CHECK(!ctr_ws_policy_ok("ws://user@192.0.2.1:9/",NULL,err,sizeof(err)),"userinfo smuggle refused");
-        CHECK(strstr(err,"non-LAN")!=NULL,"policy text set with userinfo");
+        CHECK(strstr(err,"user info")!=NULL,"userinfo rejection diagnostic");
         CHECK(!ctr_ws_policy_ok("http://127.0.0.1:1/",NULL,NULL,0),"http refused");
         CHECK(!ctr_ws_policy_ok("",NULL,NULL,0),"empty refused");
         CHECK(setenv("TOMPOUCE_COLLAB_INSECURE","1",1)==0,"setenv");
         CHECK(ctr_ws_policy_ok("ws://8.8.8.8/",&insecure,err,sizeof(err)),"opt-in passes");
         CHECK(insecure,"opt-in reported");
+        CHECK(!ctr_ws_policy_ok("ws://user@192.168.1.20/",NULL,NULL,0),
+            "plaintext override still refuses userinfo");
         CHECK(unsetenv("TOMPOUCE_COLLAB_INSECURE")==0,"unsetenv");
         CHECK(!ctr_ws_policy_ok("ws://8.8.8.8/",NULL,NULL,0),"opt-in cleared");
     }
@@ -133,7 +157,8 @@ int main(void) {
     check_nick_bad("\xff");
     check_nick_bad("a\xc3"); /* truncated */
     /* Nick persistence against an isolated config dir. */
-    tmpdir=mkdtemp(template);
+    CHECK(atexit(test_cleanup)==0,"register cleanup");
+    tmpdir=nick_config=mkdtemp(nick_dir);
     CHECK(tmpdir!=NULL,"mkdtemp");
     CHECK(setenv("XDG_CONFIG_HOME",tmpdir,1)==0,"xdg");
     CHECK(collab_nick_set("  Test   Name  ",err,sizeof(err)),"nick set");
@@ -164,10 +189,9 @@ int main(void) {
     }
     /* Fresh config dir for the loopback: connect must generate and save. */
     {
-        char template2[]="/tmp/tompouce-collab-loop-XXXXXX";
-        char *tmpdir2=mkdtemp(template2);
-        CHECK(tmpdir2!=NULL,"mkdtemp loop");
-        CHECK(setenv("XDG_CONFIG_HOME",tmpdir2,1)==0,"xdg loop");
+        loop_config=mkdtemp(loop_dir);
+        CHECK(loop_config!=NULL,"mkdtemp loop");
+        CHECK(setenv("XDG_CONFIG_HOME",loop_config,1)==0,"xdg loop");
     }
     /* Loopback hello/welcome against a real director. */
     binary=getenv("TOMPOUCE_DIRECTOR_BIN");
@@ -176,7 +200,6 @@ int main(void) {
         puts("collab transport loopback skipped: no director binary");
         return 0;
     }
-    if (atexit(test_cleanup)!=0) return 1;
     port=free_port(17629);
     CHECK(port>0,"free port");
     pid=fork();

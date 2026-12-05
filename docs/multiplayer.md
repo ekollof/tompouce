@@ -803,21 +803,26 @@ scan, list rooms and join a public lobby without a public server. The
 managed child and the join-code handshake below are the remaining host/join
 polish.
 
-- **Hosting.** The director takes `--node-name NAME` and, when bound to a
-  non-loopback address, announces itself with an ephemeral session
+- **Hosting.** The director takes `--node-name NAME` and, with
+  `--insecure-lan` on a non-loopback LAN address, announces itself with an ephemeral session
   fingerprint. A managed `/collab host --lan` child is still to be added;
   until then the host starts `tompouce-director --listen 0.0.0.0:7420
   --insecure-lan --node-name NAME` (optionally with `--lobby NAME=ROOMID`
   for a public lobby). There is deliberately no election protocol: the
   first binder wins, and a second host appears as a second advertisement.
 - **Discovery.** Built-in mDNS announcer and browser over UDP 5353
-  (multicast `224.0.0.251`, IPv4 for now), with a bounded UDP broadcast
-  fallback on port 5354 when multicast is blocked or silent. No
-  Avahi/Bonjour dependency (`src/collab_lan.c`). Service type
+  (multicast `224.0.0.251` and `ff02::fb`), with a bounded UDP fallback on
+  port 5354: IPv4 broadcast plus the link-local IPv6 group
+  `ff02::746f:6d70`. Sockets are dual-stack (`AF_INET6` with
+  `IPV6_V6ONLY=0`) where supported. Numeric hosts use strict literal parsing.
+  No Avahi/Bonjour dependency (`src/collab_lan.c`). Service type
   `_tompouce-collab._tcp.local`. TXT records carry only `v`, `name` and
-  `fp` (the director's ephemeral session fingerprint, shown for TOFU).
-  They never carry room ids, keys, invite secrets, member lists, nicks or
-  code: multicast is plaintext, and the E2E posture (D2) extends to LAN.
+  `fp` (the director's ephemeral session fingerprint, an unverified label).
+  The advertised address must match the reply source. For link-local
+  addresses, the scanner supplies the receiving interface's zone. Discovery
+  packets never carry room ids,
+  keys, invite secrets, member lists, nicks or code: multicast is
+  plaintext, and the E2E posture (D2) extends to LAN.
 - **Joining.** `/collab scan` lists discovered nodes with name, endpoint
   and fingerprint. `/collab scan <n>` selects a node and fetches its public
   room list from `GET /v1/rooms`. A public lobby includes its room id and
@@ -831,16 +836,23 @@ polish.
   the private admission method.
 - **Room list.** `GET /v1/rooms` returns `{v,node,fp,rooms:[…]}` with
   `label`, `public`, `members`, `max`, a `room` id only for public lobbies,
-  and `invite:true` for private rooms. It is unauthenticated LAN metadata;
+  and `invite:true` for private rooms. It is enabled with `--insecure-lan`
+  and serves unauthenticated LAN metadata;
   do not rely on it for secrecy.
-- **Transport on LAN.** Plain `ws://` is acceptable: everything sensitive
-  is already sealed. The client allows it to loopback and private/link-local
-  addresses; anything else needs `wss://` or `TOMPOUCE_COLLAB_INSECURE=1`
-  (§18.3). D2's plaintext debug switch is not auto-enabled on LAN.
+- **Transport on LAN.** Use plain `ws://` on a trusted network. Private
+  room content remains end-to-end encrypted and signed. Transport control
+  messages and public lobbies need TLS for protection against an on-path peer.
+  The client allows plaintext to loopback, RFC 1918, IPv6 link-local and
+  ULA addresses; anything else needs `wss://` or
+  `TOMPOUCE_COLLAB_INSECURE=1` (§18.3). D2's plaintext debug switch is not
+  auto-enabled on LAN. HTTP and WebSocket connections use libcurl's
+  hostname resolution and Happy Eyeballs (200 ms) so a broken
+  IPv6 or IPv4 path does not serialize the other family behind it.
 - **Clock.** The §8 filter runs unchanged and is at its best on a LAN.
-- **Firewall.** Allow inbound UDP 5353 (mDNS group) and UDP 5354 (fallback
-  queries) plus TCP to the director port on the LAN interface only. Exact
-  rules depend on the installer's firewall.
+- **Firewall.** Allow inbound UDP 5353 (IPv4/IPv6 mDNS groups) and UDP
+  5354 (IPv4 broadcast and the IPv6 fallback group) plus TCP to the director
+  port on the LAN interface only. Exact rules depend on the installer's
+  firewall.
 - **Security notes.** Discovery leaks presence plus a node name and
   fingerprint; that is inherent and documented in the UI. The room-list
   endpoint leaks lobby ids and private-room counts/labels. Private room

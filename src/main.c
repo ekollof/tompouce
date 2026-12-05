@@ -9,28 +9,59 @@
 #include "javascript.h"
 #ifdef HAVE_COLLAB
 #include "collab.h"
+#include <sodium.h>
 #endif
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 #ifdef HAVE_COLLAB
 static int join_noconfirm;
-static int confirm_join_link(const CollabLink *link) {
+static CollabLink startup_link;
+
+typedef struct {
+    CollabConfig config;
+    const char *nick;
+    char error[256];
+} CollabStartup;
+
+static void clear_startup_link(void) {
+    cl_link_clear(&startup_link);
+}
+
+static int connect_startup(void *arg) {
+    CollabStartup *startup=arg;
+    if (startup_link.kind) {
+        int ok=collab_join_link(&startup_link,startup->nick,
+            startup->error,sizeof(startup->error));
+        clear_startup_link();
+        return ok;
+    }
+    return !startup->config.url[0] ||
+        collab_connect(&startup->config,startup->error,sizeof(startup->error));
+}
+
+static int confirm_join_link(const CollabLink *link, int mcp_mode) {
     char detail[512], answer[64];
+    FILE *output=mcp_mode?stderr:stdout;
     if (!cl_describe_link(link,detail,sizeof(detail))) return 0;
-    printf("tompouce: Jam link: %s\n",detail);
+    fprintf(output,"tompouce: Jam link: %s\n",detail);
     if (join_noconfirm) {
-        puts("tompouce: --noconfirm: joining without a prompt");
+        fputs("tompouce: --noconfirm: joining without a prompt\n",output);
         return 1;
     }
-    if (!collab_join_needs_consent(link->host)) {
-        puts("tompouce: host is allowlisted; joining without a prompt");
+    if (!link->plaintext && !collab_join_needs_consent(link->host)) {
+        fputs("tompouce: host is allowlisted; joining without a prompt\n",output);
         return 1;
     }
-    fputs("tompouce: join this room? [y/N] ",stdout);
-    fflush(stdout);
+    if (mcp_mode && !isatty(STDIN_FILENO)) {
+        fputs("tompouce: --noconfirm is required for this invite with MCP piped input\n",output);
+        return 0;
+    }
+    fputs("tompouce: join this room? [y/N] ",output);
+    fflush(output);
     if (!fgets(answer,sizeof(answer),stdin)) return 0;
     {
         char *start=answer, *end;
@@ -63,8 +94,11 @@ int main(int argc, char **argv) {
 #ifdef HAVE_COLLAB
     const char *collab_url = NULL;
     const char *collab_nick = NULL;
-    const char *join_link = NULL;
+    char *join_link = NULL;
+    CollabStartup startup={0};
 #endif
+    int (*ui_start)(void *)=NULL;
+    void *ui_start_arg=NULL;
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--mcp") == 0 || strcmp(argv[i], "mcp") == 0) mcp = 1;
         if (strcmp(argv[i], "--ui") == 0) ui = 1;
@@ -113,6 +147,10 @@ int main(int argc, char **argv) {
             return 0;
         }
     }
+    if (mcp_socket && mcp_port>0) {
+        fprintf(stderr,"tompouce: --mcp-socket and --mcp-port are mutually exclusive\n");
+        return 1;
+    }
     {
         const char *log_path = console_log ? console_log :
             getenv("TOMPOUCE_CONSOLE_LOG");
@@ -120,41 +158,36 @@ int main(int argc, char **argv) {
             return 1;
     }
 #ifdef HAVE_COLLAB
+    int mcp_mode=mcp || mcp_port>0 || mcp_socket;
+    int with_tui=!mcp_mode || (ui && (mcp || mcp_port>0));
+    startup.nick=collab_nick;
     if (join_link) {
-        CollabLink link;
-        char err[256]="";
+        int parsed;
         if (collab_url) {
             fprintf(stderr,"tompouce: --join and --collab are mutually exclusive\n");
             return 1;
         }
-        if (!cl_parse_link(join_link,&link,err,sizeof(err))) {
-            fprintf(stderr,"tompouce: %s\n",err[0]?err:"invalid join link");
+        if (atexit(clear_startup_link)!=0) return 1;
+        parsed=cl_parse_link(join_link,&startup_link,startup.error,
+            sizeof(startup.error));
+        sodium_memzero(join_link,strlen(join_link));
+        if (!parsed) {
+            fprintf(stderr,"tompouce: %s\n",startup.error[0]?startup.error:
+                "invalid join link");
             return 1;
         }
-        if (!collab_join_host_allowed(link.host)) {
-            fprintf(stderr,"tompouce: join host %s is not allowlisted\n",link.host);
-            cl_link_clear(&link);
+        if (!collab_join_host_allowed(startup_link.host)) {
+            fprintf(stderr,"tompouce: join host %s is not allowlisted\n",
+                startup_link.host);
             return 1;
         }
-        if (!confirm_join_link(&link)) {
-            puts("tompouce: join cancelled");
-            cl_link_clear(&link);
-            return 0;
+        if (!confirm_join_link(&startup_link,mcp_mode)) {
+            fputs("tompouce: join cancelled\n",mcp_mode?stderr:stdout);
+            return mcp_mode && !isatty(STDIN_FILENO)?1:0;
         }
-        if (!collab_join_link(&link,collab_nick,err,sizeof(err))) {
-            fprintf(stderr,"tompouce: %s\n",err[0]?err:"join failed");
-            cl_link_clear(&link);
-            return 1;
-        }
-        printf("tompouce: joined %s\n",link.room);
-        if (collab_is_lobby())
-            puts("tompouce: public lobby: NOT end-to-end encrypted, "
-                "resets when empty");
-        cl_link_clear(&link);
     }
-    if (collab_url || collab_nick) {
+    if (collab_url || (collab_nick && !join_link)) {
         CollabConfig cfg;
-        char err[256]="";
         memset(&cfg,0,sizeof(cfg));
         if (collab_url) {
             size_t n=strlen(collab_url);
@@ -173,16 +206,7 @@ int main(int argc, char **argv) {
             memcpy(cfg.nick_override,collab_nick,n+1);
         }
         if (cfg.url[0]) {
-            if (collab_connect(&cfg,err,sizeof(err))) {
-                char nick[64]="";
-                collab_nick_get(nick,sizeof(nick));
-                printf("tompouce: collab handshake ok as %s (rooms arrive in Phase 1)\n",
-                    nick[0]?nick:"unknown");
-                if (err[0]) printf("tompouce: note: %s\n",err);
-            } else {
-                fprintf(stderr,"tompouce: %s\n",err[0]?err:"collab connect failed");
-                return 1;
-            }
+            startup.config=cfg;
         } else {
             char check[128]="";
             if (!collab_nick_check(collab_nick,check,sizeof(check))) {
@@ -191,18 +215,27 @@ int main(int argc, char **argv) {
             }
         }
     }
+    if (join_link || startup.config.url[0]) {
+        if (with_tui) {
+            ui_start=connect_startup;
+            ui_start_arg=&startup;
+        } else if (!connect_startup(&startup)) {
+            fprintf(stderr,"tompouce: %s\n",startup.error[0]?startup.error:
+                "collab startup failed");
+            return 1;
+        }
+    }
 #endif
     banks_ensure_default(); /* warm sample index in background */
     audio_set_bpm(init_bpm);
     if (init_code) mcp_set_init_code(init_code);
     /* UI plus MCP: a tty has no spare stdin, so listen on loopback. */
     if (ui && (mcp || mcp_port > 0)) {
-        mcp_run(1, mcp_port);
-        return 0;
-    }
-    if (mcp_socket && mcp_port > 0) {
-        fprintf(stderr, "tompouce: --mcp-socket and --mcp-port are mutually exclusive\n");
-        return 1;
+        int status=mcp_run(1,mcp_port,ui_start,ui_start_arg);
+#ifdef HAVE_COLLAB
+        if (status && startup.error[0]) fprintf(stderr,"tompouce: %s\n",startup.error);
+#endif
+        return status;
     }
     if (mcp_socket) {
         return mcp_run_socket(mcp_socket);
@@ -211,8 +244,7 @@ int main(int argc, char **argv) {
         return mcp_run_tcp(mcp_port);
     }
     if (mcp) {
-        mcp_run(0, 0);
-        return 0;
+        return mcp_run(0,0,NULL,NULL);
     }
     audio_init();
     ai_init();
@@ -220,12 +252,22 @@ int main(int argc, char **argv) {
     audio_toggle_play(1);
 
     tui_init();
-    if (init_code) tui_load_initial(init_code);
-    else tui_load_state();
-    tui_run();
+    int status=0;
+    if (ui_start && !ui_start(ui_start_arg)) {
+        tui_shutdown();
+#ifdef HAVE_COLLAB
+        fprintf(stderr,"tompouce: %s\n",startup.error[0]?startup.error:
+            "collab startup failed");
+#endif
+        status=1;
+    } else {
+        if (init_code) tui_load_initial(init_code);
+        else tui_load_state();
+        tui_run();
+    }
 
     scheduler_shutdown();
     audio_shutdown();
     ai_shutdown();
-    return 0;
+    return status;
 }

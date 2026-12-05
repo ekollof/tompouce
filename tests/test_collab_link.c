@@ -148,6 +148,7 @@ static int run_cli(const char *link, const char *input, char *out,
     size_t used=0;
     CHECK(pid>=0,"cli fork");
     if (pid==0) {
+        if (setsid()<0) _exit(127);
         close(inpipe[1]);
         close(outpipe[0]);
         dup2(inpipe[0],STDIN_FILENO);
@@ -174,7 +175,8 @@ static int run_cli(const char *link, const char *input, char *out,
     for (;;) {
         char chunk[1024];
         ssize_t got=read(outpipe[0],chunk,sizeof(chunk));
-        if (got<0) continue;
+        if (got<0 && errno==EINTR) continue;
+        CHECK(got>=0,"cli output read");
         if (!got) break;
         if (used+(size_t)got<outcap) {
             memcpy(out+used,chunk,(size_t)got);
@@ -447,8 +449,7 @@ int main(void) {
         sodium_memzero(pk,sizeof(pk));
     }
 
-    /* Real CLI prompt: decline does no network work; yes proceeds to the
-       loopback connection attempt. No secret is printed in either case. */
+    /* With no terminal, accepting still stops at UI initialization. */
     fixture_link(&link);
     snprintf(link.host,sizeof(link.host),"127.0.0.1");
     link.port=1;
@@ -459,9 +460,10 @@ int main(void) {
         strstr(output,"join this room?")!=NULL &&
         strstr(output,"join cancelled")!=NULL,"cli decline prompt");
     CHECK(strstr(output,key_b64)==NULL,"decline hides key");
-    CHECK(run_cli(text,"y",output,sizeof(output))==1,"cli accept tries join");
+    CHECK(run_cli(text,"y",output,sizeof(output))==1,"cli accept needs a terminal");
     CHECK(strstr(output,"join this room?")!=NULL &&
-        strstr(output,"join cancelled")==NULL,"cli accept prompt");
+        strstr(output,"join cancelled")==NULL &&
+        strstr(output,"terminal initialization failed")!=NULL,"cli accept prompt");
     CHECK(strstr(output,key_b64)==NULL,"accept hides key");
 
     /* Bare lobby links carry no fragment: same host/path grammar,
@@ -492,6 +494,32 @@ int main(void) {
         CHECK(cl_build_link(&lobby,1,custom,sizeof(custom))>0,
             "bare lobby builds");
         CHECK(!strcmp(custom,text),"bare lobby round-trips");
+        lobby.plaintext=1;
+        lobby.port=80;
+        CHECK(cl_build_link(&lobby,1,custom,sizeof(custom))>0,
+            "native plaintext lobby builds");
+        CHECK(cl_parse_link(custom,&parsed,err,sizeof(err)) &&
+            parsed.kind==COLLAB_LINK_LOBBY && parsed.plaintext &&
+            parsed.port==80,"native plaintext lobby preserves transport");
+        cl_link_clear(&parsed);
+        cl_link_clear(&lobby);
+        /* IPv6 authorities keep their zone id through the URL encoding. */
+        memset(&lobby,0,sizeof(lobby));
+        lobby.kind=COLLAB_LINK_LOBBY;
+        lobby.plaintext=1;
+        lobby.port=80;
+        snprintf(lobby.host,sizeof(lobby.host),"fe80::1%%Eth0");
+        snprintf(lobby.room,sizeof(lobby.room),"%s",room);
+        CHECK(cl_build_link(&lobby,0,custom,sizeof(custom))>0,
+            "IPv6 zone lobby builds");
+        CHECK(!strncmp(custom,"http://[fe80::1%25Eth0]/j/",
+            strlen("http://[fe80::1%25Eth0]/j/")),
+            "IPv6 zone is URL-encoded");
+        CHECK(cl_parse_link(custom,&parsed,err,sizeof(err)) &&
+            parsed.kind==COLLAB_LINK_LOBBY && parsed.plaintext &&
+            parsed.port==80 && !strcmp(parsed.host,"fe80::1%Eth0"),
+            "IPv6 zone lobby round-trips");
+        cl_link_clear(&parsed);
         cl_link_clear(&lobby);
         /* Non-room paths, owner paths and queries still need a fragment. */
         expect_bad("https://example.com/j/room");
@@ -500,6 +528,10 @@ int main(void) {
         expect_bad("https://example.com/x/mfrggzdfmztwq2lknnwg23tpoa");
         expect_bad("tompouce://join/example.com");
         expect_bad("https://example.com/j/not-a-room");
+        expect_bad("http://[localhost]/j/mfrggzdfmztwq2lknnwg23tpoa");
+        expect_bad("http://[fe80::1%lo]/j/mfrggzdfmztwq2lknnwg23tpoa");
+        expect_bad("http://[fd00::1%25lo]/j/mfrggzdfmztwq2lknnwg23tpoa");
+        expect_bad("http://127.1/j/mfrggzdfmztwq2lknnwg23tpoa");
     }
 
     /* Roster accessors fail closed with no joined room: unknown member

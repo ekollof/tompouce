@@ -682,6 +682,12 @@ int collab_connect(const CollabConfig *cfg, char *err, size_t errlen) {
         return 0;
     }
     collab_transport=ct;
+    /* A different director has a different monotonic clock: drop the
+       offset/drift and audio fits so the new room maps against the new
+       server time. Same-director reconnects keep their converged fits
+       (room switches must not reconverge: see collab_doc_session_reset). */
+    if (collab_url[0] && strcmp(collab_url,cfg->url))
+        collab_clock_reset();
     snprintf(collab_url,sizeof(collab_url),"%s",cfg->url);
     snprintf(collab_tls_ca,sizeof(collab_tls_ca),"%s",cfg->ca_file);
     snprintf(collab_tls_client_cert,sizeof(collab_tls_client_cert),"%s",
@@ -1807,6 +1813,14 @@ static int collab_key_removed(const uint8_t pk[CCR_PK_BYTES]) {
 }
 static atomic_int collab_joined_flag=0;
 static atomic_int collab_synced_flag=0;
+/* Membership generation: bumped whenever room membership starts or ends
+   (join success, explicit leave, transport drop). The scheduler watches
+   it to scope room-clock alignment and re-anchor stats to the current
+   membership: without this, a correction measured right after a room
+   switch reads the old room's cycle numbers against the new room's
+   epoch and logs a minutes-scale "re-anchor" that then lingers in
+   /collab status forever. */
+static atomic_uint collab_membership_gen_ctr=0;
 static struct {
     int ready, slot, site;
     double value;
@@ -2024,12 +2038,14 @@ static void collab_doc_session_reset(void) {
     memset(collab_resync_reply_at,0,sizeof(collab_resync_reply_at));
     collab_awareness_warned=0;
     memset(collab_doc_seen,0,sizeof(collab_doc_seen));
-    pthread_mutex_lock(&collab_clock_lock);
-    cc_init(&collab_clock);
-    pthread_mutex_unlock(&collab_clock_lock);
-    collab_clock_burst_left=0;
-    collab_clock_burst_next=0.0;
-    collab_clock_last_ping=0.0;
+    /* NOTE: the clock/drift and audio fits are deliberately NOT reset
+       here. They estimate the director's monotonic clock and the audio
+       clock, both independent of the room; wiping them on every
+       leave/switch forces a reconvergence transient whose first
+       corrections the generator counts as re-anchors (minutes-scale
+       phantoms on unlucky early fits). Room-scoped state (epoch,
+       staged tempo, max delay) is reset in collab_session_reset, and a
+       director change resets the fits in collab_connect. */
     collab_replay_free_all();
     for (slot=0;slot<CP_SLOTS_MAX;slot++) {
         collab_doc_known[slot]=0;
@@ -2126,7 +2142,8 @@ static void collab_session_reset(void) {
     collab_lobby_mode=0;
     collab_lobby_title[0]=0;
     collab_roomid[0]=0;
-    collab_joined_flag=0;
+    if (atomic_exchange(&collab_joined_flag,0))
+        atomic_fetch_add(&collab_membership_gen_ctr,1u);
     collab_synced_flag=0;
     collab_have_resume=0;
     collab_solos_off_flag=0;
@@ -2754,15 +2771,22 @@ static cJSON *collab_expect(const char *want, int timeout_ms, char *err,
 }
 /* Map a director at_cycle (room frame) into local pending cycles.
    Past instants land on the current cursor: the staged path activates
-   them at the next window without rewinding, like a late local load. */
+   them at the next window without rewinding, like a late local load.
+   Before the room-clock lock-in, the local cursor still belongs to the
+   previous room (or nothing yet), so map against room time instead:
+   otherwise a replayed eval would teleport begin to a stale cycle
+   number and the next correction would log a phantom re-anchor. */
 static double collab_pending_for(double at_cycle) {
     double room_now, local_cursor, pending;
+    int locked;
     if (!collab_room_cycle_now(&room_now) || !isfinite(room_now))
         room_now=at_cycle;
     pthread_mutex_lock(&tracks_lock);
+    locked=track_count==1 && tracks[0].collab_clock;
     local_cursor=(track_count==1 && tracks[0].javascript)?
         tracks[0].js_cursor:room_now;
     pthread_mutex_unlock(&tracks_lock);
+    if (!locked) local_cursor=room_now;
     pending=at_cycle<=room_now?local_cursor:local_cursor+
         (at_cycle-room_now);
     return pending;
@@ -4294,6 +4318,7 @@ int collab_samples_fetch_blob(const char *blob_id,
     curl_easy_setopt(h,CURLOPT_HTTPHEADER,hdrs);
     curl_easy_setopt(h,CURLOPT_TIMEOUT,20L);
     curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,8L);
+    curl_easy_setopt(h,CURLOPT_HAPPY_EYEBALLS_TIMEOUT_MS,200L);
     curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L);
     curl_easy_setopt(h,CURLOPT_FOLLOWLOCATION,0L);
     /* Direct connection like the media fetcher: ambient proxies must
@@ -5578,7 +5603,8 @@ static int collab_handle_text(cJSON *obj) {
         collab_epoch_c=c;
         collab_epoch_us=t_us;
         collab_room_cps=cps;
-        if (collab_max_delay_parse(clock,&max_ms))
+        if (collab_max_delay_parse(clock,&max_ms) ||
+            !cJSON_GetObjectItemCaseSensitive(clock,"max_delay_ms"))
             collab_max_delay_ms=max_ms;
         collab_staged_valid=0;
         collab_staged_c=0.0;
@@ -5600,6 +5626,12 @@ static int collab_handle_text(cJSON *obj) {
     /* joined/auth_ok/welcome and future types: nothing to do here. */
     (void)name;
     return 1;
+}
+/* Active transport socket for foreground waits (-1 when disconnected).
+   Fetched fresh every UI tick: reconnects replace the descriptor. */
+int collab_poll_fd(void) {
+    if (!collab_transport) return -1;
+    return ctr_fd(collab_transport);
 }
 int collab_poll(int timeout_ms) {
     char *text=NULL;
@@ -5639,6 +5671,9 @@ int collab_poll(int timeout_ms) {
 /* --- join (section 14.7) --- */
 int collab_joined(void) {
     return collab_joined_flag;
+}
+unsigned collab_membership_gen(void) {
+    return atomic_load(&collab_membership_gen_ctr);
 }
 int collab_synced(void) {
     return collab_synced_flag;
@@ -6386,6 +6421,17 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
     }
     cJSON_Delete(joined);
     collab_joined_flag=1;
+    atomic_fetch_add(&collab_membership_gen_ctr,1u);
+    {
+        /* The generator may not tick before the replay below stages
+           evals. Clear the old room's alignment now so pending cycles
+           map against the new room (see collab_pending_for) instead
+           of the previous room's cursor. The generator re-locks on
+           its next pass. */
+        pthread_mutex_lock(&tracks_lock);
+        if (track_count==1) tracks[0].collab_clock=0;
+        pthread_mutex_unlock(&tracks_lock);
+    }
     /* Drain the stored replay; live frames dispatch normally. */
     {
         uint64_t deadline=(uint64_t)now_seconds()*1000+30000;
@@ -6487,11 +6533,22 @@ int collab_join_invite(const char *room_id, const uint8_t room_key[32],
     return collab_join_inner(room_id,room_key,0,1,decoded,isk,pinned_opk,0,
         NULL,NULL,0,-1,err,errlen);
 }
+static int collab_url_host(const char *host, char *out, size_t cap) {
+    size_t len;
+    if (!host || !out || !cap) return 0;
+    if (collab_lan_url_host(host,out,cap)) return 1;
+    if (strchr(host,':')) return 0;
+    len=strnlen(host,CL_HOST_MAX+1);
+    if (len>=CL_HOST_MAX+1 || !cl_host_ok(host,len)) return 0;
+    if (snprintf(out,cap,"%s",host)>=(int)cap) return 0;
+    return 1;
+}
+
 int collab_join_link_tls(const CollabLink *link, const char *nick_override,
     const char *ca_file, const char *client_cert, const char *client_key,
     char *err, size_t errlen) {
     CollabConfig cfg;
-    char url[512];
+    char url[512], authority[512];
     uint8_t owner_sk[CCR_SK_BYTES], owner_pk[CCR_PK_BYTES];
     uint8_t existing_sk[CCR_SK_BYTES], existing_pk[CCR_PK_BYTES];
     int owner, lobby, owner_file_present=0, joined=0;
@@ -6516,7 +6573,7 @@ int collab_join_link_tls(const CollabLink *link, const char *nick_override,
         collab_fail(err,errlen,"collab: bad TLS configuration");
         return 0;
     }
-    if (strnlen(link->host,sizeof(link->host))==sizeof(link->host) ||
+    if (!cl_host_ok(link->host,strnlen(link->host,sizeof(link->host))) ||
         strnlen(link->room,sizeof(link->room))==sizeof(link->room) ||
         !link->port || link->port>65535 || !ccr_room_ok(link->room)) {
         collab_fail(err,errlen,"collab: bad parsed link");
@@ -6553,12 +6610,12 @@ int collab_join_link_tls(const CollabLink *link, const char *nick_override,
             "collab: TLS options on a plaintext LAN link");
         goto fail;
     }
-    if (strchr(link->host,':'))
-        snprintf(url,sizeof(url),"%s://[%s]:%u/v1",
-            link->plaintext?"ws":"wss",link->host,link->port);
-    else
-        snprintf(url,sizeof(url),"%s://%s:%u/v1",
-            link->plaintext?"ws":"wss",link->host,link->port);
+    if (!collab_url_host(link->host,authority,sizeof(authority))) {
+        collab_fail(err,errlen,"collab: bad link host");
+        goto fail;
+    }
+    snprintf(url,sizeof(url),"%s://%s:%u/v1",
+        link->plaintext?"ws":"wss",authority,link->port);
     memset(&cfg,0,sizeof(cfg));
     snprintf(cfg.url,sizeof(cfg.url),"%s",url);
     if (nick_override)
@@ -6610,25 +6667,14 @@ int collab_join_link(const CollabLink *link, const char *nick_override,
 int collab_join_lan_lobby(const char *host, unsigned port, const char *room,
     char *err, size_t errlen) {
     CollabConfig cfg;
-    char url[512];
-    if (!host || !*host || strlen(host)>255 || !port || port>65535 ||
-        !ccr_room_ok(room)) {
+    char url[512], authority[512];
+    if (!collab_lan_host_ok(host) || !port || port>65535 ||
+        !ccr_room_ok(room) ||
+        !collab_url_host(host,authority,sizeof(authority))) {
         collab_fail(err,errlen,"collab: bad LAN lobby target");
         return 0;
     }
-    if (strchr(host,':')) {
-        if (snprintf(url,sizeof(url),"ws://[%s]:%u/v1",host,port)>=
-                (int)sizeof(url)) {
-            collab_fail(err,errlen,"collab: LAN address too long");
-            return 0;
-        }
-    } else {
-        if (snprintf(url,sizeof(url),"ws://%s:%u/v1",host,port)>=
-                (int)sizeof(url)) {
-            collab_fail(err,errlen,"collab: LAN address too long");
-            return 0;
-        }
-    }
+    snprintf(url,sizeof(url),"ws://%s:%u/v1",authority,port);
     memset(&cfg,0,sizeof(cfg));
     snprintf(cfg.url,sizeof(cfg.url),"%s",url);
     if (!collab_connect(&cfg,err,errlen)) return 0;
@@ -7592,7 +7638,6 @@ int collab_invite_link(const char *id_b32, const char *isk_b64,
     CollabLink link;
     const char *rest;
     size_t hostlen, outlen=0;
-    char authority[CL_HOST_MAX+16];
     unsigned port=443;
     int plaintext=0, ok=0;
     if (!out || !cap || !id_b32 || !isk_b64 || !collab_url[0] ||
@@ -7611,23 +7656,10 @@ int collab_invite_link(const char *id_b32, const char *isk_b64,
     }
     rest+=3;
     hostlen=strcspn(rest,"/?#");
-    if (!hostlen || hostlen>CL_HOST_MAX || hostlen>=sizeof(authority))
-        return 0;
-    memcpy(authority,rest,hostlen);
-    authority[hostlen]=0;
-    if (!strchr(authority,'[')) {
-        char *colon=strrchr(authority,':');
-        if (colon && colon>authority && colon[1]) {
-            char *end=NULL;
-            unsigned long p=strtoul(colon+1,&end,10);
-            if (end==colon+1 || *end || !p || p>65535) return 0;
-            port=(unsigned)p;
-            *colon=0;
-        }
-    }
     memset(&link,0,sizeof(link));
+    if (!cl_parse_authority(rest,hostlen,link.host,sizeof(link.host),port,
+            &port)) return 0;
     link.kind=COLLAB_LINK_INVITE;
-    (void)snprintf(link.host,sizeof(link.host),"%s",authority);
     link.port=port;
     link.plaintext=plaintext;
     (void)snprintf(link.room,sizeof(link.room),"%s",collab_roomid);
@@ -7692,6 +7724,8 @@ static int collab_http_origin(char *out, size_t cap) {
 }
 static size_t collab_http_write(void *contents, size_t size, size_t nmemb,
     void *userp) {
+    CollabBlobBody *body=userp;
+    if (size && nmemb>(65536-body->len)/size) return 0;
     return collab_blob_write(contents,size,nmemb,userp);
 }
 static int collab_http_json_timeout(const char *url, const char *post,
@@ -7717,6 +7751,7 @@ static int collab_http_json_timeout(const char *url, const char *post,
     if (hdrs) curl_easy_setopt(h,CURLOPT_HTTPHEADER,hdrs);
     curl_easy_setopt(h,CURLOPT_TIMEOUT,timeout_s);
     curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,connect_s);
+    curl_easy_setopt(h,CURLOPT_HAPPY_EYEBALLS_TIMEOUT_MS,200L);
     curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L);
     curl_easy_setopt(h,CURLOPT_FOLLOWLOCATION,0L);
     curl_easy_setopt(h,CURLOPT_PROXY,"");
@@ -7782,29 +7817,20 @@ static unsigned collab_lan_count(const cJSON *item) {
 int collab_lan_rooms(const CollabLanNode *node, CollabLanRoom *out, int cap,
     char *err, size_t errlen) {
     char url[640], *text=NULL;
+    char authority[512];
     size_t len=0;
     long status=0;
     cJSON *root=NULL, *rooms, *entry;
     const cJSON *fp_item;
     int n=0;
-    if (!node || !node->host[0] || !node->port || node->port>65535 ||
-        !out || cap<=0) {
+    if (!node || !collab_lan_host_ok(node->host) || !node->port ||
+        node->port>65535 || strnlen(node->fp,sizeof(node->fp))!=COLLAB_LAN_FP_MAX ||
+        !out || cap<=0 || !collab_url_host(node->host,authority,
+            sizeof(authority))) {
         collab_fail(err,errlen,"collab: bad LAN room target");
         return 0;
     }
-    if (strchr(node->host,':')) {
-        if (snprintf(url,sizeof(url),"http://[%s]:%u/v1/rooms",node->host,
-                node->port)>=(int)sizeof(url)) {
-            collab_fail(err,errlen,"collab: LAN address too long");
-            return 0;
-        }
-    } else {
-        if (snprintf(url,sizeof(url),"http://%s:%u/v1/rooms",node->host,
-                node->port)>=(int)sizeof(url)) {
-            collab_fail(err,errlen,"collab: LAN address too long");
-            return 0;
-        }
-    }
+    snprintf(url,sizeof(url),"http://%s:%u/v1/rooms",authority,node->port);
     if (!collab_http_json_timeout(url,NULL,&text,&len,&status,5L,3L)) {
         collab_fail(err,errlen,status?
             "collab: LAN room list refused":"collab: LAN node unreachable");
@@ -7818,7 +7844,7 @@ int collab_lan_rooms(const CollabLanNode *node, CollabLanRoom *out, int cap,
         return 0;
     }
     fp_item=cJSON_GetObjectItemCaseSensitive(root,"fp");
-    if (cJSON_IsString(fp_item) &&
+    if (!cJSON_IsString(fp_item) ||
         strcmp(fp_item->valuestring,node->fp)) {
         cJSON_Delete(root);
         collab_fail(err,errlen,"collab: LAN node fingerprint changed");

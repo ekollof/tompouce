@@ -14,6 +14,8 @@ void director_web_api_reset(void);
 void director_web_api_set_trust_proxy(int on);
 /* 0 open-pow, 1 closed; closed refuses /v1/pow and /v1/rooms. */
 void director_web_api_set_room_creation(int mode);
+void director_web_api_set_lan(int on);
+int director_lan_request_ok(struct lws *wsi);
 int director_web_api_verify_invite(const uint8_t opk[32],
     const uint8_t challenge[32], const char *room, const char *id,
     const uint8_t ipk[32], int role, uint64_t ttl, uint32_t uses,

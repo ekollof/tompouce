@@ -1069,11 +1069,11 @@ void mcp_status(char *out, size_t n) {
         snprintf(out, n, "off");
 }
 
-void mcp_wait_input(int terminal_fd, int timeout_ms) {
+void mcp_wait_input(int terminal_fd, int extra_fd, int timeout_ms) {
     fd_set ready;
     FD_ZERO(&ready);
     int highest = -1;
-    int descriptors[] = {terminal_fd,
+    int descriptors[] = {terminal_fd, extra_fd,
         mcp_service_active()?-1:mcp_input_fd,
         mcp_service_active()||mcp_input_fd>=0?-1:mcp_listen_fd};
     for (size_t i = 0; i < sizeof(descriptors)/sizeof(descriptors[0]); i++) {
@@ -1196,7 +1196,7 @@ void mcp_poll(void) {
     }
 }
 
-void mcp_run(int ui_mode, int tcp_port) {
+int mcp_run(int ui_mode, int tcp_port, int (*ui_start)(void *), void *arg) {
     int ui = ui_mode;
     /* start audio */
     audio_init();
@@ -1223,10 +1223,13 @@ void mcp_run(int ui_mode, int tcp_port) {
             log_console("mcp: cannot reopen /dev/tty for input");
         if (!freopen("/dev/tty", "w", stdout))
             log_console("mcp: cannot reopen /dev/tty for output");
-        mcp_service_start();
         tui_init();
-        if (mcp_init_code && mcp_init_code[0]) tui_load_initial(mcp_init_code);
-        tui_run();
+        int ok=!ui_start || ui_start(arg);
+        if (ok) {
+            mcp_service_start();
+            if (mcp_init_code && mcp_init_code[0]) tui_load_initial(mcp_init_code);
+            tui_run();
+        }
         tui_shutdown();
         mcp_service_stop();
         mcp_drop_client();
@@ -1234,7 +1237,10 @@ void mcp_run(int ui_mode, int tcp_port) {
             close(mcp_listen_fd);
             mcp_listen_fd = -1;
         }
-        return;
+        scheduler_shutdown();
+        audio_shutdown();
+        ai_shutdown();
+        return ok?0:1;
     }
 
     /* headless */
@@ -1273,6 +1279,7 @@ void mcp_run(int ui_mode, int tcp_port) {
     scheduler_shutdown();
     audio_shutdown();
     ai_shutdown();
+    return 0;
 }
 
 /* Serve one authenticated client at a time on an already-bound listener. */

@@ -5,6 +5,7 @@ import os
 import pty
 import select
 import signal
+import socket
 import struct
 import subprocess
 import tempfile
@@ -96,6 +97,19 @@ def main():
         )
         env.pop("TMUX", None)
         env.pop("STY", None)
+        with socket.socket() as sentinel:
+            sentinel.bind(("127.0.0.1", 0))
+            sentinel.listen()
+            port = sentinel.getsockname()[1]
+            startup_link = link.replace("127.0.0.1:1/", f"127.0.0.1:{port}/")
+            for args in (["--ui", "--collab", f"ws://127.0.0.1:{port}/v1"],
+                         ["--mcp", "--ui", "--noconfirm", "--join", startup_link]):
+                failed = subprocess.run([BINARY, *args], input=b"", capture_output=True,
+                                        start_new_session=True, timeout=5, env=env, cwd=root)
+                assert failed.returncode == 1, failed.stderr
+                assert b"terminal initialization failed" in failed.stderr, failed.stderr
+                assert failed.stdout == b"", failed.stdout
+                assert not select.select([sentinel], [], [], 0)[0], "connected before TUI init"
         process = subprocess.Popen(
             [BINARY, "--code", ""], stdin=slave, stdout=slave, stderr=slave,
             env=env, cwd=root,

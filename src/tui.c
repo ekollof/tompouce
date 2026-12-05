@@ -219,6 +219,7 @@ static CollabLanRoom collab_lan_room_list[32];
 static int collab_lan_node_count=0;
 static int collab_lan_selected=-1;
 static int collab_lan_room_count=0;
+static double collab_lan_scanned_at=0.0;
 static int collab_editor_undo(void);
 static int collab_editor_redo(void);
 static void collab_editor_apply_deltas(void);
@@ -4503,14 +4504,16 @@ static void draw_state_at(int r0, int c0, int h, int w) {
 #ifdef HAVE_COLLAB
     if (collab_joined()) {
         if (collab_clock_have_fit()) {
-            char delay[32]="?";
+            char delay[32]="?", rho[32]="?";
             double max_delay=collab_clock_max_delay_ms();
             if (max_delay>=0)
-                snprintf(delay,sizeof(delay),"%.1fms",max_delay);
+                snprintf(delay,sizeof(delay),"%.0fms",max_delay);
+            if (collab_have_audio_fit())
+                snprintf(rho,sizeof(rho),"%.7f",collab_audio_rho());
             state_line(&row,maxrow,c0+1,w-2,
-                "jam clock eps %.1fms drift %+.0fppm max_delay %s audio rho %.7f",
+                "jam clock eps %.1fms drift %+.0fppm max_delay %s audio rho %s",
                 collab_clock_epsilon_us()/1000.0,
-                collab_clock_drift()*1e6,delay,collab_audio_rho());
+                collab_clock_drift()*1e6,delay,rho);
         } else
             state_line(&row,maxrow,c0+1,w-2,"jam clock syncing…");
         {
@@ -4622,7 +4625,7 @@ static int collab_pub_warned=0;
 static double collab_pub_at=0.0;
 static CollabLink collab_join_pending;
 static int collab_join_prompt_active=0;
-static char collab_invite_display[sizeof("Invite ") + 26 + 1 + 87];
+static char collab_invite_display[CL_LINK_MAX+sizeof("Invite ")];
 static char collab_join_detail[512];
 static char *collab_shadow=NULL;
 static struct undo_snap *collab_saved_undo, *collab_saved_redo;
@@ -5513,7 +5516,8 @@ static void collab_join_request(const char *text) {
         cl_link_clear(&collab_join_pending);
         return;
     }
-    if (!collab_join_needs_consent(collab_join_pending.host)) {
+    if (!collab_join_pending.plaintext &&
+        !collab_join_needs_consent(collab_join_pending.host)) {
         if (collab_join_link(&collab_join_pending,NULL,err,sizeof(err))) {
             snprintf(status_msg,sizeof(status_msg),"joined %s",
                 collab_join_pending.room);
@@ -5765,11 +5769,18 @@ static void collab_command(char *save) {
     if (!strcmp(sub,"scan")) {
         char *arg=strtok_r(NULL," \t",&save);
         char scan_err[256]="";
-        int n, i, idx;
+        int n, i;
         if (arg) {
             char *end=NULL;
-            idx=(int)strtol(arg,&end,10);
-            if (!*arg || *end || idx<1 || idx>collab_lan_node_count ||
+            long idx;
+            errno=0;
+            idx=strtol(arg,&end,10);
+            if (collab_lan_node_count && now_seconds()-collab_lan_scanned_at>=120) {
+                log_console("LAN results expired. Run /collab scan again.");
+                return;
+            }
+            if (errno || end==arg || *end || idx<1 ||
+                idx>collab_lan_node_count ||
                 strtok_r(NULL," \t",&save)) {
                 log_console("usage: /collab scan [<node>]");
                 return;
@@ -5778,21 +5789,33 @@ static void collab_command(char *save) {
             n=collab_lan_rooms(&collab_lan_nodes[idx-1],
                 collab_lan_room_list,32,scan_err,sizeof(scan_err));
             collab_lan_room_count=n;
-            log_console("lan node %d: %s (%s:%u) fp=%s",idx,
-                collab_lan_nodes[idx-1].name,collab_lan_nodes[idx-1].host,
-                collab_lan_nodes[idx-1].port,collab_lan_nodes[idx-1].fp);
+            char endpoint[COLLAB_LAN_HOST_MAX+16];
+            if (strchr(collab_lan_nodes[idx-1].host,':'))
+                snprintf(endpoint,sizeof(endpoint),"[%s]:%u",
+                    collab_lan_nodes[idx-1].host,collab_lan_nodes[idx-1].port);
+            else
+                snprintf(endpoint,sizeof(endpoint),"%s:%u",
+                    collab_lan_nodes[idx-1].host,collab_lan_nodes[idx-1].port);
+            log_console("lan node %ld: %s (%s) fp=%s",idx,
+                collab_lan_nodes[idx-1].name,endpoint,
+                collab_lan_nodes[idx-1].fp);
             if (n==0) {
                 log_console("no rooms%s%s",scan_err[0]?": ":"",scan_err);
                 return;
             }
-            for (i=0;i<n;i++)
+            for (i=0;i<n;i++) {
+                char detail[64];
+                if (collab_lan_room_list[i].public_room)
+                    snprintf(detail,sizeof(detail)," id=%s",
+                        collab_lan_room_list[i].room);
+                else
+                    snprintf(detail,sizeof(detail)," invite required");
                 log_console("  room %d: %s (%s, %u/%u)%s",i+1,
                     collab_lan_room_list[i].label,
                     collab_lan_room_list[i].public_room?"public":"private",
                     collab_lan_room_list[i].members,
-                    collab_lan_room_list[i].max_members,
-                    collab_lan_room_list[i].public_room?"":
-                    " invite required");
+                    collab_lan_room_list[i].max_members,detail);
+            }
             return;
         }
         n=collab_lan_scan(collab_lan_nodes,COLLAB_LAN_NODES_MAX,1200,
@@ -5800,17 +5823,26 @@ static void collab_command(char *save) {
         collab_lan_selected=-1;
         collab_lan_room_count=0;
         collab_lan_node_count=n>0?n:0;
+        collab_lan_scanned_at=now_seconds();
         if (n<=0) {
             log_console("no LAN nodes found%s%s",scan_err[0]?": ":"",
                 scan_err);
             return;
         }
-        for (i=0;i<n;i++)
-            log_console("lan %d: %s (%s:%u) fp=%s [%s]",i+1,
-                collab_lan_nodes[i].name,collab_lan_nodes[i].host,
-                collab_lan_nodes[i].port,collab_lan_nodes[i].fp,
+        for (i=0;i<n;i++) {
+            char endpoint[COLLAB_LAN_HOST_MAX+16];
+            if (strchr(collab_lan_nodes[i].host,':'))
+                snprintf(endpoint,sizeof(endpoint),"[%s]:%u",
+                    collab_lan_nodes[i].host,collab_lan_nodes[i].port);
+            else
+                snprintf(endpoint,sizeof(endpoint),"%s:%u",
+                    collab_lan_nodes[i].host,collab_lan_nodes[i].port);
+            log_console("lan %d: %s (%s) fp=%s [%s]",i+1,
+                collab_lan_nodes[i].name,endpoint,
+                collab_lan_nodes[i].fp,
                 collab_lan_nodes[i].source==COLLAB_LAN_SOURCE_MDNS?
                 "mdns":"udp");
+        }
         return;
     }
     if (!strcmp(sub,"join")) {
@@ -5821,6 +5853,10 @@ static void collab_command(char *save) {
                 long idx=strtol(probe,&end,10);
                 while (end && (*end==' ' || *end=='\t')) end++;
                 if (end!=probe && end && !*end) {
+                    if (now_seconds()-collab_lan_scanned_at>=120) {
+                        log_console("LAN results expired. Run /collab scan again.");
+                        return;
+                    }
                     if (idx<1 || idx>collab_lan_room_count) {
                         log_console("room index out of range (scan a node first)");
                         return;
@@ -5831,14 +5867,22 @@ static void collab_command(char *save) {
                             "or /collab join-invite ...");
                         return;
                     }
-                    if (collab_join_lan_lobby(
-                            collab_lan_nodes[collab_lan_selected].host,
-                            collab_lan_nodes[collab_lan_selected].port,
-                            collab_lan_room_list[idx-1].room,err,sizeof(err)))
-                        snprintf(status_msg,sizeof(status_msg),"joined %s",
-                            collab_lan_room_list[idx-1].room);
-                    else log_console("join failed: %s",
-                        err[0]?err:"no reason");
+                    const CollabLanNode *node=
+                        &collab_lan_nodes[collab_lan_selected];
+                    CollabLink lobby;
+                    char link[CL_LINK_MAX+1];
+                    memset(&lobby,0,sizeof(lobby));
+                    lobby.kind=COLLAB_LINK_LOBBY;
+                    lobby.plaintext=1;
+                    lobby.port=node->port;
+                    snprintf(lobby.host,sizeof(lobby.host),"%s",node->host);
+                    snprintf(lobby.room,sizeof(lobby.room),"%s",
+                        collab_lan_room_list[idx-1].room);
+                    if (cl_build_link(&lobby,0,link,sizeof(link))>0)
+                        collab_join_request(link);
+                    else
+                        log_console("join failed: could not build lobby link");
+                    cl_link_clear(&lobby);
                     return;
                 }
             }
@@ -6116,16 +6160,20 @@ static void collab_command(char *save) {
         }
         if (pos[0]) {
             char *end=NULL;
+            errno=0;
             max_uses=strtoul(pos[0],&end,10);
-            if (end==pos[0] || *end || max_uses<1 || max_uses>65535) {
+            if (errno || end==pos[0] || *end || max_uses<1 ||
+                max_uses>65535 || strspn(pos[0],"0123456789")!=strlen(pos[0])) {
                 log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds] [--qr] [--link]");
                 return;
             }
         }
         if (pos[1]) {
             char *end=NULL;
+            errno=0;
             ttl=strtoul(pos[1],&end,10);
-            if (end==pos[1] || *end || ttl<1) {
+            if (errno || end==pos[1] || *end || ttl<1 ||
+                strspn(pos[1],"0123456789")!=strlen(pos[1])) {
                 log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds] [--qr] [--link]");
                 return;
             }
@@ -6138,7 +6186,8 @@ static void collab_command(char *save) {
                 if (collab_invite_link(invite_id,invite_isk,invite_url,
                         sizeof(invite_url))) {
                     if (link_out)
-                        log_console("invite link: %s",invite_url);
+                        snprintf(collab_invite_display,
+                            sizeof(collab_invite_display),"%s",invite_url);
                     if (qr && !companion_qr_render(invite_url))
                         log_console("QR renderer unavailable; use the web invite page");
                 } else {
@@ -6631,6 +6680,9 @@ static void do_command_or_ai(const char *text) {
             break;
         }
         }
+#ifdef HAVE_COLLAB
+        sodium_memzero(tmp,sizeof(tmp));
+#endif
         return;
     }
     char *ctx = editor_flatten();
@@ -7130,7 +7182,13 @@ void tui_run(void) {
                 idle_ms = remaining > 0 ? (int)ceil(remaining*1000) : 0;
                 if (idle_ms > 17) idle_ms = 17;
             }
-            mcp_wait_input(terminal_input_fd(),idle_ms);
+            mcp_wait_input(terminal_input_fd(),
+#ifdef HAVE_COLLAB
+                collab_joined()?collab_poll_fd():-1,
+#else
+                -1,
+#endif
+                idle_ms);
             continue;
         }
         if (ch == -1) continue;
@@ -7314,7 +7372,14 @@ void tui_run(void) {
                     else do_command_or_ai(input_buf);
                 }
                 input_len = 0;
+#ifdef HAVE_COLLAB
+                sodium_memzero(input_buf,sizeof(input_buf));
+#else
                 input_buf[0] = 0;
+#endif
+#ifdef HAVE_COLLAB
+                if (!collab_join_prompt_active)
+#endif
                 input_mode = 0;
                 break;
             case 27:

@@ -23,8 +23,8 @@ to read the room id and epoch. Only the owner key can create invites and
 change room policy; keep it safe (it lives in a 0600 secrets file).
 
 **Invite someone.** `/collab invite editor [max_uses] [ttl_seconds]`
-prints an invite id and secret. Send both out of band. Add `--link` to
-print a copyable `http://`/`https://` invite link, or `--qr` to
+shows an invite id and secret in a private view. Send both out of band.
+Add `--link` to show the `http://`/`https://` invite link in that view, or `--qr` to
 render the same link as a terminal QR code; the link is passed to the
 renderer on a private pipe, never in process arguments or logs. A phone
 can scan that QR and hand the link to a client. The web owner console at
@@ -51,7 +51,7 @@ right edge.
 **Scan the LAN.** On a network with a Tompouce director, `/collab scan`
 lists nearby nodes with their name and fingerprint. `/collab scan <n>`
 selects a node and fetches its public room list. Public lobbies show their
-room id and can be joined with `/collab join <room-number>`; private rooms
+room id and can be joined with `/collab join <room-number>` and consent; private rooms
 show `invite required`. For a private LAN room, the host runs
 `/collab invite editor --link` and shares the printed `http://` link out of
 band; the guest runs `/collab join <link>`. The link uses plaintext `ws://`
@@ -120,13 +120,14 @@ Record the baseline on each machine with `/collab status`:
 
 ```text
 Jam: clock eps 0.1ms drift +3ppm
-Jam: max delay 0.3ms
+Jam: max delay 1ms
 Jam: audio rho 1.0000000
 ```
 
 `eps` is the clock-fit uncertainty, `drift` is the fitted rate error,
-`max delay` is the director-measured worst one-way delay used for the
-activation lead, and `audio rho` is the audio-to-monotonic rate. The
+`max delay` is the director's largest one-way delay estimate across members,
+rounded up to a whole millisecond for activation lead, and `audio rho` is
+the audio-to-monotonic rate. The
 absolute room-local offset is not shown: it includes each host's monotonic
 boot origin and says nothing about sync quality. What good looks like on a
 LAN: epsilon a few hundred microseconds, drift well under 200 ppm,
@@ -212,8 +213,10 @@ count.
   program changes (the window re-anchors at the next integer cycle).
   The line is throttled to one per 10 s with a suppressed count, so a
   steady heartbeat of them is the flap signal, not the flood. Totals
-  live in F4 and `/collab status` (`window re-anchors`).
-  Repeated re-anchors on a steady room mean the audio fit or the
+  live in F4 and `/collab status` (`window re-anchors`); they are
+  scoped to the current room membership and reset on join/leave, so a
+  large `last` value from a room switch does not linger into the next
+  room. Repeated re-anchors on a steady room mean the audio fit or the
   network fit is flapping; capture `/collab status` on both sides.
 - `Jam: peer applied eval #N M ms late`: that member compiled slower
   than the room lead. Slow first compiles (cold caches) are normal once;

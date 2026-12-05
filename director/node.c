@@ -34,7 +34,7 @@ void director_node_init(const char *name) {
     else
         default_name(node_name,sizeof(node_name));
     if (sodium_init()<0) {
-        snprintf(node_fp,sizeof(node_fp),"%s","0000000000000000");
+        node_fp[0]=0;
         return;
     }
     if (crypto_sign_keypair(pk,sk)!=0)
@@ -52,35 +52,41 @@ const char *director_node_fp(void) {
     return node_fp;
 }
 
-static int lan_address(const char *listen_host, char *out, size_t cap) {
-    struct in_addr addr;
-    if (!out || cap<2) return 0;
-    out[0]=0;
-    if (listen_host && *listen_host && strcmp(listen_host,"0.0.0.0") &&
-        strcmp(listen_host,"*")) {
-        if (inet_pton(AF_INET,listen_host,&addr)!=1) return 0;
-        if (ntohl(addr.s_addr)>>24==127) return 0;
-        snprintf(out,cap,"%s",listen_host);
-        return 1;
-    }
-    return collab_lan_default_address(out,cap);
+static int lan_loopback(const char *host) {
+    struct in_addr addr4;
+    struct in6_addr addr6;
+    return (inet_pton(AF_INET,host,&addr4)==1 &&
+        (ntohl(addr4.s_addr)>>24)==127) ||
+        (inet_pton(AF_INET6,host,&addr6)==1 && IN6_IS_ADDR_LOOPBACK(&addr6));
 }
 
 int director_lan_start(const char *listen_host, unsigned port) {
-    char address[COLLAB_LAN_HOST_MAX+1];
+    char ipv4[COLLAB_LAN_HOST_MAX+1], ipv6[COLLAB_LAN_HOST_MAX+1];
+    const char *host4=NULL, *host6=NULL;
     char err[256]="";
     if (lan_started) return 1;
-    if (!port || !lan_address(listen_host,address,sizeof(address)))
-        return 0;
-    if (!collab_lan_announce_init(node_name,address,port,node_fp,err,
+    if (!port || !node_fp[0]) return 0;
+    if (!listen_host) {
+        if (collab_lan_default_address(ipv4,sizeof(ipv4))) host4=ipv4;
+        if (collab_lan_default_address6(ipv6,sizeof(ipv6))) host6=ipv6;
+    } else if (collab_lan_host_ok(listen_host) && !lan_loopback(listen_host)) {
+        if (collab_lan_host_is_v6(listen_host)) host6=listen_host;
+        else host4=listen_host;
+    }
+    if (!host4 && !host6) return 0;
+    if (!collab_lan_announce_init_dual(node_name,host4,host6,port,node_fp,err,
             sizeof(err))) {
         fprintf(stderr,"tompouce-director: LAN discovery disabled: %s\n",
             err[0]?err:"no reason");
         return 0;
     }
     lan_started=1;
-    fprintf(stderr,"tompouce-director: LAN node %s fp=%s at %s:%u\n",
-        node_name,node_fp,address,port);
+    if (host4)
+        fprintf(stderr,"tompouce-director: LAN node %s fp=%s at %s:%u\n",
+            node_name,node_fp,host4,port);
+    if (host6)
+        fprintf(stderr,"tompouce-director: LAN node %s fp=%s at [%s]:%u\n",
+            node_name,node_fp,host6,port);
     return 1;
 }
 

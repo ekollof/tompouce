@@ -33,7 +33,10 @@ typedef struct {
 int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
     char *err, size_t errlen);
 int cl_parse_link(const char *text, CollabLink *out, char *err, size_t errlen);
-/* Build a canonical https:// link, or tompouce://join/ when custom_scheme is
+int cl_host_ok(const char *text, size_t len);
+int cl_parse_authority(const char *text, size_t len, char *host,
+    size_t host_cap, unsigned default_port, unsigned *port);
+/* Build a canonical HTTP(S) link, or tompouce://join/ when custom_scheme is
    nonzero. Returns the written length (without NUL), or 0 on error. */
 size_t cl_build_link(const CollabLink *link, int custom_scheme, char *out,
     size_t cap);

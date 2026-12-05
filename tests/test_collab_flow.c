@@ -25,6 +25,7 @@
 #include "collab.h"
 #include "collab_crypto.h"
 #include "collab_doc.h"
+#include "collab_link.h"
 #include "collab_proto.h"
 #include "collab_samples.h"
 #include "sound_store.h"
@@ -4009,6 +4010,21 @@ int main(void) {
         CHECK(strlen(invite_id)==26,"invite id shape");
         CHECK(cp_b64_decode(invite_isk_b64,isk,sizeof(isk),&outlen) &&
             outlen==sizeof(isk),"invite secret shape");
+        {
+            char invite_link[CL_LINK_MAX+1];
+            CollabLink parsed;
+            memset(&parsed,0,sizeof(parsed));
+            CHECK(collab_invite_link(invite_id,invite_isk_b64,invite_link,
+                sizeof(invite_link)),"LAN invite link");
+            CHECK(!strncmp(invite_link,"http://127.0.0.1:",
+                strlen("http://127.0.0.1:")),"plaintext invite scheme");
+            CHECK(cl_parse_link(invite_link,&parsed,err,sizeof(err)),
+                "parse LAN invite");
+            CHECK(parsed.kind==COLLAB_LINK_INVITE && parsed.plaintext==1 &&
+                parsed.port==(unsigned)port &&
+                !strcmp(parsed.room,TEST_ROOM),"LAN invite fields");
+            cl_link_clear(&parsed);
+        }
         CHECK(collab_member_verified(collab_self_id()),
             "owner self verified");
         CHECK(collab_member_verified(2),"preshared bob verified under TOFU");

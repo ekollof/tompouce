@@ -211,6 +211,12 @@ int main(void) {
         !memcmp(parsed.invite_id,link.invite_id,16) &&
         !memcmp(parsed.room_key,link.room_key,32) &&
         !memcmp(parsed.isk,link.isk,64),"invite fields roundtrip");
+    {
+        char bad[CL_LINK_MAX+1];
+        CHECK(snprintf(bad,sizeof(bad),"%s&p=1",text)>0,"https p fixture");
+        CHECK(!cl_parse_link(bad,&parsed,err,sizeof(err)),
+            "p on https rejected");
+    }
     CHECK(cl_build_link(&link,1,custom,sizeof(custom))>0,
         "build custom invite");
     CHECK(!strncmp(custom,"tompouce://join/example.com:7443/",
@@ -249,7 +255,44 @@ int main(void) {
     cl_link_clear(&parsed);
     cl_link_clear(&owner);
 
+    /* LAN plaintext links use http:// or a native p=1 parameter. */
+    fixture_link(&link);
+    link.plaintext=1;
+    link.port=7421;
+    CHECK(cl_build_link(&link,0,text,sizeof(text))>0,"build http invite");
+    CHECK(!strncmp(text,"http://example.com:7421/j/",
+        strlen("http://example.com:7421/j/")),"http authority/path");
+    CHECK(cl_parse_link(text,&parsed,err,sizeof(err)),"parse http invite");
+    CHECK(parsed.plaintext==1 && parsed.port==7421 &&
+        !memcmp(parsed.room_key,link.room_key,32),"http fields roundtrip");
+    cl_link_clear(&parsed);
+    CHECK(cl_build_link(&link,1,custom,sizeof(custom))>0,
+        "build custom plaintext invite");
+    CHECK(strstr(custom,"&p=1")!=NULL,"custom plaintext marker");
+    CHECK(cl_parse_link(custom,&parsed,err,sizeof(err)),
+        "parse custom plaintext invite");
+    CHECK(parsed.plaintext==1 && parsed.port==7421,
+        "custom plaintext fields");
+    cl_link_clear(&parsed);
+    {
+        char *p=strstr(custom,"&p=1");
+        CHECK(p!=NULL,"custom plaintext marker");
+        p[3]='0';
+        CHECK(!cl_parse_link(custom,&parsed,err,sizeof(err)),
+            "p=0 rejected");
+        p[3]='1';
+    }
+    link.kind=COLLAB_LINK_LOBBY;
+    CHECK(cl_build_link(&link,0,text,sizeof(text))>0,"build http lobby");
+    CHECK(!strncmp(text,"http://example.com:7421/j/",
+        strlen("http://example.com:7421/j/")),"http lobby authority");
+    CHECK(cl_parse_link(text,&parsed,err,sizeof(err)),"parse http lobby");
+    CHECK(parsed.kind==COLLAB_LINK_LOBBY && parsed.plaintext==1 &&
+        parsed.port==7421,"http lobby fields");
+    cl_link_clear(&parsed);
+
     /* IPv6 authorities are bracketed and normalized. */
+    fixture_link(&link);
     snprintf(link.host,sizeof(link.host),"::1");
     link.port=443;
     CHECK(cl_build_link(&link,0,text,sizeof(text))>0,"build ipv6 link");

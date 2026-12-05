@@ -822,10 +822,13 @@ polish.
   and fingerprint. `/collab scan <n>` selects a node and fetches its public
   room list from `GET /v1/rooms`. A public lobby includes its room id and
   can be joined with `/collab join <room-index>`. A private room is listed
-  as `private, invite required` with no room id; its invite key/link
-  travels out of band and is joined through the existing invite path.
-  The short join-code and passphrase handshake is still planned; the
-  current invite link/secret path remains the private admission method.
+  as `private, invite required` with no room id; its invite link travels
+  out of band and is joined with `/collab join <link>`. LAN invite links
+  are `http://` (or native links with `p=1`) and join over plaintext
+  `ws://`; the link contains the room key and invite secret, so share it
+  only through a private channel. The short join-code and passphrase
+  handshake is still planned; the current invite link/secret path remains
+  the private admission method.
 - **Room list.** `GET /v1/rooms` returns `{v,node,fp,rooms:[…]}` with
   `label`, `public`, `members`, `max`, a `room` id only for public lobbies,
   and `invite:true` for private rooms. It is unauthenticated LAN metadata;

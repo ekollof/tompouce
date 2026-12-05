@@ -23,7 +23,8 @@ to read the room id and epoch. Only the owner key can create invites and
 change room policy; keep it safe (it lives in a 0600 secrets file).
 
 **Invite someone.** `/collab invite editor [max_uses] [ttl_seconds]`
-prints an invite id and secret. Send both out of band. Add `--qr` to
+prints an invite id and secret. Send both out of band. Add `--link` to
+print a copyable `http://`/`https://` invite link, or `--qr` to
 render the same link as a terminal QR code; the link is passed to the
 renderer on a private pipe, never in process arguments or logs. A phone
 can scan that QR and hand the link to a client. The web owner console at
@@ -51,8 +52,10 @@ right edge.
 lists nearby nodes with their name and fingerprint. `/collab scan <n>`
 selects a node and fetches its public room list. Public lobbies show their
 room id and can be joined with `/collab join <room-number>`; private rooms
-show `invite required` and are joined with the invite link or secret shared
-out of band. Discovery uses mDNS first and a UDP fallback; it never carries
+show `invite required`. For a private LAN room, the host runs
+`/collab invite editor --link` and shares the printed `http://` link out of
+band; the guest runs `/collab join <link>`. The link uses plaintext `ws://`
+on the LAN. Discovery uses mDNS first and a UDP fallback; it never carries
 room keys or invite secrets. Public lobbies are plaintext.
 
 **Resync.** If a slot's shared document exceeds its 50 ms CRDT budget,

@@ -24,6 +24,9 @@ typedef struct {
     uint8_t room_key[32];
     uint16_t epoch;
     uint8_t owner_seed[32];
+    /* 1 for http:// / ws:// LAN links (and native links carrying p=1);
+       0 for https:// / wss://. */
+    int plaintext;
 } CollabLink;
 /* Strict parser. The _n form rejects embedded NUL bytes; cl_parse_link is the
    ordinary NUL-terminated wrapper. No I/O and no shell/URL library fallback. */

@@ -6546,10 +6546,19 @@ int collab_join_link_tls(const CollabLink *link, const char *nick_override,
             }
         }
     }
+    if (link->plaintext && ((ca_file && *ca_file) ||
+            (client_cert && *client_cert) ||
+            (client_key && *client_key))) {
+        collab_fail(err,errlen,
+            "collab: TLS options on a plaintext LAN link");
+        goto fail;
+    }
     if (strchr(link->host,':'))
-        snprintf(url,sizeof(url),"wss://[%s]:%u/v1",link->host,link->port);
+        snprintf(url,sizeof(url),"%s://[%s]:%u/v1",
+            link->plaintext?"ws":"wss",link->host,link->port);
     else
-        snprintf(url,sizeof(url),"wss://%s:%u/v1",link->host,link->port);
+        snprintf(url,sizeof(url),"%s://%s:%u/v1",
+            link->plaintext?"ws":"wss",link->host,link->port);
     memset(&cfg,0,sizeof(cfg));
     snprintf(cfg.url,sizeof(cfg.url),"%s",url);
     if (nick_override)
@@ -7585,21 +7594,28 @@ int collab_invite_link(const char *id_b32, const char *isk_b64,
     size_t hostlen, outlen=0;
     char authority[CL_HOST_MAX+16];
     unsigned port=443;
-    int ok=0;
+    int plaintext=0, ok=0;
     if (!out || !cap || !id_b32 || !isk_b64 || !collab_url[0] ||
         !collab_joined_flag || !collab_have_roomkey)
         return 0;
     out[0]=0;
     rest=strstr(collab_url,"://");
     if (!rest) return 0;
+    if (!strncmp(collab_url,"ws://",5)) {
+        plaintext=1;
+        port=80;
+    } else if (!strncmp(collab_url,"wss://",6)) {
+        port=443;
+    } else {
+        return 0;
+    }
     rest+=3;
     hostlen=strcspn(rest,"/?#");
     if (!hostlen || hostlen>CL_HOST_MAX || hostlen>=sizeof(authority))
         return 0;
     memcpy(authority,rest,hostlen);
     authority[hostlen]=0;
-    if (!strncmp(collab_url,"ws://",5)) {
-        /* Derive the optional port from authority. */
+    if (!strchr(authority,'[')) {
         char *colon=strrchr(authority,':');
         if (colon && colon>authority && colon[1]) {
             char *end=NULL;
@@ -7607,12 +7623,13 @@ int collab_invite_link(const char *id_b32, const char *isk_b64,
             if (end==colon+1 || *end || !p || p>65535) return 0;
             port=(unsigned)p;
             *colon=0;
-        } else port=80;
+        }
     }
     memset(&link,0,sizeof(link));
     link.kind=COLLAB_LINK_INVITE;
     (void)snprintf(link.host,sizeof(link.host),"%s",authority);
-    link.port=port?port:443;
+    link.port=port;
+    link.plaintext=plaintext;
     (void)snprintf(link.room,sizeof(link.room),"%s",collab_roomid);
     memcpy(link.opk,collab_opk,sizeof(link.opk));
     memcpy(link.room_key,collab_roomkey,sizeof(link.room_key));

@@ -1735,9 +1735,13 @@ green, docs updated. Milestones map to brief §19 phases.
       announcement, UDP 5354 fallback, `GET /v1/rooms`, `/collab scan
       [node]`, public-lobby join and private-room labels without ids.
       `test_collab_lan` and `test_collab_lan_join` cover the round-trip.
+- [x] LAN private invite links: `collab_invite_link` emits `http://` for a
+      `ws://` director (native links use `p=1`), `cl_parse_link` preserves
+      the plaintext scheme, and `/collab invite editor --link` prints the
+      link for `/collab join <link>`.
 - [ ] Finish LAN hosting: managed local director child, `/node servername`,
-      `ws://` private invite links, short join-code handshake, IPv6 mDNS
-      and terminal rendering for the scan picker.
+      short join-code handshake, IPv6 mDNS and terminal rendering for the
+      scan picker.
 - [ ] Extend the §13.7 checks with dynamic-input XSS coverage (T31) and
       terminal rendering of duplicate-nick fingerprints (T35). Staging
       behind relayd still needs TLS/header/quota checks.

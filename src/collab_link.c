@@ -74,10 +74,12 @@ static int cl_host(const char *text, size_t len) {
     return 1;
 }
 static int cl_authority(const char *text, size_t len, char *host,
-    size_t host_cap, unsigned *port) {
+    size_t host_cap, unsigned default_port, unsigned *port,
+    int *explicit_port) {
     const char *close=NULL;
     size_t host_len, i;
-    unsigned parsed=443;
+    unsigned parsed=default_port;
+    if (explicit_port) *explicit_port=0;
     if (!len || memchr(text,'@',len) || memchr(text,'/',len) ||
         memchr(text,'?',len) || memchr(text,'#',len)) return 0;
     if (text[0]=='[') {
@@ -87,6 +89,7 @@ static int cl_authority(const char *text, size_t len, char *host,
         if (close+1<text+len) {
             if (close[1]!=':' ||
                 !cl_port(close+2,(size_t)(text+len-close-2),&parsed)) return 0;
+            if (explicit_port) *explicit_port=1;
         } else if (close+1!=text+len) {
             return 0;
         }
@@ -97,6 +100,7 @@ static int cl_authority(const char *text, size_t len, char *host,
             if (memchr(colon+1,':',(size_t)(text+len-colon-1))) return 0;
             host_len=(size_t)(colon-text);
             if (!cl_port(colon+1,(size_t)(text+len-colon-1),&parsed)) return 0;
+            if (explicit_port) *explicit_port=1;
         } else {
             host_len=len;
         }
@@ -154,7 +158,7 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
     uint16_t epoch=0;
     uint8_t opk[32], room_key[32], invite_id[16], isk[64], owner_seed[32];
     CollabLinkKind kind=COLLAB_LINK_INVITE;
-    int ok=0;
+    int plaintext=0, explicit_port=0, ok=0;
     if (!out) {
         cl_fail(err,errlen,"no output");
         return 0;
@@ -173,7 +177,11 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
         cl_fail(err,errlen,"missing fragment or query rejected");
         return 0;
     }
-    if (len>=8 && strncmp(text,"https://",8)==0) {
+    if (len>=7 && strncmp(text,"http://",7)==0) {
+        scheme_len=7;
+        port=80;
+        plaintext=1;
+    } else if (len>=8 && strncmp(text,"https://",8)==0) {
         scheme_len=8;
     } else if (len>=16 && strncmp(text,"tompouce://join/",16)==0) {
         scheme_len=16;
@@ -184,7 +192,7 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
     path=memchr(text+scheme_len,'/',
         (size_t)((fragment?fragment:text+len)-text-scheme_len));
     if (!path || !cl_authority(text+scheme_len,(size_t)(path-text-scheme_len),
-            host,sizeof(host),&port)) {
+            host,sizeof(host),port,&port,&explicit_port)) {
         cl_fail(err,errlen,"bad authority");
         return 0;
     }
@@ -206,10 +214,11 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
         (scheme_len==16 && path_len==27 && path[0]=='/')) {
         kind=COLLAB_LINK_INVITE;
         room_offset=path_len==27?1:3;
-        allowed=(1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5);
+        allowed=(1u<<0)|(1u<<1)|(1u<<2)|(1u<<3)|(1u<<4)|(1u<<5)|
+            (1u<<7);
     } else if (path_len==29 && !memcmp(path,"/o/",3)) {
         kind=COLLAB_LINK_OWNER;
-        allowed=(1u<<0)|(1u<<4)|(1u<<5)|(1u<<6);
+        allowed=(1u<<0)|(1u<<4)|(1u<<5)|(1u<<6)|(1u<<7);
     } else {
         cl_fail(err,errlen,"bad room path");
         return 0;
@@ -224,6 +233,7 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
         out->kind=kind;
         snprintf(out->host,sizeof(out->host),"%s",host);
         out->port=port;
+        out->plaintext=plaintext;
         snprintf(out->room,sizeof(out->room),"%s",room);
         ok=1;
         goto done;
@@ -255,6 +265,7 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
         else if (key_len==1 && part[0]=='k') bit=1u<<4;
         else if (key_len==1 && part[0]=='e') bit=1u<<5;
         else if (key_len==1 && part[0]=='s') bit=1u<<6;
+        else if (key_len==1 && part[0]=='p') bit=1u<<7;
         else {
             cl_fail(err,errlen,"unknown fragment parameter");
             goto done;
@@ -307,6 +318,12 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
                 cl_fail(err,errlen,"bad owner key");
                 goto done;
             }
+        } else if (bit==(1u<<7)) {
+            if (strcmp(value,"1")) {
+                cl_fail(err,errlen,"bad transport parameter");
+                goto done;
+            }
+            plaintext=1;
         }
         part=end<text+len?end+1:text+len;
     }
@@ -323,9 +340,15 @@ int cl_parse_link_n(const char *text, size_t len, CollabLink *out,
             goto done;
         }
     }
+    if (plaintext && scheme_len==8) {
+        cl_fail(err,errlen,"transport parameter not allowed on https");
+        goto done;
+    }
+    if (plaintext && !explicit_port) port=80;
     out->kind=kind;
     snprintf(out->host,sizeof(out->host),"%s",host);
     out->port=port;
+    out->plaintext=plaintext;
     snprintf(out->room,sizeof(out->room),"%s",room);
     memcpy(out->opk,opk,sizeof(opk));
     memcpy(out->invite_id,invite_id,sizeof(invite_id));
@@ -358,7 +381,8 @@ static int cl_build_authority(const CollabLink *link, char *out, size_t cap) {
     for (i=0;i<len;i++)
         if (host[i]>='A' && host[i]<='Z')
             host[i]=(char)(host[i]-'A'+'a');
-    if (link->port==443) {
+    if ((!link->plaintext && link->port==443) ||
+        (link->plaintext && link->port==80)) {
         if (strchr(host,':')) n=snprintf(out,cap,"[%s]",host);
         else n=snprintf(out,cap,"%s",host);
     } else if (strchr(host,':')) {
@@ -383,9 +407,12 @@ size_t cl_build_link(const CollabLink *link, int custom_scheme, char *out,
     klen=cp_b64_encode(link->room_key,sizeof(link->room_key),k,sizeof(k));
     if (link->kind==COLLAB_LINK_LOBBY) {
         /* Bare lobby link: no secret material, no fragment. */
-        len=snprintf(out,cap,custom_scheme?
-            "tompouce://join/%s/%s":"https://%s/j/%s",
-            authority,link->room);
+        if (custom_scheme)
+            len=snprintf(out,cap,"tompouce://join/%s/%s",
+                authority,link->room);
+        else
+            len=snprintf(out,cap,"%s%s/j/%s",
+                link->plaintext?"http://":"https://",authority,link->room);
         if (len<0 || (size_t)len>=cap) goto done;
         wrote=(size_t)len;
         out[wrote]=0;
@@ -396,18 +423,28 @@ size_t cl_build_link(const CollabLink *link, int custom_scheme, char *out,
         nlen=cp_b32_encode(link->invite_id,sizeof(link->invite_id),n,sizeof(n));
         ilen=cp_b64_encode(link->isk,sizeof(link->isk),i,sizeof(i));
         if (nlen!=26 || !ilen) goto done;
-        len=snprintf(out,cap,custom_scheme?
-            "%s%s/%s#v=1&o=%s&n=%s&i=%s&k=%s&e=%u":
-            "%s%s/j/%s#v=1&o=%s&n=%s&i=%s&k=%s&e=%u",
-            custom_scheme?"tompouce://join/":"https://",authority,
-            link->room,o,n,i,k,(unsigned)link->epoch);
+        if (custom_scheme)
+            len=snprintf(out,cap,"tompouce://join/%s/%s"
+                "#v=1&o=%s&n=%s&i=%s&k=%s&e=%u%s",
+                authority,link->room,o,n,i,k,(unsigned)link->epoch,
+                link->plaintext?"&p=1":"");
+        else
+            len=snprintf(out,cap,"%s%s/j/%s"
+                "#v=1&o=%s&n=%s&i=%s&k=%s&e=%u",
+                link->plaintext?"http://":"https://",authority,link->room,
+                o,n,i,k,(unsigned)link->epoch);
     } else if (link->kind==COLLAB_LINK_OWNER) {
         slen=cp_b64_encode(link->owner_seed,sizeof(link->owner_seed),s,
             sizeof(s));
         if (!slen) goto done;
-        len=snprintf(out,cap,"%s%s/o/%s#v=1&s=%s&k=%s&e=%u",
-            custom_scheme?"tompouce://join/":"https://",authority,
-            link->room,s,k,(unsigned)link->epoch);
+        if (custom_scheme)
+            len=snprintf(out,cap,"tompouce://join/%s/o/%s"
+                "#v=1&s=%s&k=%s&e=%u%s",authority,link->room,s,k,
+                (unsigned)link->epoch,link->plaintext?"&p=1":"");
+        else
+            len=snprintf(out,cap,"%s%s/o/%s#v=1&s=%s&k=%s&e=%u",
+                link->plaintext?"http://":"https://",authority,link->room,
+                s,k,(unsigned)link->epoch);
     } else {
         goto done;
     }
@@ -431,15 +468,16 @@ int cl_describe_link(const CollabLink *link, char *out, size_t cap) {
         !link->port || link->port>65535 || !ccr_room_ok(link->room) ||
         !cl_build_authority(link,authority,sizeof(authority))) return 0;
     if (link->kind==COLLAB_LINK_LOBBY) {
-        len=snprintf(out,cap,"host=%s room=%s public lobby "
+        len=snprintf(out,cap,"host=%s room=%s transport=%s public lobby "
             "(NOT end-to-end encrypted; resets when empty)",
-            authority,link->room);
+            authority,link->room,link->plaintext?"plaintext ws":"TLS wss");
         return len>0 && (size_t)len<cap;
     }
     ccr_fingerprint(link->opk,fingerprint);
     role=link->kind==COLLAB_LINK_OWNER?"owner":
         "invite role (verified after admission)";
-    len=snprintf(out,cap,"host=%s room=%s owner=%s role=%s",authority,
-        link->room,fingerprint,role);
+    len=snprintf(out,cap,"host=%s room=%s transport=%s owner=%s role=%s",
+        authority,link->room,link->plaintext?"plaintext ws":"TLS wss",
+        fingerprint,role);
     return len>0 && (size_t)len<cap;
 }

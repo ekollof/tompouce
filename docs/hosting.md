@@ -608,9 +608,12 @@ TCP to the director port on the LAN interface. Multicast is IPv4 for now.
 `GET /v1/rooms` is unauthenticated LAN metadata: node name/fingerprint,
 public lobby ids, and private-room labels/counts with `invite:true`. It
 never contains room keys or invite secrets. A public lobby is plaintext;
-private rooms are E2E and are joined with the existing invite link/secret
-out of band. Discovery leaks node presence, names, fingerprints and lobby
-ids; treat that as inherent to LAN mode.
+private rooms are E2E. On a LAN, `/collab invite editor --link` prints an
+`http://` invite link whose fragment carries the room key and invite
+secret; share it only through a private channel, and join it with
+`/collab join <link>` (plaintext `ws://` on the LAN). Discovery leaks node
+presence, names, fingerprints and lobby ids; treat that as inherent to LAN
+mode.
 
 ## 9. Known gaps
 

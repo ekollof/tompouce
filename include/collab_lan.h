@@ -43,11 +43,13 @@ int collab_lan_announce_init(const char *name, const char *host, unsigned port,
 int collab_lan_announce_init_dual(const char *name, const char *host4,
     const char *host6, unsigned port, const char *fp, char *err, size_t errlen);
 void collab_lan_announce_poll(void);
+/* Borrowed nonblocking discovery descriptors, or -1 when unavailable. */
+int collab_lan_announce_fd(int source);
 void collab_lan_announce_close(void);
 int collab_lan_announce_active(void);
 
-/* Blocking browser. Tries mDNS first, then UDP if there is space for
-   more nodes. Returns the node count (0 when nothing answered) and
+/* Blocking browser. Probes mDNS and UDP concurrently, preferring mDNS
+   for duplicate endpoints. Returns the node count (0 when nothing answered) and
    fills err only when both transports are unavailable. */
 int collab_lan_scan(CollabLanNode *out, int cap, int timeout_ms,
     char *err, size_t errlen);

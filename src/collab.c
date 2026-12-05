@@ -580,7 +580,7 @@ static int collab_hello(CollabTransport *ct, char *err, size_t errlen) {
         if (err && errlen>0) snprintf(err,errlen,"collab: hello send failed");
         goto done;
     }
-    if (!ctr_recv(ct,&is_binary,&reply,&replylen,10000) || is_binary ||
+    if (ctr_recv(ct,&is_binary,&reply,&replylen,10000)<=0 || is_binary ||
         !reply) {
         if (err && errlen>0)
             snprintf(err,errlen,"collab: no welcome from director");
@@ -2389,15 +2389,13 @@ static int collab_recv_frame(char **text_out, uint8_t **bin_out,
     int is_binary=0;
     uint8_t *payload=NULL;
     size_t length=0;
+    int rc;
     *text_out=NULL;
     *bin_out=NULL;
     if (binlen_out) *binlen_out=0;
     if (!collab_transport) return -1;
-    if (!ctr_recv(collab_transport,&is_binary,&payload,&length,timeout_ms) ||
-        !payload) {
-        free(payload);
-        return 0;
-    }
+    rc=ctr_recv(collab_transport,&is_binary,&payload,&length,timeout_ms);
+    if (rc<=0) return rc;
     if (is_binary) {
         *bin_out=payload;
         if (binlen_out) *binlen_out=length;
@@ -2407,14 +2405,7 @@ static int collab_recv_frame(char **text_out, uint8_t **bin_out,
         free(payload);
         return 0;
     }
-    *text_out=malloc(length+1);
-    if (!*text_out) {
-        free(payload);
-        return -1;
-    }
-    memcpy(*text_out,payload,length);
-    (*text_out)[length]=0;
-    free(payload);
+    *text_out=(char *)payload;
     return 1;
 }
 static int collab_send_json(cJSON *obj) {
@@ -2720,7 +2711,7 @@ static int collab_install_rekey(const cJSON *obj, uint16_t epoch, int from_join)
    Returns the parsed owned object (caller frees with cJSON_Delete). */
 static cJSON *collab_expect(const char *want, int timeout_ms, char *err,
     size_t errlen) {
-    uint64_t deadline=(uint64_t)now_seconds()*1000+(uint64_t)timeout_ms;
+    uint64_t deadline=(uint64_t)(now_seconds()*1000)+(uint64_t)timeout_ms;
     while (collab_transport) {
         char *text=NULL;
         uint8_t *bin=NULL;
@@ -2728,19 +2719,21 @@ static cJSON *collab_expect(const char *want, int timeout_ms, char *err,
         cJSON *obj=NULL;
         CpMsg msg;
         int64_t left;
-        uint64_t now=(uint64_t)now_seconds()*1000;
-        int step;
+        uint64_t now=(uint64_t)(now_seconds()*1000);
+        int step, got;
         if (now>=deadline) {
             collab_fail(err,errlen,"collab: timed out waiting for reply");
             return NULL;
         }
         left=(int64_t)(deadline-now);
         step=left>2000?2000:(int)left;
-        if (!collab_recv_frame(&text,&bin,&binlen,step)) {
-            free(text);
-            free(bin);
-            continue;
+        got=collab_recv_frame(&text,&bin,&binlen,step);
+        if (got<0) {
+            collab_disconnect();
+            collab_fail(err,errlen,"collab: disconnected while waiting");
+            return NULL;
         }
+        if (!got) continue;
         if (bin) {
             free(bin);
             continue;
@@ -5648,9 +5641,12 @@ int collab_poll(int timeout_ms) {
     if (rc<=0) {
         free(text);
         free(bin);
-        collab_clock_pump();
-        collab_awareness_pump();
-        collab_doc_resync_pump();
+        if (rc<0) collab_disconnect();
+        else {
+            collab_clock_pump();
+            collab_awareness_pump();
+            collab_doc_resync_pump();
+        }
         return rc;
     }
     if (bin) {
@@ -6434,9 +6430,9 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
     }
     /* Drain the stored replay; live frames dispatch normally. */
     {
-        uint64_t deadline=(uint64_t)now_seconds()*1000+30000;
+        uint64_t deadline=(uint64_t)(now_seconds()*1000)+30000;
         while (!collab_synced_flag && collab_transport) {
-            uint64_t now=(uint64_t)now_seconds()*1000;
+            uint64_t now=(uint64_t)(now_seconds()*1000);
             int64_t left;
             int step, got;
             if (now>=deadline) {

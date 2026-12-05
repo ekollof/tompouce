@@ -23,6 +23,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <dirent.h>
 #include <sys/select.h>
 #include <sys/time.h>
@@ -1070,22 +1071,16 @@ void mcp_status(char *out, size_t n) {
 }
 
 void mcp_wait_input(int terminal_fd, int extra_fd, int timeout_ms) {
-    fd_set ready;
-    FD_ZERO(&ready);
-    int highest = -1;
-    int descriptors[] = {terminal_fd, extra_fd,
-        mcp_service_active()?-1:mcp_input_fd,
-        mcp_service_active()||mcp_input_fd>=0?-1:mcp_listen_fd};
-    for (size_t i = 0; i < sizeof(descriptors)/sizeof(descriptors[0]); i++) {
-        int fd = descriptors[i];
-        if (fd < 0 || fd >= FD_SETSIZE) continue;
-        FD_SET(fd,&ready);
-        if (fd > highest) highest = fd;
-    }
+    int active=mcp_service_active();
+    struct pollfd fds[]={
+        {.fd=terminal_fd,.events=POLLIN},
+        {.fd=extra_fd,.events=POLLIN},
+        {.fd=active?-1:mcp_input_fd,.events=POLLIN},
+        {.fd=active||mcp_input_fd>=0?-1:mcp_listen_fd,.events=POLLIN}
+    };
     if (timeout_ms < 0) timeout_ms = 0;
     if (timeout_ms > 50) timeout_ms = 50;
-    struct timeval timeout = {0,timeout_ms*1000};
-    (void)select(highest+1,&ready,NULL,NULL,&timeout);
+    (void)poll(fds,sizeof(fds)/sizeof(fds[0]),timeout_ms);
 }
 
 static atomic_int mcp_service_halt;

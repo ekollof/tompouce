@@ -20,7 +20,9 @@
 #ifdef HAVE_COLLAB
 #include "collab.h"
 #include "collab_proto.h"
+#include <pthread.h>
 #include <sodium.h>
+#include <stdatomic.h>
 #endif
 #include "terminal_graphics.h"
 #include <cjson/cJSON.h>
@@ -212,6 +214,10 @@ static void handle_winch(int sig) { (void)sig; resize_flag = 1; }
 static int code_line_count = 1;
 static int editor_read_only=0, editor_bypass_readonly=0;
 #ifdef HAVE_COLLAB
+static pthread_t collab_scan_thread;
+static atomic_int collab_scan_done;
+static int collab_scan_running, collab_scan_index, collab_scan_count;
+static char collab_scan_error[256];
 static int collab_editor_active=0;
 static int collab_ui_slot=-1;
 static CollabLanNode collab_lan_nodes[COLLAB_LAN_NODES_MAX];
@@ -1283,6 +1289,12 @@ void tui_init(void) {
 }
 
 void tui_shutdown(void) {
+#ifdef HAVE_COLLAB
+    if (collab_scan_running) {
+        pthread_join(collab_scan_thread,NULL);
+        collab_scan_running=0;
+    }
+#endif
     companion_shutdown();
     if (!smg_active && !tty_active) return;
     inline_graphics_clear();
@@ -5730,6 +5742,57 @@ static int collab_member_from_arg(const char *arg, uint32_t *out) {
     *out=match;
     return 1;
 }
+static void *collab_scan_worker(void *arg) {
+    (void)arg;
+    if (collab_scan_index<0)
+        collab_scan_count=collab_lan_scan(collab_lan_nodes,COLLAB_LAN_NODES_MAX,
+            1200,collab_scan_error,sizeof(collab_scan_error));
+    else
+        collab_scan_count=collab_lan_rooms(&collab_lan_nodes[collab_scan_index],
+            collab_lan_room_list,32,collab_scan_error,sizeof(collab_scan_error));
+    atomic_store(&collab_scan_done,1);
+    return NULL;
+}
+
+static void collab_scan_finish(void) {
+    if (!collab_scan_running || !atomic_load(&collab_scan_done)) return;
+    pthread_join(collab_scan_thread,NULL);
+    collab_scan_running=0;
+    int n=collab_scan_count, idx=collab_scan_index;
+    const char *separator=collab_scan_error[0]?": ":"";
+    if (idx<0) {
+        collab_lan_node_count=n;
+        collab_lan_scanned_at=now_seconds();
+        if (!n) log_console("no LAN nodes found%s%s",separator,collab_scan_error);
+        for (int i=0;i<n;i++) {
+            const CollabLanNode *node=&collab_lan_nodes[i];
+            char address[COLLAB_LAN_HOST_MAX+8];
+            if (!collab_lan_url_host(node->host,address,sizeof(address)))
+                snprintf(address,sizeof(address),"%s",node->host);
+            log_console("lan %d: %s (%s:%u) fp=%s [%s]",i+1,node->name,
+                address,node->port,node->fp,
+                node->source==COLLAB_LAN_SOURCE_MDNS?"mdns":"udp");
+        }
+        return;
+    }
+    const CollabLanNode *node=&collab_lan_nodes[idx];
+    char address[COLLAB_LAN_HOST_MAX+8];
+    collab_lan_selected=idx;
+    collab_lan_room_count=n;
+    if (!collab_lan_url_host(node->host,address,sizeof(address)))
+        snprintf(address,sizeof(address),"%s",node->host);
+    log_console("lan node %d: %s (%s:%u) fp=%s",idx+1,node->name,
+        address,node->port,node->fp);
+    if (!n) log_console("no rooms%s%s",separator,collab_scan_error);
+    for (int i=0;i<n;i++) {
+        const CollabLanRoom *room=&collab_lan_room_list[i];
+        log_console("  room %d: %s (%s, %u/%u)%s%s",i+1,room->label,
+            room->public_room?"public":"private",room->members,room->max_members,
+            room->public_room?" id=":" invite required",
+            room->public_room?room->room:"");
+    }
+}
+
 static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
@@ -5768,8 +5831,11 @@ static void collab_command(char *save) {
     }
     if (!strcmp(sub,"scan")) {
         char *arg=strtok_r(NULL," \t",&save);
-        char scan_err[256]="";
-        int n, i;
+        int selected=-1;
+        if (collab_scan_running) {
+            log_console("LAN scan already running");
+            return;
+        }
         if (arg) {
             char *end=NULL;
             long idx;
@@ -5785,64 +5851,19 @@ static void collab_command(char *save) {
                 log_console("usage: /collab scan [<node>]");
                 return;
             }
-            collab_lan_selected=idx-1;
-            n=collab_lan_rooms(&collab_lan_nodes[idx-1],
-                collab_lan_room_list,32,scan_err,sizeof(scan_err));
-            collab_lan_room_count=n;
-            char endpoint[COLLAB_LAN_HOST_MAX+16];
-            if (strchr(collab_lan_nodes[idx-1].host,':'))
-                snprintf(endpoint,sizeof(endpoint),"[%s]:%u",
-                    collab_lan_nodes[idx-1].host,collab_lan_nodes[idx-1].port);
-            else
-                snprintf(endpoint,sizeof(endpoint),"%s:%u",
-                    collab_lan_nodes[idx-1].host,collab_lan_nodes[idx-1].port);
-            log_console("lan node %ld: %s (%s) fp=%s",idx,
-                collab_lan_nodes[idx-1].name,endpoint,
-                collab_lan_nodes[idx-1].fp);
-            if (n==0) {
-                log_console("no rooms%s%s",scan_err[0]?": ":"",scan_err);
-                return;
-            }
-            for (i=0;i<n;i++) {
-                char detail[64];
-                if (collab_lan_room_list[i].public_room)
-                    snprintf(detail,sizeof(detail)," id=%s",
-                        collab_lan_room_list[i].room);
-                else
-                    snprintf(detail,sizeof(detail)," invite required");
-                log_console("  room %d: %s (%s, %u/%u)%s",i+1,
-                    collab_lan_room_list[i].label,
-                    collab_lan_room_list[i].public_room?"public":"private",
-                    collab_lan_room_list[i].members,
-                    collab_lan_room_list[i].max_members,detail);
-            }
+            selected=(int)idx-1;
+        }
+        collab_scan_index=selected;
+        collab_scan_error[0]=0;
+        atomic_store(&collab_scan_done,0);
+        if (pthread_create(&collab_scan_thread,NULL,collab_scan_worker,NULL)!=0) {
+            log_console("could not start LAN scan");
             return;
         }
-        n=collab_lan_scan(collab_lan_nodes,COLLAB_LAN_NODES_MAX,1200,
-            scan_err,sizeof(scan_err));
+        collab_scan_running=1;
         collab_lan_selected=-1;
         collab_lan_room_count=0;
-        collab_lan_node_count=n>0?n:0;
-        collab_lan_scanned_at=now_seconds();
-        if (n<=0) {
-            log_console("no LAN nodes found%s%s",scan_err[0]?": ":"",
-                scan_err);
-            return;
-        }
-        for (i=0;i<n;i++) {
-            char endpoint[COLLAB_LAN_HOST_MAX+16];
-            if (strchr(collab_lan_nodes[i].host,':'))
-                snprintf(endpoint,sizeof(endpoint),"[%s]:%u",
-                    collab_lan_nodes[i].host,collab_lan_nodes[i].port);
-            else
-                snprintf(endpoint,sizeof(endpoint),"%s:%u",
-                    collab_lan_nodes[i].host,collab_lan_nodes[i].port);
-            log_console("lan %d: %s (%s) fp=%s [%s]",i+1,
-                collab_lan_nodes[i].name,endpoint,
-                collab_lan_nodes[i].fp,
-                collab_lan_nodes[i].source==COLLAB_LAN_SOURCE_MDNS?
-                "mdns":"udp");
-        }
+        log_console(selected<0?"Scanning LAN…":"Fetching LAN rooms…");
         return;
     }
     if (!strcmp(sub,"join")) {
@@ -7103,6 +7124,7 @@ void tui_run(void) {
     if (!editor_written) editor_written=editor_flatten();
     while (!quit_requested) {
 #ifdef HAVE_COLLAB
+        collab_scan_finish();
         collab_editor_sync();
 #endif
         char *res = ai_poll_result();

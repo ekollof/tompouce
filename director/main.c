@@ -35,6 +35,8 @@ static DirectorConfig config;
 static struct lws_context *service_context=NULL;
 static lws_sorted_usec_list_t sweep_sul;
 static lws_sorted_usec_list_t lan_sul;
+static unsigned lan_watches;
+static unsigned lan_sockets;
 static const char *node_name_arg=NULL;
 static const char *tls_cert_file=NULL;
 static const char *tls_key_file=NULL;
@@ -138,7 +140,22 @@ static void lan_cb(lws_sorted_usec_list_t *sul) {
     (void)sul;
     if (stop_service || !service_context) return;
     director_lan_poll();
-    lws_sul_schedule(service_context,0,&lan_sul,lan_cb,200000u);
+    lws_sul_schedule(service_context,0,&lan_sul,lan_cb,
+        lan_watches==lan_sockets?1000000u:200000u);
+}
+static void lan_watch(struct lws_context *context, int source) {
+    int fd=collab_lan_announce_fd(source);
+    struct lws_vhost *vh=lws_get_vhost_by_name(context,"default");
+    if (fd<0) return;
+    lan_sockets++;
+    if (!vh) return;
+    /* LWS owns the duplicate, while LAN discovery owns the socket used
+       for recvfrom/sendto and the shutdown announcement. */
+    lws_sock_file_fd_type watch;
+    watch.filefd=fcntl(fd,F_DUPFD_CLOEXEC,3);
+    if (watch.filefd<0) return;
+    if (lws_adopt_descriptor_vhost(vh,LWS_ADOPT_RAW_FILE_DESC,watch,
+            CP_SUBPROTOCOL,NULL)) lan_watches++;
 }
 static void on_signal(int signum) {
     if (signum==SIGHUP) {
@@ -367,6 +384,12 @@ static int callback(struct lws *wsi, enum lws_callback_reasons reason,
     DirectorSession *session;
     DirectorPeerCapture *capture=(DirectorPeerCapture *)user;
     switch (reason) {
+    case LWS_CALLBACK_RAW_RX_FILE:
+        director_lan_poll();
+        break;
+    case LWS_CALLBACK_RAW_CLOSE_FILE:
+        if (lan_watches) lan_watches--;
+        break;
     case LWS_CALLBACK_HTTP:
     case LWS_CALLBACK_HTTP_BODY:
     case LWS_CALLBACK_HTTP_BODY_COMPLETION:
@@ -875,13 +898,16 @@ int main(int argc, char **argv) {
         lws_context_destroy(context);
         return 1;
     }
-    if (insecure_lan) director_lan_start(info.iface,(unsigned)listen_port);
+    if (insecure_lan && director_lan_start(info.iface,(unsigned)listen_port)) {
+        lan_watch(context,COLLAB_LAN_SOURCE_MDNS);
+        lan_watch(context,COLLAB_LAN_SOURCE_UDP);
+    }
     director_store_load_all();
     director_lobbies_reconcile(director_now_us());
     service_context=context;
     director_load_reset(director_now_us());
     lws_sul_schedule(context,0,&sweep_sul,sweep_cb,1000000u);
-    lws_sul_schedule(context,0,&lan_sul,lan_cb,200000u);
+    if (lan_sockets) lws_sul_schedule(context,0,&lan_sul,lan_cb,200000u);
     while (!stop_service) {
         lws_service(context,50);
         director_admin_poll();

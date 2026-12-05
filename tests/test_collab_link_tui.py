@@ -144,6 +144,10 @@ def main():
             wait_for(master, process, output, [b"join a room first"], state)
             os.write(master, b"\x1bOQ/collab invite editor 1 1 --qr extra\r")
             wait_for(master, process, output, [b"usage: /collab invite"], state)
+            os.write(master, b"\x1bOQ/collab scan\r")
+            wait_for(master, process, output, [b"Scanning LAN"], state)
+            os.write(master, b"\x1bOQ/collab scan\r")
+            wait_for(master, process, output, [b"LAN scan already running"], state)
             os.write(master, b"\x11")
             deadline = time.monotonic() + 8
             while process.poll() is None and time.monotonic() < deadline:

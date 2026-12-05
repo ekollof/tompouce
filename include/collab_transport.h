@@ -26,9 +26,9 @@ CollabTransport *ctr_open_tls(const char *url, const char *subprotocol,
     char *err, size_t errlen);
 int ctr_send_text(CollabTransport *ct, const char *text, size_t len);
 int ctr_send_binary(CollabTransport *ct, const uint8_t *data, size_t len);
-/* One complete incoming frame; *out is malloc'd (caller frees). Returns 1
-   on a frame, 0 on timeout/close/error. timeout_ms < 0 waits up to the
-   transport deadline (10 s). */
+/* One complete incoming message; *out is malloc'd and NUL-terminated
+   (caller frees). Returns 1 on a message, 0 on timeout, -1 on close/error.
+   Partial messages survive a timeout. Negative timeout uses 10 s. */
 int ctr_recv(CollabTransport *ct, int *is_binary, uint8_t **out,
     size_t *outlen, int timeout_ms);
 /* Pollable socket for UI wakeups, or -1 when unavailable. Reads must still

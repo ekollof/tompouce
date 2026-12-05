@@ -230,6 +230,19 @@ int main(void) {
         collab_disconnect();
         CHECK(collab_state()==COLLAB_IDLE,"state idle");
     }
+    {
+        CollabTransport *transport=ctr_open(cfg.url,CP_SUBPROTOCOL,err,sizeof(err));
+        uint8_t *message=NULL;
+        size_t length=0;
+        int binary=0;
+        CHECK(transport!=NULL,"open independent WebSocket");
+        CHECK(ctr_recv(transport,&binary,&message,&length,0)==0,
+            "idle socket reports no message");
+        CHECK(shutdown(ctr_fd(transport),SHUT_RDWR)==0,"close socket transport");
+        CHECK(ctr_recv(transport,&binary,&message,&length,1000)==-1,
+            "closed socket reports failure instead of another timeout");
+        ctr_close(transport);
+    }
     puts("collab transport ok");
     return 0;
 }

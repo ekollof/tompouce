@@ -1208,6 +1208,12 @@ int collab_lan_announce_active(void) {
     return ann_active;
 }
 
+int collab_lan_announce_fd(int source) {
+    if (source==COLLAB_LAN_SOURCE_MDNS) return mdns_fd;
+    if (source==COLLAB_LAN_SOURCE_UDP) return udp_fd;
+    return -1;
+}
+
 static void parse_udp_node(const uint8_t *buf, size_t len,
     const struct sockaddr_storage *from, CollabLanNode *out, int cap, int *n) {
     cJSON *obj, *type, *version, *name, *host, *port, *fp;
@@ -1357,9 +1363,10 @@ static void drain_udp(int fd, CollabLanNode *out, int cap, int *n) {
 
 int collab_lan_scan(CollabLanNode *out, int cap, int timeout_ms,
     char *err, size_t errlen) {
-    int n=0, mdns=-1, udp=-1;
-    int mdns_ms, udp_ms, i, opened=0;
-    double end;
+    static const char q[]="{\"t\":\"tompouce-discover\",\"v\":1}";
+    int n=0, i, probes=0;
+    double end, retry;
+    struct pollfd fds[2]={{.events=POLLIN},{.events=POLLIN}};
     uint8_t query[128];
     size_t query_len=0;
     char first[256]="", dummy[1];
@@ -1370,62 +1377,45 @@ int collab_lan_scan(CollabLanNode *out, int cap, int timeout_ms,
     err[0]=0;
     if (!out || cap<=0) return 0;
     if (timeout_ms<200) timeout_ms=200;
-    mdns_ms=(int)((long long)timeout_ms*2/3);
-    udp_ms=timeout_ms-mdns_ms;
     if (!build_query(query,sizeof(query),&query_len)) {
         snprintf(err,errlen,"lan: query build failed");
         return 0;
     }
-    mdns=mdns_socket(NULL,0,first,sizeof(first));
-    if (mdns>=0) opened=1;
-    if (mdns>=0) {
-        double requery=mono_now()+0.25;
-        send_query4(mdns,query,query_len);
-        send_query6(mdns,query,query_len);
-        end=mono_now()+(double)mdns_ms/1000.0;
-        while (mono_now()<end) {
-            struct pollfd pfd={.fd=mdns,.events=POLLIN,.revents=0};
-            int rc=poll(&pfd,1,100);
-            if (rc<0 && errno==EINTR) continue;
-            if (rc<0) break;
-            if (rc>0 && (pfd.revents&POLLIN))
-                drain_mdns(mdns,out,cap,&n);
-            if (mono_now()>=requery) {
-                send_query4(mdns,query,query_len);
-                send_query6(mdns,query,query_len);
-                requery=mono_now()+10.0;
-            }
-            collab_lan_announce_poll();
-            if (n>=cap) break;
-        }
-        close(mdns);
-    }
-    if (n<cap) {
-        static const char q[]="{\"t\":\"tompouce-discover\",\"v\":1}";
-        udp=udp_socket(0,0,first,sizeof(first));
-        if (udp>=0) opened=1;
-        if (udp>=0) {
-            send_udp_query4(udp,q,sizeof(q)-1);
-            send_udp_query6(udp,q,sizeof(q)-1);
-            end=mono_now()+(double)udp_ms/1000.0;
-            while (mono_now()<end) {
-                struct pollfd pfd={.fd=udp,.events=POLLIN,.revents=0};
-                int rc=poll(&pfd,1,100);
-                if (rc<0 && errno==EINTR) continue;
-                if (rc<0) break;
-                if (rc>0 && (pfd.revents&POLLIN))
-                    drain_udp(udp,out,cap,&n);
-                collab_lan_announce_poll();
-                if (n>=cap) break;
-            }
-            close(udp);
-        }
-    }
-    if (n==0 && !opened) {
+    fds[0].fd=mdns_socket(NULL,0,first,sizeof(first));
+    fds[1].fd=udp_socket(0,0,first,sizeof(first));
+    if (fds[0].fd<0 && fds[1].fd<0) {
         snprintf(err,errlen,"%s",first[0]?first:
             "lan: discovery sockets unavailable");
         return 0;
     }
+    retry=mono_now();
+    end=retry+(double)timeout_ms/1000.0;
+    while (n<cap) {
+        double now=mono_now(), wake;
+        int rc;
+        if (now>=end || (fds[0].fd<0 && fds[1].fd<0)) break;
+        if (now>=retry) {
+            send_query4(fds[0].fd,query,query_len);
+            send_query6(fds[0].fd,query,query_len);
+            send_udp_query4(fds[1].fd,q,sizeof(q)-1);
+            send_udp_query6(fds[1].fd,q,sizeof(q)-1);
+            retry=++probes==1?now+.25:end;
+        }
+        collab_lan_announce_poll();
+        wake=retry<end?retry:end;
+        rc=poll(fds,2,(int)fmin(INT_MAX,ceil((wake-now)*1000.0)));
+        if (rc<0 && errno==EINTR) continue;
+        if (rc<0) break;
+        if (fds[0].revents&POLLIN) drain_mdns(fds[0].fd,out,cap,&n);
+        if (fds[1].revents&POLLIN) drain_udp(fds[1].fd,out,cap,&n);
+        for (i=0;i<2;i++) {
+            if (fds[i].revents&(POLLERR|POLLHUP|POLLNVAL)) {
+                close(fds[i].fd);
+                fds[i].fd=-1;
+            }
+        }
+    }
+    for (i=0;i<2;i++) if (fds[i].fd>=0) close(fds[i].fd);
     for (i=0;i<n;i++) {
         if (!out[i].name[0])
             snprintf(out[i].name,sizeof(out[i].name),"node-%d",i+1);

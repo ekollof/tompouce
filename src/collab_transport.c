@@ -2,6 +2,7 @@
 #include "collab_lan.h"
 #include "collab_link.h"
 #include <curl/curl.h>
+#include <errno.h>
 #include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +16,9 @@
 struct CollabTransport {
     CURL *handle;
     struct curl_slist *headers;
+    uint8_t *rx;
+    size_t rx_len, rx_cap;
+    int rx_binary;
 };
 static uint64_t ctr_now_ms(void) {
     struct timespec now;
@@ -189,9 +193,8 @@ CollabTransport *ctr_open_tls(const char *url, const char *subprotocol,
         return NULL;
     }
     curl_easy_setopt(handle,CURLOPT_TIMEOUT,0L);
-    /* Blocking reads with a kernel timeout: libcurl may already hold
-       complete frames (coalesced sends), which poll() on the socket cannot
-       see. Never pre-poll; just read. */
+    /* libcurl may already hold complete frames that poll() cannot see.
+       Read before waiting for socket readiness. */
     if (curl_easy_getinfo(handle,CURLINFO_ACTIVESOCKET,&sock)!=CURLE_OK ||
         sock==CURL_SOCKET_BAD) {
         ctr_fail(err,errlen,"no active socket after handshake");
@@ -232,19 +235,18 @@ static int ctr_wait(CollabTransport *ct, int timeout_ms) {
     struct pollfd fd;
     int ready;
     if (curl_easy_getinfo(ct->handle,CURLINFO_ACTIVESOCKET,&sock)!=CURLE_OK)
-        return 0;
-    if (sock==CURL_SOCKET_BAD) return 0;
+        return -1;
+    if (sock==CURL_SOCKET_BAD) return -1;
     fd.fd=sock;
     fd.events=POLLIN;
     fd.revents=0;
     ready=poll(&fd,1,timeout_ms);
-    return ready>0 && (fd.revents&POLLIN);
+    if (ready<0) return errno==EINTR?0:-1;
+    if (fd.revents&(POLLIN|POLLHUP)) return 1;
+    return fd.revents&(POLLERR|POLLNVAL)?-1:0;
 }
 int ctr_recv(CollabTransport *ct, int *is_binary, uint8_t **out,
     size_t *outlen, int timeout_ms) {
-    uint8_t *buffer=NULL;
-    size_t length=0, capacity=0;
-    int binary=0, ok=0;
     uint64_t deadline;
     if (!ct || !is_binary || !out || !outlen) return 0;
     if (timeout_ms<0) timeout_ms=CTR_IO_TIMEOUT_S*1000;
@@ -255,52 +257,43 @@ int ctr_recv(CollabTransport *ct, int *is_binary, uint8_t **out,
         const struct curl_ws_frame *meta=NULL;
         CURLcode code=curl_ws_recv(ct->handle,chunk,sizeof(chunk),&got,&meta);
         if (code==CURLE_AGAIN) {
-            int64_t left;
-            if (ctr_now_ms()>=deadline) break;
-            left=(int64_t)(deadline-ctr_now_ms());
-            if (!ctr_wait(ct,left>60000?60000:(int)left)) continue;
+            uint64_t now=ctr_now_ms(), left;
+            if (now>=deadline) return 0;
+            left=deadline-now;
+            if (ctr_wait(ct,left>60000?60000:(int)left)<0) break;
             continue;
         }
-        if (code!=CURLE_OK) break;
-        if (meta && (meta->flags&CURLWS_CLOSE)) break;
-        if (meta && (meta->flags&CURLWS_BINARY)) binary=1;
-        if (got>0) {
+        if (code!=CURLE_OK || !meta || (meta->flags&CURLWS_CLOSE)) break;
+        if (meta->flags&(CURLWS_PING|CURLWS_PONG)) continue;
+        if (meta->flags&CURLWS_BINARY) ct->rx_binary=1;
+        if (got>CTR_FRAME_MAX-ct->rx_len) break;
+        if (!ct->rx || ct->rx_len+got>ct->rx_cap) {
             uint8_t *grown;
-            size_t next;
-            if (length+got>CTR_FRAME_MAX || length+got<length) break;
-            next=capacity?capacity:4096;
-            while (next<length+got) {
-                if (next>CTR_FRAME_MAX/2) {
-                    next=CTR_FRAME_MAX;
-                    break;
-                }
-                next*=2;
-            }
-            if (next<length+got) break;
-            grown=realloc(buffer,next);
+            size_t next=ct->rx_cap?ct->rx_cap:1024;
+            while (next<ct->rx_len+got) next*=2;
+            grown=realloc(ct->rx,next+1);
             if (!grown) break;
-            buffer=grown;
-            capacity=next;
-            memcpy(buffer+length,chunk,got);
-            length+=got;
+            ct->rx=grown;
+            ct->rx_cap=next;
         }
+        memcpy(ct->rx+ct->rx_len,chunk,got);
+        ct->rx_len+=got;
         /* libcurl splits oversized frames across calls without the CONT
            bit; bytesleft counts the remainder, so a complete frame needs
            both unset. */
-        if (meta && !(meta->flags&CURLWS_CONT) && meta->bytesleft==0) {
-            ok=1;
-            break;
+        if (!(meta->flags&CURLWS_CONT) && meta->bytesleft==0) {
+            ct->rx[ct->rx_len]=0;
+            *is_binary=ct->rx_binary;
+            *out=ct->rx;
+            *outlen=ct->rx_len;
+            ct->rx=NULL;
+            ct->rx_len=ct->rx_cap=0;
+            ct->rx_binary=0;
+            return 1;
         }
         /* No complete frame yet (or another fragment follows): read again. */
     }
-    if (!ok) {
-        free(buffer);
-        return 0;
-    }
-    *is_binary=binary;
-    *out=buffer;
-    *outlen=length;
-    return 1;
+    return -1;
 }
 int ctr_fd(CollabTransport *ct) {
     curl_socket_t sock=CURL_SOCKET_BAD;
@@ -314,5 +307,6 @@ void ctr_close(CollabTransport *ct) {
     if (!ct) return;
     if (ct->handle) curl_easy_cleanup(ct->handle);
     if (ct->headers) curl_slist_free_all(ct->headers);
+    free(ct->rx);
     free(ct);
 }

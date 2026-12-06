@@ -21,6 +21,8 @@ ciphertext; it never sees your code, note history, nicks or invite secrets.
 **Host a room.** In Tompouce, run `/collab host`, then `/collab status`
 to read the room id and epoch. Only the owner key can create invites and
 change room policy; keep it safe (it lives in a 0600 secrets file).
+Hosting reconnects to the last director on its own; only a TUI that has
+never connected needs `--collab URL` or a `/collab join` first.
 
 **Invite someone.** `/collab invite editor [max_uses] [ttl_seconds]`
 shows an invite id and secret in a private view. Send both out of band.

@@ -40,6 +40,14 @@
 static CollabState collab_current_state=COLLAB_IDLE;
 static CollabTransport *collab_transport=NULL;
 static char collab_url[512]="";
+/* Last successful transport config, kept across disconnect and explicit
+   leave so a later room operation (e.g. /collab host) can reconnect
+   without asking for the URL again. Same sensitivity as collab_url
+   (host/port and local TLS paths only, no secrets). Overwritten on
+   every successful connect, so it always points at the most recent
+   director. */
+static CollabConfig collab_last_config;
+static int collab_have_last_config=0;
 static char collab_tls_ca[512]="";
 static char collab_tls_client_cert[512]="";
 static char collab_tls_client_key[512]="";
@@ -688,13 +696,14 @@ int collab_connect(const CollabConfig *cfg, char *err, size_t errlen) {
        (room switches must not reconverge: see collab_doc_session_reset). */
     if (collab_url[0] && strcmp(collab_url,cfg->url))
         collab_clock_reset();
-    snprintf(collab_url,sizeof(collab_url),"%s",cfg->url);
-    snprintf(collab_tls_ca,sizeof(collab_tls_ca),"%s",cfg->ca_file);
+    snprintf(collab_url,sizeof(collab_url),"%s",cfg->url);    snprintf(collab_tls_ca,sizeof(collab_tls_ca),"%s",cfg->ca_file);
     snprintf(collab_tls_client_cert,sizeof(collab_tls_client_cert),"%s",
         cfg->client_cert);
     snprintf(collab_tls_client_key,sizeof(collab_tls_client_key),"%s",
         cfg->client_key);
     collab_current_state=COLLAB_CONNECTED;
+    collab_last_config=*cfg;
+    collab_have_last_config=1;
     /* A stored-generated nick that failed to save warned inside
        collab_ensure_nick; surface it once here without failing. */
     if (fail[0] && err && errlen>0) {
@@ -8049,8 +8058,16 @@ int collab_host_room(char *err, size_t errlen) {
     uint8_t owner_pk[CCR_PK_BYTES];
     int ok=0, public_room=0, fallback=0;
     if (!collab_transport || collab_current_state!=COLLAB_CONNECTED) {
-        collab_fail(err,errlen,"collab: connect first");
-        return 0;
+        /* A fresh TUI (--collab never given, or a room left behind)
+           has no transport. Reconnect to the last director instead of
+           making the user restart: the remembered config carries the
+           same URL, nick and TLS material as the last connect. */
+        if (!collab_have_last_config) {
+            collab_fail(err,errlen,"collab: connect first (use --collab URL or /collab join <link>)");
+            return 0;
+        }
+        if (!collab_connect(&collab_last_config,err,errlen))
+            return 0;
     }
     memset(room_id,0,sizeof(room_id));
     memset(key,0,sizeof(key));

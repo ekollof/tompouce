@@ -1260,17 +1260,17 @@ green, docs updated. Milestones map to brief §19 phases.
       port).
 - [x] Tempo grants (§14.2 owner-signed, needs M3 roles/certificates;
       director enforces owner-only until then).
-- [ ] Acceptance: loopback two-client test (typing converges ≤ 200 ms,
+- [x] Acceptance: loopback two-client test (typing converges ≤ 200 ms,
       same `at_cycle`, `room_us` within 20 ms, bad-signature/tampered frames
       dropped), nick generation/persistence/propagation, `test-security`
-      extended. Covered so far: eval fan-out with the same instant (old +
-      new loopback), tamper drops (binary sig + sealed control/frame matrix
-      + flow drop paths), nick generation/persistence/propagation (incl. the
-      profile_update verify roundtrip). Typing convergence is now covered
-      by the M3 shared-document flow below; `test-security` targets pass.
-      Remaining: the typing test polls up to 1 s and does not assert the
-      ≤200 ms bound; the two-client check allows ±1 s rather than the
-      20 ms `room_us` target.
+      extended. Covered: eval fan-out with the same instant (old + new
+      loopback), tamper drops (binary sig + sealed control/frame matrix +
+      flow drop paths), nick generation/persistence/propagation (incl. the
+      profile_update verify roundtrip), and explicit timing gates. The flow
+      now measures both typing directions (0.4/0.6 ms on loopback) and gates
+      the fitted room offset/epsilon at 20 ms (`-18 us` / `59 us`); the
+      impaired rows retain their own wider bounds. `test-security` targets
+      pass.
 
 ### M3 — Rooms and identity (done: awareness delivery and snapshot compaction shipped in 43248d3)
 

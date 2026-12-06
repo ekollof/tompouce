@@ -2524,8 +2524,10 @@ int main(void) {
         size_t plainlen=0, payload_len=0, pos;
         const uint8_t *payload=NULL;
         CpBinHeader hdr;
+        double typing_start, typing_ms;
         int tries, converged=0;
         CHECK(cd_slot_create(shadow,err,sizeof(err)),"shadow doc create");
+        typing_start=now_seconds();
         CHECK(collab_submit_edit(0,0,0,prefix,err,sizeof(err)),err);
         text=collab_doc_text(0);
         CHECK(text && !strcmp(text,prefix),"alice local doc edit");
@@ -2544,6 +2546,10 @@ int main(void) {
             "bob verifies alice kind=1 seal");
         CHECK(cd_apply_remote(shadow,plain,plainlen,&deltas,err,
             sizeof(err)),"bob shadow applies alice edit");
+        typing_ms=(now_seconds()-typing_start)*1000.0;
+        fprintf(stderr,"flow: alice->bob typing %.1f ms\n",typing_ms);
+        CHECK(typing_ms>=0.0 && typing_ms<=200.0,
+            "alice->bob typing converges within 200 ms");
         free(deltas);
         deltas=NULL;
         free(plain);
@@ -2599,6 +2605,7 @@ int main(void) {
         pos=strlen(shadow_text);
         free(shadow_text);
         shadow_text=NULL;
+        typing_start=now_seconds();
         CHECK(cd_apply_local(shadow,pos,pos,"B",&update,&update_len,err,
             sizeof(err)),"bob local edit");
         for (pos=0;pos<sizeof(nonce);pos++) nonce[pos]=(uint8_t)(0xb0+pos);
@@ -2625,6 +2632,10 @@ int main(void) {
             CHECK(collab_poll(1000)>=0,"alice kind=1 poll");
         }
         CHECK(converged,"alice applies bob kind=1");
+        typing_ms=(now_seconds()-typing_start)*1000.0;
+        fprintf(stderr,"flow: bob->alice typing %.1f ms\n",typing_ms);
+        CHECK(typing_ms>=0.0 && typing_ms<=200.0,
+            "bob->alice typing converges within 200 ms");
         free(text);
         text=NULL;
         CHECK(collab_doc_deltas(0,&deltas),"bob edit has UI delta");
@@ -2976,8 +2987,12 @@ int main(void) {
         {
             double off=collab_clock_offset_us();
             double eps=collab_clock_epsilon_us();
-            CHECK(off>-1000000.0 && off<1000000.0,"clock offset sane");
-            CHECK(eps>=0.0 && eps<100000.0,"clock epsilon tight");
+            /* M2 room_us gate: loopback shares CLOCK_MONOTONIC, so the
+               fitted offset must stay within the 20 ms room target (the
+               impaired rows validate their own wider bounds). */
+            double limit=getenv("TOMPOUCE_NETEM")?1000000.0:20000.0;
+            CHECK(fabs(off)<=limit,"clock offset within 20 ms");
+            CHECK(eps>=0.0 && eps<=limit,"clock epsilon within 20 ms");
             fprintf(stderr,"flow: clock offset %.0f us eps %.0f us drift %.2f ppm\n",
                 off,eps,collab_clock_drift()*1e6);
         }

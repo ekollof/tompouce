@@ -815,8 +815,9 @@ director for the room.
 
 **Implemented slice (2026-12-06).** The director advertises itself; clients
 scan, list rooms, join a public lobby and redeem a short join code without
-a public server. The managed child, runtime node rename and join-code
-handshake are done; a real terminal scan picker is the remaining polish.
+a public server. `/collab scan` opens an interactive picker over discovered
+nodes and their public rooms; private rooms stay behind an invite. The
+managed child, runtime node rename and join-code handshake are done.
 
 - **Hosting.** The director takes `--node-name NAME` and, with
   `--insecure-lan` on a non-loopback LAN address, announces itself with an
@@ -840,12 +841,14 @@ handshake are done; a real terminal scan picker is the remaining polish.
   and then IPv4. Discovery packets never carry room ids,
   keys, invite secrets, member lists, nicks or code: multicast is
   plaintext, and the E2E posture (D2) extends to LAN.
-- **Joining.** `/collab scan` lists discovered nodes with name, endpoint
-  and fingerprint. `/collab scan <n>` selects a node and fetches its public
-  room list from `GET /v1/rooms`. A public lobby includes its room id and
-  can be joined with `/collab join <room-index>`. A private room is listed
-  as `private, invite required` with no room id; its invite link travels
-  out of band and is joined with `/collab join <link>`. LAN invite links
+- **Joining.** `/collab scan` opens an interactive picker: Up/Down and
+  PgUp/PgDn select a discovered node (name, endpoint, fingerprint), Enter
+  fetches its public room list from `GET /v1/rooms`, and a second Enter
+  joins the selected public lobby after the normal consent prompt. Esc
+  backs out. A private room is listed as `private, invite required` with no
+  room id and refuses selection; its invite link travels out of band and is
+  joined with `/collab join <link>`. `/collab scan <n>` and
+  `/collab join <room-index>` remain scriptable equivalents. LAN invite links
   are `http://` (or native links with `p=1`) and join over plaintext
   `ws://`; the link contains the room key and invite secret, so share it
   only through a private channel. `/collab invite <role> --code` mints an
@@ -878,15 +881,16 @@ handshake are done; a real terminal scan picker is the remaining polish.
   keys and invite secrets never appear there. A VPN looks like a LAN to
   this machinery; LAN is not trusted and the remote profile (§13.2)
   applies exactly as on the internet.
-- **Remaining LAN work.** A real terminal scan picker. Managed local
-  director, `/node servername`, `ws://` private invite links, IPv6 mDNS and
-  the short join-code handshake are done.
+- **LAN work.** Complete: managed local director, `/node servername`,
+  `ws://` private invite links, IPv6 mDNS, the short join-code handshake and
+  the interactive terminal scan/room picker.
 
 Tests: `tests/test_collab_lan.c` (name validation, malformed packets,
 mDNS/UDP announce/browse), `tests/test_collab_lan_join.c` (real director,
 discovery, `/v1/rooms`, public-lobby join), `tests/test_collab_local_director.c`
-(managed child and short-code create/redeem/join) and `tests/test_collab_link.c`
-(code wrap/unwrap vectors).
+(managed child and short-code create/redeem/join), `tests/test_collab_link.c`
+(code wrap/unwrap vectors) and the `scan_picker_tui`/`join_code_tui` PTY
+cases for the interactive picker, passphrase prompt and two-TUI join.
 
 ## 7. Wire protocol (`tompouce.collab.v1`)
 
@@ -1882,6 +1886,7 @@ row is under `/collab` unless the row says otherwise.
 | `/collab leave` | Leave the room. A managed local director is stopped. |
 | `/collab invite <editor\|listener> [max_uses] [ttl_seconds] [--link] [--qr] [--code]` | Mint an invite (owner only). Default: single-use editor, 24 hours. `--link` prints the invite URL; `--qr` renders it as a terminal QR code; `--code` mints a short code and passphrase (shown in the invite view) for `/collab join-code`. |
 | `/collab join-code <host[:port]> <code>` | Redeem a LAN short join code: fetch the wrapped invite, prompt for the passphrase without echo, unwrap locally and join. Plaintext LAN transport; the code and passphrase are separate channels. |
+| `/collab scan [node]` | Interactive LAN picker over discovered nodes and their public rooms (Up/Down/PgUp/PgDn, Enter, Esc). A numeric node keeps the scriptable room-fetch path for `/collab join <room-index>`. Private rooms refuse without an invite. |
 | Web owner console `/o/<room>#…` | Create and revoke invites or lock the room with the owner key. These management actions are not TUI subcommands. |
 | `/collab rotate` | Rotate the room key now (owner only, §14.6). |
 | `/collab slot new <name>` | Create a slot you own and focus it. |

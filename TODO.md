@@ -1753,10 +1753,13 @@ green, docs updated. Milestones map to brief §19 phases.
       `ws://` director (native links use `p=1`), `cl_parse_link` preserves
       the plaintext scheme, and `/collab invite editor --link` prints the
       link for `/collab join <link>`.
-- [ ] Finish LAN hosting: a real terminal scan picker. Managed local
-      director, `/node servername` (runtime admin-socket rename), the short
-      join-code handshake (`--code`/`/collab join-code`, client wrap/unwrap,
-      director code-store linkage) and IPv6 mDNS are done.
+- [x] Finish LAN hosting: `/collab scan` opens an interactive node and
+      public-room picker (Up/Down/PgUp/PgDn, Enter, Esc); private rooms
+      refuse without an invite. Managed local director, `/node servername`
+      (runtime admin-socket rename), the short join-code handshake
+      (`--code`/`/collab join-code`, client wrap/unwrap, director code-store
+      linkage) and IPv6 mDNS are done. `tests/test_scan_picker_tui.py`
+      covers selection through the PTY.
 - [ ] Extend the §13.7 checks with dynamic-input XSS coverage (T31) and
       terminal rendering of duplicate-nick fingerprints (T35). Staging
       behind relayd still needs TLS/header/quota checks.

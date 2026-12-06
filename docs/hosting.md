@@ -611,10 +611,12 @@ tompouce-director --listen 0.0.0.0:7420 --insecure-lan \
     --lobby living-room=<26-char-base32-room-id>
 ```
 
-The client scans and joins a public lobby from the discovered room list:
+The client scans and joins a public lobby from the discovered room list.
+`/collab scan` opens the interactive picker; the numbered form remains
+scriptable:
 
 ```text
-/collab scan
+/collab scan          # pick a node, then a public room
 /collab scan 1
 /collab join 1
 ```

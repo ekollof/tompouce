@@ -84,10 +84,12 @@ right edge. Cursors published for another slot are not shown until that
 slot is focused.
 
 **Scan the LAN.** On a network with a Tompouce director, `/collab scan`
-lists nearby nodes with their name and fingerprint. `/collab scan <n>`
-selects a node and fetches its public room list. Public lobbies show their
-room id and can be joined with `/collab join <room-number>` and consent; private rooms
-show `invite required`. For a private LAN room, the host runs
+opens an interactive picker over nearby nodes with their name, endpoint and
+fingerprint. Up/Down and PgUp/PgDn move, Enter fetches that node's room
+list, and a second Enter joins the selected public lobby after the normal
+consent prompt. Esc backs out. Private rooms show `invite required` and
+refuse selection. `/collab scan <n>` and `/collab join <room-number>` remain
+scriptable equivalents. For a private LAN room, the host runs
 `/collab invite editor --link` and shares the printed `http://` link out of
 band; the guest runs `/collab join <link>`. Alternatively the host uses
 `--code` and the guest runs `/collab join-code <host:port> <code>` with the

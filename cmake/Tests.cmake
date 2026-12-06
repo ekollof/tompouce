@@ -129,6 +129,12 @@ if(WITH_COLLAB)
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120
         ENVIRONMENT "TOMPOUCE_TEST_BINARY=$<TARGET_FILE:tompouce>"
         RUN_SERIAL TRUE)
+    add_test(NAME scan_picker_tui COMMAND "${Python3_EXECUTABLE}"
+        tests/test_scan_picker_tui.py)
+    set_tests_properties(scan_picker_tui PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120
+        ENVIRONMENT "TOMPOUCE_TEST_BINARY=$<TARGET_FILE:tompouce>"
+        RUN_SERIAL TRUE)
     # Userspace impairment proxy self-test (§17.3 approach A): echo server
     # plus subprocess proxy, stdlib only. The flow suite drives Alice and
     # Bob through it when TOMPOUCE_NETEM is set (see scripts/netem-matrix.sh).

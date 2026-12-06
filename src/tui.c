@@ -218,6 +218,7 @@ static int editor_read_only=0, editor_bypass_readonly=0;
 static pthread_t collab_scan_thread;
 static atomic_int collab_scan_done;
 static int collab_scan_running, collab_scan_index, collab_scan_count;
+static int collab_scan_pick;
 static char collab_scan_error[256];
 static int collab_editor_active=0;
 static int collab_ui_slot=-1;
@@ -227,6 +228,10 @@ static int collab_lan_node_count=0;
 static int collab_lan_selected=-1;
 static int collab_lan_room_count=0;
 static double collab_lan_scanned_at=0.0;
+static int collab_picker_mode; /* 0 off, 1 nodes, 2 rooms */
+static int collab_picker_sel;
+static int collab_picker_top;
+static char collab_picker_note[160];
 static int collab_editor_undo(void);
 static int collab_editor_redo(void);
 static void collab_editor_apply_deltas(void);
@@ -5073,6 +5078,73 @@ static void draw_tracks_at(int r0, int c0, int h, int w) {
     }
 }
 
+#ifdef HAVE_COLLAB
+static void draw_scan_picker(void) {
+    int h=rows-2, w=cols-2;
+    int n=collab_picker_mode==1?collab_lan_node_count:
+        collab_picker_mode==2?collab_lan_room_count:0;
+    int visible, r0, c0;
+    terminal_clear();
+    if (h<6 || w<24) {
+        draw_text(0,0,"terminal too small for the LAN picker",cols,0);
+        return;
+    }
+    if (h>24) h=24;
+    if (w>120) w=120;
+    r0=(rows-h)/2;
+    c0=(cols-w)/2;
+    visible=h-2;
+    if (collab_picker_sel<collab_picker_top)
+        collab_picker_top=collab_picker_sel;
+    if (collab_picker_sel>=collab_picker_top+visible)
+        collab_picker_top=collab_picker_sel-visible+1;
+    if (collab_picker_top<0) collab_picker_top=0;
+    terminal_box(r0,c0,h,w);
+    terminal_move(r0,c0+2);
+    if (collab_picker_mode==1)
+        terminal_write(" LAN nodes (Enter: rooms, Esc: close) ");
+    else {
+        const CollabLanNode *node=collab_lan_selected>=0 &&
+            collab_lan_selected<collab_lan_node_count?
+            &collab_lan_nodes[collab_lan_selected]:NULL;
+        char title[128];
+        snprintf(title,sizeof(title)," rooms at %.20s (Enter: join, Esc: back) ",
+            node?node->name:"?");
+        terminal_write(title);
+    }
+    for (int r=0;r<visible;r++) {
+        int idx=collab_picker_top+r;
+        char b[256]="";
+        blank_inner(r0+1+r,c0+1,w-2);
+        if (idx>=n) continue;
+        if (collab_picker_mode==1) {
+            const CollabLanNode *node=&collab_lan_nodes[idx];
+            char address[COLLAB_LAN_HOST_MAX+8];
+            char endpoint[COLLAB_LAN_HOST_MAX+24];
+            if (!collab_lan_url_host(node->host,address,sizeof(address)))
+                snprintf(address,sizeof(address),"%s",node->host);
+            snprintf(endpoint,sizeof(endpoint),"%s:%u",address,node->port);
+            snprintf(b,sizeof(b),"%c %-18.18s %-30.30s fp=%.8s %s",
+                idx==collab_picker_sel?'>':' ',node->name,endpoint,node->fp,
+                node->source==COLLAB_LAN_SOURCE_MDNS?"mdns":"udp");
+        } else {
+            const CollabLanRoom *room=&collab_lan_room_list[idx];
+            snprintf(b,sizeof(b),"%c %2d %-28.28s %-8s %u/%u%s",
+                idx==collab_picker_sel?'>':' ',idx+1,room->label,
+                room->public_room?"public":"private",room->members,
+                room->max_members,room->public_room?"":" invite required");
+        }
+        terminal_move(r0+1+r,c0+1);
+        if (idx==collab_picker_sel) terminal_style_reverse();
+        int used=draw_text(r0+1+r,c0+1,b,w-2,0);
+        if (idx==collab_picker_sel) terminal_style_reset();
+        if (used<w-2) blank_inner(r0+1+r,c0+1+used,w-2-used);
+    }
+    draw_text(rows-1,0,collab_picker_note[0]?collab_picker_note:
+        "Up/Down select  PgUp/PgDn page  Enter choose  Esc cancel",cols,0);
+}
+#endif
+
 #include "tui_visualizer.h"
 
 static void draw_right_pane(void) {
@@ -5733,6 +5805,37 @@ static void *collab_scan_worker(void *arg) {
     return NULL;
 }
 
+/* Shared by /collab scan and the picker: one worker at a time. */
+static int collab_scan_start(int selected, int pick) {
+    if (collab_scan_running) return 0;
+    collab_scan_index=selected;
+    collab_scan_pick=pick;
+    collab_scan_error[0]=0;
+    atomic_store(&collab_scan_done,0);
+    if (pthread_create(&collab_scan_thread,NULL,collab_scan_worker,NULL)!=0)
+        return 0;
+    collab_scan_running=1;
+    if (selected<0) {
+        collab_lan_selected=-1;
+        collab_lan_room_count=0;
+    }
+    return 1;
+}
+
+static void collab_picker_open(int mode) {
+    collab_picker_mode=mode;
+    collab_picker_sel=0;
+    collab_picker_top=0;
+    collab_picker_note[0]=0;
+}
+
+static void collab_picker_close(void) {
+    collab_picker_mode=0;
+    collab_picker_sel=0;
+    collab_picker_top=0;
+    collab_picker_note[0]=0;
+}
+
 static void collab_scan_finish(void) {
     if (!collab_scan_running || !atomic_load(&collab_scan_done)) return;
     pthread_join(collab_scan_thread,NULL);
@@ -5752,6 +5855,8 @@ static void collab_scan_finish(void) {
                 address,node->port,node->fp,
                 node->source==COLLAB_LAN_SOURCE_MDNS?"mdns":"udp");
         }
+        if (collab_scan_pick && n>0) collab_picker_open(1);
+        else collab_picker_close();
         return;
     }
     const CollabLanNode *node=&collab_lan_nodes[idx];
@@ -5769,6 +5874,133 @@ static void collab_scan_finish(void) {
             room->public_room?"public":"private",room->members,room->max_members,
             room->public_room?" id=":" invite required",
             room->public_room?room->room:"");
+    }
+    if (collab_scan_pick && n>0)
+        collab_picker_open(2);
+    else if (collab_scan_pick && collab_lan_node_count>0)
+        collab_picker_open(1);
+    else
+        collab_picker_close();
+}
+
+/* Join a public room from the last room fetch. The picker and the
+   textual /collab join <index> path share the same validation and
+   lobby-link construction. Returns 1 when the join request was sent. */
+static int collab_join_lan_room(int idx) {
+    const CollabLanNode *node;
+    const CollabLanRoom *room;
+    CollabLink lobby;
+    char link[CL_LINK_MAX+1];
+    if (idx<0 || idx>=collab_lan_room_count) {
+        log_console("room index out of range (scan a node first)");
+        return 0;
+    }
+    if (now_seconds()-collab_lan_scanned_at>=120) {
+        log_console("LAN results expired. Run /collab scan again.");
+        return 0;
+    }
+    if (collab_lan_selected<0 ||
+        collab_lan_selected>=collab_lan_node_count) {
+        log_console("no LAN node selected");
+        return 0;
+    }
+    room=&collab_lan_room_list[idx];
+    if (!room->public_room || !room->room[0]) {
+        log_console("private room: use /collab join <invite link> "
+            "or /collab join-invite ...");
+        return 0;
+    }
+    node=&collab_lan_nodes[collab_lan_selected];
+    memset(&lobby,0,sizeof(lobby));
+    lobby.kind=COLLAB_LINK_LOBBY;
+    lobby.plaintext=1;
+    lobby.port=node->port;
+    snprintf(lobby.host,sizeof(lobby.host),"%s",node->host);
+    snprintf(lobby.room,sizeof(lobby.room),"%s",room->room);
+    if (cl_build_link(&lobby,0,link,sizeof(link))>0)
+        collab_join_request(link);
+    else {
+        log_console("join failed: could not build lobby link");
+        cl_link_clear(&lobby);
+        return 0;
+    }
+    cl_link_clear(&lobby);
+    return 1;
+}
+
+static void collab_picker_choose(void) {
+    if (collab_picker_mode==1) {
+        if (collab_picker_sel<0 || collab_picker_sel>=collab_lan_node_count)
+            return;
+        int idx=collab_picker_sel;
+        collab_picker_close();
+        if (!collab_scan_start(idx,1)) {
+            log_console("could not start LAN room fetch");
+            collab_picker_open(1);
+            return;
+        }
+        log_console("Fetching LAN rooms…");
+        return;
+    }
+    if (collab_picker_mode==2) {
+        if (collab_picker_sel>=0 &&
+            collab_picker_sel<collab_lan_room_count &&
+            !collab_lan_room_list[collab_picker_sel].public_room) {
+            snprintf(collab_picker_note,sizeof(collab_picker_note),
+                "private room: use /collab join <invite link>");
+            return;
+        }
+        if (collab_join_lan_room(collab_picker_sel))
+            collab_picker_close();
+        else
+            snprintf(collab_picker_note,sizeof(collab_picker_note),
+                "join not started; see the console for the reason");
+    }
+}
+
+static int collab_picker_key(int ch) {
+    int n=collab_picker_mode==1?collab_lan_node_count:
+        collab_picker_mode==2?collab_lan_room_count:0;
+    switch (ch) {
+    case 27:
+    case 3:
+    case 'q':
+    case 'Q':
+        collab_picker_close();
+        return 1;
+    case (int)NCKEY_ENTER:
+    case '\r':
+    case '\n':
+        collab_picker_choose();
+        return 1;
+    case (int)NCKEY_UP:
+        if (collab_picker_sel>0) collab_picker_sel--;
+        collab_picker_note[0]=0;
+        return 1;
+    case (int)NCKEY_DOWN:
+        if (collab_picker_sel+1<n) collab_picker_sel++;
+        collab_picker_note[0]=0;
+        return 1;
+    case (int)NCKEY_PGUP:
+        collab_picker_sel-=10;
+        if (collab_picker_sel<0) collab_picker_sel=0;
+        collab_picker_note[0]=0;
+        return 1;
+    case (int)NCKEY_PGDOWN:
+        collab_picker_sel+=10;
+        if (collab_picker_sel>=n) collab_picker_sel=n?n-1:0;
+        collab_picker_note[0]=0;
+        return 1;
+    case (int)NCKEY_HOME:
+        collab_picker_sel=0;
+        collab_picker_note[0]=0;
+        return 1;
+    case (int)NCKEY_END:
+        collab_picker_sel=n?n-1:0;
+        collab_picker_note[0]=0;
+        return 1;
+    default:
+        return 1;
     }
 }
 
@@ -5832,16 +6064,11 @@ static void collab_command(char *save) {
             }
             selected=(int)idx-1;
         }
-        collab_scan_index=selected;
-        collab_scan_error[0]=0;
-        atomic_store(&collab_scan_done,0);
-        if (pthread_create(&collab_scan_thread,NULL,collab_scan_worker,NULL)!=0) {
+        collab_picker_close();
+        if (!collab_scan_start(selected,selected<0)) {
             log_console("could not start LAN scan");
             return;
         }
-        collab_scan_running=1;
-        collab_lan_selected=-1;
-        collab_lan_room_count=0;
         log_console(selected<0?"Scanning LAN…":"Fetching LAN rooms…");
         return;
     }
@@ -5853,36 +6080,7 @@ static void collab_command(char *save) {
                 long idx=strtol(probe,&end,10);
                 while (end && (*end==' ' || *end=='\t')) end++;
                 if (end!=probe && end && !*end) {
-                    if (now_seconds()-collab_lan_scanned_at>=120) {
-                        log_console("LAN results expired. Run /collab scan again.");
-                        return;
-                    }
-                    if (idx<1 || idx>collab_lan_room_count) {
-                        log_console("room index out of range (scan a node first)");
-                        return;
-                    }
-                    if (!collab_lan_room_list[idx-1].public_room ||
-                        !collab_lan_room_list[idx-1].room[0]) {
-                        log_console("private room: use /collab join <invite link> "
-                            "or /collab join-invite ...");
-                        return;
-                    }
-                    const CollabLanNode *node=
-                        &collab_lan_nodes[collab_lan_selected];
-                    CollabLink lobby;
-                    char link[CL_LINK_MAX+1];
-                    memset(&lobby,0,sizeof(lobby));
-                    lobby.kind=COLLAB_LINK_LOBBY;
-                    lobby.plaintext=1;
-                    lobby.port=node->port;
-                    snprintf(lobby.host,sizeof(lobby.host),"%s",node->host);
-                    snprintf(lobby.room,sizeof(lobby.room),"%s",
-                        collab_lan_room_list[idx-1].room);
-                    if (cl_build_link(&lobby,0,link,sizeof(link))>0)
-                        collab_join_request(link);
-                    else
-                        log_console("join failed: could not build lobby link");
-                    cl_link_clear(&lobby);
+                    collab_join_lan_room((int)idx-1);
                     return;
                 }
             }
@@ -6872,6 +7070,14 @@ void tui_frame(void) {
             lc = cols;
         }
     }
+#ifdef HAVE_COLLAB
+    if (collab_picker_mode) {
+        inline_graphics_clear();
+        draw_scan_picker();
+        terminal_present();
+        return;
+    }
+#endif
     if (show_viz) {
         inline_graphics_clear();
         draw_fullscreen_viz();
@@ -7322,6 +7528,13 @@ void tui_run(void) {
             continue;
         }
         if (ch == -1) continue;
+#ifdef HAVE_COLLAB
+        if (collab_picker_mode) {
+            if (ch == 2100) read_mouse();
+            else collab_picker_key(ch);
+            continue;
+        }
+#endif
         if (ch==KEY_VOLUME_UP || ch==KEY_VOLUME_DOWN) {
             output_volume_nudge(ch==KEY_VOLUME_UP?1:-1); continue;
         }

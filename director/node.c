@@ -11,6 +11,9 @@
 
 static char node_name[COLLAB_LAN_NAME_MAX+1]="tompouce";
 static char node_fp[COLLAB_LAN_FP_MAX+1];
+static char lan_host4[COLLAB_LAN_HOST_MAX+1];
+static char lan_host6[COLLAB_LAN_HOST_MAX+1];
+static unsigned lan_port;
 static int lan_started=0;
 
 static void default_name(char *out, size_t cap) {
@@ -54,6 +57,18 @@ const char *director_node_fp(void) {
     return node_fp;
 }
 
+int director_node_rename(const char *name, char *err, size_t errlen) {
+    if (!name || !collab_lan_name_ok(name)) {
+        if (err && errlen) snprintf(err,errlen,"invalid node name");
+        return 0;
+    }
+    if (lan_started &&
+        !collab_lan_announce_rename(name,err,errlen))
+        return 0;
+    snprintf(node_name,sizeof(node_name),"%s",name);
+    return 1;
+}
+
 static int lan_loopback(const char *host) {
     struct in_addr addr4;
     struct in6_addr addr6;
@@ -76,6 +91,9 @@ int director_lan_start(const char *listen_host, unsigned port) {
         else host4=listen_host;
     }
     if (!host4 && !host6) return 0;
+    snprintf(lan_host4,sizeof(lan_host4),"%s",host4?host4:"");
+    snprintf(lan_host6,sizeof(lan_host6),"%s",host6?host6:"");
+    lan_port=port;
     if (!collab_lan_announce_init_dual(node_name,host4,host6,port,node_fp,err,
             sizeof(err))) {
         fprintf(stderr,"tompouce-director: LAN discovery disabled: %s\n",

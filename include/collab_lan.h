@@ -42,6 +42,9 @@ int collab_lan_announce_init(const char *name, const char *host, unsigned port,
     const char *fp, char *err, size_t errlen);
 int collab_lan_announce_init_dual(const char *name, const char *host4,
     const char *host6, unsigned port, const char *fp, char *err, size_t errlen);
+/* Change the advertised name without dropping the announcer sockets.
+   Rebuilds both mDNS records and announces immediately. */
+int collab_lan_announce_rename(const char *name, char *err, size_t errlen);
 void collab_lan_announce_poll(void);
 /* Borrowed nonblocking discovery descriptors, or -1 when unavailable. */
 int collab_lan_announce_fd(int source);

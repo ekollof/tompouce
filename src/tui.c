@@ -6462,7 +6462,7 @@ static void do_command_or_ai(const char *text) {
             CMD_REFERENCE, CMD_BPM, CMD_VOLUME, CMD_TUTOR, CMD_PLAY,
             CMD_STOP, CMD_COMPANION, CMD_HYDRA, CMD_CLEAR, CMD_RESCAN,
             CMD_SAVE, CMD_LOAD, CMD_SONG, CMD_INLINE, CMD_GRAPHICS,
-            CMD_THEME, CMD_WRAP, CMD_COLLAB, CMD_NICK, CMD_JOIN
+            CMD_THEME, CMD_WRAP, CMD_COLLAB, CMD_NICK, CMD_JOIN, CMD_NODE
         };
         static const struct { const char *name; int command; } command_names[] = {
             {"reference",CMD_REFERENCE}, {"bpm",CMD_BPM},
@@ -6473,7 +6473,7 @@ static void do_command_or_ai(const char *text) {
             {"load",CMD_LOAD}, {"song",CMD_SONG}, {"inline",CMD_INLINE},
             {"graphics",CMD_GRAPHICS}, {"theme",CMD_THEME},
             {"wrap",CMD_WRAP}, {"collab",CMD_COLLAB},
-            {"nick",CMD_NICK}, {"join",CMD_JOIN}
+            {"nick",CMD_NICK}, {"join",CMD_JOIN}, {"node",CMD_NODE}
         };
         int command = -1;
         if (cmd)
@@ -6652,6 +6652,46 @@ static void do_command_or_ai(const char *text) {
             collab_command(save);
 #else
             (void)save;
+            log_console("collab support not built (WITH_COLLAB off)");
+#endif
+            break;
+        }
+        case CMD_NODE: {
+#ifdef HAVE_COLLAB
+            {
+                const char *rest=text+5;
+                const char *name;
+                size_t len;
+                char node[COLLAB_LAN_NAME_MAX+1], err[256]="";
+                while (*rest==' ' || *rest=='\t') rest++;
+                if (strncmp(rest,"servername",10) ||
+                    (rest[10] && rest[10]!=' ' && rest[10]!='\t')) {
+                    log_console("usage: /node servername <name>");
+                    break;
+                }
+                name=rest+10;
+                while (*name==' ' || *name=='\t') name++;
+                len=strlen(name);
+                while (len && (name[len-1]==' ' || name[len-1]=='\t')) len--;
+                if (!len) {
+                    log_console("usage: /node servername <name>");
+                    break;
+                }
+                if (len>COLLAB_LAN_NAME_MAX) {
+                    log_console("node name must be at most %d bytes",
+                        COLLAB_LAN_NAME_MAX);
+                    break;
+                }
+                memcpy(node,name,len);
+                node[len]=0;
+                if (collab_local_node_name(node,err,sizeof(err)))
+                    snprintf(status_msg,sizeof(status_msg),"node name %s",
+                        node);
+                else
+                    log_console("node rename failed: %s",
+                        err[0]?err:"no managed local director");
+            }
+#else
             log_console("collab support not built (WITH_COLLAB off)");
 #endif
             break;

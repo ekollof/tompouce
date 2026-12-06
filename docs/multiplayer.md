@@ -58,7 +58,8 @@ default, local-equivalent `live` eval, recent-software floors).
 > then IPv4. `/collab host` reconnects to the last director but rejects a
 > currently joined room before creating anything. `/collab host --local`
 > starts an owned sidecar director on a free LAN port and stops it on leave
-> or TUI shutdown. `--noconfirm` skips both startup and interactive join
+> or TUI shutdown. `/node servername` renames that sidecar in place through
+> its admin socket and re-announces it. `--noconfirm` skips both startup and interactive join
 > consent for automated runs while retaining the explicit host allowlist.
 > Three-host LAN and Bakery smoke runs applied owner and guest evaluations
 > on every client with zero re-anchors.
@@ -812,18 +813,19 @@ No public server, no DNS, no manual addresses: two tompouces on the same
 network find each other, and whoever starts hosting first becomes the
 director for the room.
 
-**Implemented slice (2026-12-05).** The director advertises itself; clients
+**Implemented slice (2026-12-06).** The director advertises itself; clients
 scan, list rooms and join a public lobby without a public server. The
-managed child and the join-code handshake below are the remaining host/join
-polish.
+managed child and runtime node rename are done; the join-code handshake
+below is the remaining host/join polish.
 
 - **Hosting.** The director takes `--node-name NAME` and, with
-  `--insecure-lan` on a non-loopback LAN address, announces itself with an ephemeral session
-  fingerprint. A managed `/collab host --lan` child is still to be added;
-  until then the host starts `tompouce-director --listen 0.0.0.0:7420
-  --insecure-lan --node-name NAME` (optionally with `--lobby NAME=ROOMID`
-  for a public lobby). There is deliberately no election protocol: the
-  first binder wins, and a second host appears as a second advertisement.
+  `--insecure-lan` on a non-loopback LAN address, announces itself with an
+  ephemeral session fingerprint. `/collab host --local` starts the managed
+  child; `/node servername <name>` renames it in place through the 0600
+  admin socket and re-announces immediately. A manually run director uses
+  `--node-name NAME` (optionally with `--lobby NAME=ROOMID` for a public
+  lobby). There is deliberately no election protocol: the first binder
+  wins, and a second host appears as a second advertisement.
 - **Discovery.** Built-in mDNS announcer and browser over UDP 5353
   (multicast `224.0.0.251` and `ff02::fb`), with a bounded UDP fallback on
   port 5354: IPv4 broadcast plus the link-local IPv6 group
@@ -874,8 +876,8 @@ polish.
   keys and invite secrets never appear there. A VPN looks like a LAN to
   this machinery; LAN is not trusted and the remote profile (§13.2)
   applies exactly as on the internet.
-- **Remaining LAN work.** `/node servername`, the short join-code handshake
-  and terminal rendering for the scan picker. Managed local director,
+- **Remaining LAN work.** The short join-code handshake and terminal
+  rendering for the scan picker. Managed local director, `/node servername`,
   `ws://` private invite links and IPv6 mDNS are done.
 
 Tests: `tests/test_collab_lan.c` (name validation, malformed packets,

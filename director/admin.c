@@ -4,8 +4,10 @@
    thread. One newline-delimited JSON request per connection. */
 #include "admin.h"
 #include "census.h"
+#include "collab_lan.h"
 #include "collab_proto.h"
 #include "log.h"
+#include "node.h"
 #include "room.h"
 #include "store.h"
 #include <cjson/cJSON.h>
@@ -229,7 +231,7 @@ static cJSON *admin_room_delete(DirectorRoom *room) {
 }
 char *director_admin_handle(const char *request) {
     cJSON *req=NULL, *resp=NULL;
-    const cJSON *op, *room_arg, *pk_arg;
+    const cJSON *op, *room_arg, *pk_arg, *name_arg;
     if (!request) return admin_print(admin_error("bad_request"));
     req=cp_parse_object(request,strlen(request));
     if (!req) return admin_print(admin_error("bad_json"));
@@ -239,9 +241,29 @@ char *director_admin_handle(const char *request) {
     } else if (!strcmp(op->valuestring,"health")) {
         resp=cJSON_CreateObject();
         if (resp && (!cJSON_AddBoolToObject(resp,"ok",1) ||
-                !cJSON_AddStringToObject(resp,"status","ok"))) {
+                !cJSON_AddStringToObject(resp,"status","ok") ||
+                !cJSON_AddStringToObject(resp,"node",
+                    director_node_name()))) {
             cJSON_Delete(resp);
             resp=NULL;
+        }
+    } else if (!strcmp(op->valuestring,"node_name")) {
+        char err[128]="";
+        name_arg=cJSON_GetObjectItemCaseSensitive(req,"name");
+        if (!cJSON_IsString(name_arg) || !name_arg->valuestring ||
+            !collab_lan_name_ok(name_arg->valuestring)) {
+            resp=admin_error("bad_name");
+        } else if (!director_node_rename(name_arg->valuestring,err,
+                sizeof(err))) {
+            resp=admin_error("rename_failed");
+        } else {
+            resp=cJSON_CreateObject();
+            if (resp && (!cJSON_AddBoolToObject(resp,"ok",1) ||
+                    !cJSON_AddStringToObject(resp,"node",
+                        director_node_name()))) {
+                cJSON_Delete(resp);
+                resp=NULL;
+            }
         }
     } else if (!strcmp(op->valuestring,"rooms")) {
         char *census=director_census_json(director_now_us());

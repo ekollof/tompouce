@@ -33,9 +33,11 @@ is created.
 `tompouce-director` on a free LAN port, connects to it, and hosts the room.
 The director is advertised over the usual mDNS/UDP discovery paths, and
 invite links use this machine's LAN address so other machines can use
-them. `/collab leave` stops the managed director; TUI shutdown also
-cleans it up. Source builds need `-DWITH_DIRECTOR=ON` and the
-`tompouce-director` target; the normal installer includes the sidecar.
+them. `/node servername <name>` renames the managed director in place and
+re-announces it; a manually run director uses `--node-name`. `/collab
+leave` stops the managed director; TUI shutdown also cleans it up. Source
+builds need `-DWITH_DIRECTOR=ON` and the `tompouce-director` target; the
+normal installer includes the sidecar.
 
 **Invite someone.** `/collab invite editor [max_uses] [ttl_seconds]`
 shows an invite id and secret in a private view. Send both out of band.

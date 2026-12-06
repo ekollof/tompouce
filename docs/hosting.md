@@ -619,8 +619,10 @@ The client scans and joins a public lobby from the discovered room list:
 /collab join 1
 ```
 
-Use `--node-name` on the director (the TUI `/node servername` is still
-planned). Open UDP 5353 for the IPv4/IPv6 mDNS groups, UDP 5354 for the
+Use `--node-name` on a manually run director. A client that owns a managed
+local director uses `/node servername <name>`, which renames it in place
+through the private admin socket and re-announces without a restart. Open
+UDP 5353 for the IPv4/IPv6 mDNS groups, UDP 5354 for the
 IPv4 broadcast/IPv6 fallback group, and TCP to the director port on the LAN
 interface. A wildcard `--listen 0.0.0.0:PORT` or `--listen [::]:PORT` binds both
 address families. Wildcard binds advertise an available private IPv4 address
@@ -691,6 +693,7 @@ tompouce-directorctl rooms --json
 tompouce-directorctl bans --room <room-id>
 tompouce-directorctl unban --room <room-id> --pk <base64-public-key>
 tompouce-directorctl delete --room <room-id>
+tompouce-directorctl node-name --name <name>
 tompouce-directorctl health
 ```
 

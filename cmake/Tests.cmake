@@ -149,7 +149,8 @@ endif()
 if(WITH_COLLAB AND TARGET tompouce-director)
     tompouce_test(director_admin)
     target_include_directories(test_director_admin PRIVATE director include)
-    target_sources(test_director_admin PRIVATE director/log.c)
+    target_sources(test_director_admin PRIVATE director/log.c
+        director/node.c src/collab_lan.c)
     target_link_libraries(test_director_admin PRIVATE PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB PkgConfig::LIBCJSON)
     add_dependencies(test_director_admin tompouce-director tompouce-directorctl)
     target_compile_definitions(test_director_admin PRIVATE

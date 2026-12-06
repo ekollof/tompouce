@@ -2,6 +2,7 @@
 #include "collab.h"
 #include "common.h"
 #include <arpa/inet.h>
+#include <cjson/cJSON.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -12,7 +13,9 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -292,4 +295,126 @@ void collab_local_shutdown(void) {
 int collab_local_active(void) {
     local_reap();
     return local_child>0;
+}
+
+static int local_send_all(int fd, const char *buf, size_t len) {
+    while (len) {
+        ssize_t n;
+#ifdef MSG_NOSIGNAL
+        n=send(fd,buf,len,MSG_NOSIGNAL);
+#else
+        n=send(fd,buf,len,0);
+#endif
+        if (n<0) {
+            if (errno==EINTR) continue;
+            return 0;
+        }
+        buf+=n;
+        len-=(size_t)n;
+    }
+    return 1;
+}
+
+/* One newline-delimited JSON request to the managed director's private
+   admin socket. The socket is 0600 inside the 0700 state directory. */
+static int local_admin_call(const char *request, char *err, size_t errlen) {
+    char path[1100], buf[4096];
+    struct sockaddr_un addr;
+    struct timeval timeout={2,0};
+    cJSON *resp=NULL;
+    size_t used=0;
+    int fd, n, ok=0;
+    if (!request || strlen(request)>2048) {
+        local_fail(err,errlen,"admin request too large");
+        return 0;
+    }
+    if (!local_state[0]) {
+        local_fail(err,errlen,"no managed local director");
+        return 0;
+    }
+    n=snprintf(path,sizeof(path),"%s/admin.sock",local_state);
+    if (n<0 || (size_t)n>=sizeof(addr.sun_path)) {
+        local_fail(err,errlen,"admin socket path too long");
+        return 0;
+    }
+    fd=socket(AF_UNIX,SOCK_STREAM,0);
+    if (fd<0) {
+        local_fail(err,errlen,"admin socket unavailable");
+        return 0;
+    }
+    (void)setsockopt(fd,SOL_SOCKET,SO_RCVTIMEO,&timeout,sizeof(timeout));
+    (void)setsockopt(fd,SOL_SOCKET,SO_SNDTIMEO,&timeout,sizeof(timeout));
+    memset(&addr,0,sizeof(addr));
+    addr.sun_family=AF_UNIX;
+    memcpy(addr.sun_path,path,strlen(path)+1);
+    if (connect(fd,(struct sockaddr *)&addr,sizeof(addr))!=0) {
+        close(fd);
+        local_fail(err,errlen,"local director admin socket unavailable");
+        return 0;
+    }
+    if (!local_send_all(fd,request,strlen(request)) ||
+        !local_send_all(fd,"\n",1)) {
+        close(fd);
+        local_fail(err,errlen,"admin request failed");
+        return 0;
+    }
+    while (used+1<sizeof(buf)) {
+        n=(int)recv(fd,buf+used,sizeof(buf)-1-used,0);
+        if (n<0) {
+            if (errno==EINTR) continue;
+            break;
+        }
+        if (!n) break;
+        used+=(size_t)n;
+        if (memchr(buf+used-(size_t)n,'\n',(size_t)n)) break;
+    }
+    close(fd);
+    buf[used]=0;
+    resp=cJSON_Parse(buf);
+    if (!resp) {
+        local_fail(err,errlen,"malformed admin reply");
+        return 0;
+    }
+    ok=cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(resp,"ok"));
+    if (!ok) {
+        const cJSON *code=cJSON_GetObjectItemCaseSensitive(resp,"error");
+        char message[96]="admin request failed";
+        if (cJSON_IsString(code) && code->valuestring)
+            snprintf(message,sizeof(message),"admin: %s",
+                code->valuestring);
+        local_fail(err,errlen,message);
+    }
+    cJSON_Delete(resp);
+    return ok;
+}
+
+int collab_local_node_name(const char *name, char *err, size_t errlen) {
+    cJSON *request;
+    char *text;
+    int ok;
+    if (!name || !collab_lan_name_ok(name)) {
+        local_fail(err,errlen,"invalid node name");
+        return 0;
+    }
+    if (!collab_local_active()) {
+        local_fail(err,errlen,"no managed local director");
+        return 0;
+    }
+    request=cJSON_CreateObject();
+    if (!request ||
+        !cJSON_AddStringToObject(request,"op","node_name") ||
+        !cJSON_AddStringToObject(request,"name",name)) {
+        cJSON_Delete(request);
+        local_fail(err,errlen,"out of memory");
+        return 0;
+    }
+    text=cJSON_PrintUnformatted(request);
+    cJSON_Delete(request);
+    if (!text) {
+        local_fail(err,errlen,"out of memory");
+        return 0;
+    }
+    ok=local_admin_call(text,err,errlen);
+    free(text);
+    return ok;
 }

@@ -166,6 +166,17 @@ static void check_protocol(void) {
     assert(obj && is_ok(obj));
     assert(cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(obj,"rooms")));
     cJSON_Delete(obj);
+    obj=handle("{\"op\":\"node_name\",\"name\":\"stage-left\"}");
+    assert(obj && is_ok(obj));
+    assert(!strcmp(cJSON_GetObjectItemCaseSensitive(obj,"node")->
+        valuestring,"stage-left"));
+    cJSON_Delete(obj);
+    obj=handle("{\"op\":\"node_name\",\"name\":\"bad.name\"}");
+    assert(obj && !strcmp(error_code(obj),"bad_name"));
+    cJSON_Delete(obj);
+    obj=handle("{\"op\":\"node_name\",\"name\":\"tompouce\"}");
+    assert(obj && is_ok(obj));
+    cJSON_Delete(obj);
     printf("admin protocol   ok\n");
 }
 static void check_delete(void) {
@@ -620,6 +631,12 @@ static void check_live(void) {
     assert((st.st_mode&0777)==0600);
     assert(admin_request(sockpath,"{\"op\":\"health\"}",out,sizeof(out)));
     assert(strstr(out,"\"ok\":true"));
+    assert(admin_request(sockpath,"{\"op\":\"node_name\",\"name\":"
+        "\"renamed-live\"}",out,sizeof(out)));
+    assert(strstr(out,"\"ok\":true") &&
+        strstr(out,"\"node\":\"renamed-live\""));
+    assert(admin_request(sockpath,"{\"op\":\"health\"}",out,sizeof(out)));
+    assert(strstr(out,"\"node\":\"renamed-live\""));
     assert(admin_request(sockpath,"{\"op\":\"rooms\"}",out,sizeof(out)));
     assert(strstr(out,"\"ok\":true") && strstr(out,"\"lobby\":\"tokyo\"") &&
         strstr(out,"mfrggzdfmztwq2lknnwg23tpoa"));

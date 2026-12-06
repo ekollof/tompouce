@@ -1754,9 +1754,9 @@ green, docs updated. Milestones map to brief §19 phases.
       `ws://` director (native links use `p=1`), `cl_parse_link` preserves
       the plaintext scheme, and `/collab invite editor --link` prints the
       link for `/collab join <link>`.
-- [ ] Finish LAN hosting: `/node servername`, the LAN short join-code
-      handshake and a real terminal scan picker. Managed local director and
-      IPv6 mDNS are done.
+- [ ] Finish LAN hosting: the LAN short join-code handshake and a real
+      terminal scan picker. Managed local director, `/node servername`
+      (runtime admin-socket rename) and IPv6 mDNS are done.
 - [ ] Extend the §13.7 checks with dynamic-input XSS coverage (T31) and
       terminal rendering of duplicate-nick fingerprints (T35). Staging
       behind relayd still needs TLS/header/quota checks.

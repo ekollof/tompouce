@@ -642,6 +642,14 @@ check("managed local director sound share", "", [
       (b"\x1bOQ/collab host --local\r", b"hosting", 30),
       (b"\x1bOQ/collab share fixture\r", b"sharing fixture"),
       ], observed=b"sharing fixture", stop_signal=signal.SIGTERM)
+check("managed local director node name", "", [
+      (b"\x1bOQ/collab host --local\r", b"hosting", 30),
+      (b"\x1bOQ/node servername stage-left\r", b"node name stage-left"),
+      (b"\x1bOQ/node servername bad.name\r", b"invalid node name"),
+      ], observed=b"node name stage-left", stop_signal=signal.SIGTERM)
+check("node name without local director", "",
+      b"\x1bOQ/node servername stage-left\r",
+      observed=b"no managed local director")
 check("hide console hotkey", 'note(60).gain(0)', b'\x0c',
       expected='note(60).gain(0)', observed=b'console hidden')
 check("restore console hotkey", 'note(60).gain(0)', b'\x0c\x0c',

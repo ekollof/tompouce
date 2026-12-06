@@ -58,6 +58,8 @@ typedef struct {
 static LanEndpoint ann4, ann6;
 static char ann_name[COLLAB_LAN_NAME_MAX+1];
 static char ann_fp[COLLAB_LAN_FP_MAX+1];
+static char ann_host4[COLLAB_LAN_HOST_MAX+1];
+static char ann_host6[COLLAB_LAN_HOST_MAX+1];
 static unsigned ann_port;
 static double next_announce;
 static double reply_window;
@@ -1123,6 +1125,8 @@ int collab_lan_announce_init_dual(const char *name, const char *host4,
     collab_lan_announce_close();
     snprintf(ann_name,sizeof(ann_name),"%s",name);
     snprintf(ann_fp,sizeof(ann_fp),"%s",fp);
+    snprintf(ann_host4,sizeof(ann_host4),"%s",host4?host4:"");
+    snprintf(ann_host6,sizeof(ann_host6),"%s",host6?host6:"");
     ann_port=port;
     if (!prepare_endpoint(&ann4,name,host4,port,fp) ||
         !prepare_endpoint(&ann6,name,host6,port,fp)) {
@@ -1189,6 +1193,37 @@ void collab_lan_announce_poll(void) {
     }
 }
 
+int collab_lan_announce_rename(const char *name, char *err, size_t errlen) {
+    char old[COLLAB_LAN_NAME_MAX+1];
+    if (!err || !errlen) return 0;
+    if (!ann_active) {
+        snprintf(err,errlen,"lan: announce not active");
+        return 0;
+    }
+    if (!collab_lan_name_ok(name)) {
+        snprintf(err,errlen,"lan: invalid node name");
+        return 0;
+    }
+    snprintf(old,sizeof(old),"%s",ann_name);
+    if (!prepare_endpoint(&ann4,name,ann_host4[0]?ann_host4:NULL,
+            ann_port,ann_fp) ||
+        !prepare_endpoint(&ann6,name,ann_host6[0]?ann_host6:NULL,
+            ann_port,ann_fp)) {
+        (void)prepare_endpoint(&ann4,old,ann_host4[0]?ann_host4:NULL,
+            ann_port,ann_fp);
+        (void)prepare_endpoint(&ann6,old,ann_host6[0]?ann_host6:NULL,
+            ann_port,ann_fp);
+        snprintf(err,errlen,"lan: could not rebuild mdns record");
+        return 0;
+    }
+    snprintf(ann_name,sizeof(ann_name),"%s",name);
+    next_announce=mono_now();
+    reply_window=mono_now();
+    reply_count=0;
+    collab_lan_announce_poll();
+    return 1;
+}
+
 void collab_lan_announce_close(void) {
     LanEndpoint *endpoints[]={&ann4,&ann6};
     for (size_t i=0;ann_active && mdns_fd>=0 && i<2;i++) {
@@ -1206,6 +1241,8 @@ void collab_lan_announce_close(void) {
     memset(&ann6,0,sizeof(ann6));
     ann_name[0]=0;
     ann_fp[0]=0;
+    ann_host4[0]=0;
+    ann_host6[0]=0;
     ann_port=0;
     reply_count=0;
     reply_window=0.0;

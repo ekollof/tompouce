@@ -15,6 +15,7 @@ static void usage(FILE *out, const char *program) {
         "usage: %s [--socket PATH] <command>\n"
         "\n"
         "  health                              liveness check\n"
+        "  node-name --name NAME               rename the LAN node\n"
         "  rooms [--json]                      live room census\n"
         "  bans --room ID [--json]             list bans for one room\n"
         "  unban --room ID --pk BASE64         remove one ban\n"
@@ -183,6 +184,28 @@ static cJSON *call_socket(const char *socket_path, cJSON *request) {
     free(reply);
     return resp;
 }
+static cJSON *call_name(const char *socket_path, const char *name) {
+    cJSON *request=cJSON_CreateObject();
+    cJSON *resp;
+    if (!request) return NULL;
+    if (!cJSON_AddStringToObject(request,"op","node_name") ||
+        !cJSON_AddStringToObject(request,"name",name)) {
+        cJSON_Delete(request);
+        fprintf(stderr,"tompouce-directorctl: out of memory\n");
+        return NULL;
+    }
+    resp=call_socket(socket_path,request);
+    cJSON_Delete(request);
+    if (!resp) return NULL;
+    if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(resp,"ok"))) {
+        const cJSON *error=cJSON_GetObjectItemCaseSensitive(resp,"error");
+        fprintf(stderr,"tompouce-directorctl: %s\n",
+            cJSON_IsString(error)?error->valuestring:"request failed");
+        cJSON_Delete(resp);
+        return NULL;
+    }
+    return resp;
+}
 static cJSON *call_op(const char *socket_path, const char *op,
     const char *room, const char *pk) {
     cJSON *request=cJSON_CreateObject();
@@ -310,6 +333,7 @@ int main(int argc, char **argv) {
     const char *command=NULL;
     const char *room=NULL;
     const char *pk=NULL;
+    const char *name=NULL;
     int json=0;
     int i;
     for (i=1;i<argc;i++) {
@@ -333,6 +357,10 @@ int main(int argc, char **argv) {
             pk=argv[++i];
             continue;
         }
+        if (!strcmp(argv[i],"--name") && i+1<argc) {
+            name=argv[++i];
+            continue;
+        }
         if (!command) {
             command=argv[i];
             continue;
@@ -350,6 +378,18 @@ int main(int argc, char **argv) {
         if (!resp) return 1;
         cJSON_Delete(resp);
         puts("ok");
+        return 0;
+    }
+    if (!strcmp(command,"node-name")) {
+        cJSON *resp;
+        if (!name) {
+            fprintf(stderr,"tompouce-directorctl: node-name needs --name\n");
+            return 2;
+        }
+        resp=call_name(socket_path,name);
+        if (!resp) return 1;
+        printf("node %s\n",name);
+        cJSON_Delete(resp);
         return 0;
     }
     if (!strcmp(command,"rooms"))

@@ -462,6 +462,9 @@ int collab_host_room(char *err, size_t errlen);
 int collab_host_local(char *err, size_t errlen);
 void collab_local_shutdown(void);
 int collab_local_active(void);
+/* Rename the managed local director's LAN node through its private admin
+   socket. No-op (error) when no managed director owns this session. */
+int collab_local_node_name(const char *name, char *err, size_t errlen);
 /* LAN scan room metadata. `room` is empty for a private room; joining one
    needs the invite material, never a bare room id from the scan. */
 typedef struct {
@@ -824,6 +827,10 @@ static inline int collab_host_local(char *err, size_t errlen) {
 }
 static inline void collab_local_shutdown(void) {}
 static inline int collab_local_active(void) { return 0; }
+static inline int collab_local_node_name(const char *name, char *err,
+    size_t errlen) {
+    (void)name; (void)err; (void)errlen; return 0;
+}
 static inline int collab_lan_rooms(const CollabLanNode *node,
     CollabLanRoom *out, int cap, char *err, size_t errlen) {
     (void)node; (void)out; (void)cap; (void)err; (void)errlen; return 0;

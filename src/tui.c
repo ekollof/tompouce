@@ -5510,6 +5510,10 @@ static void collab_join_request(const char *text) {
         log_console("Jam: a join consent prompt is already open");
         return;
     }
+    /* Per-run harness opt-out (--noconfirm): skip the interactive prompt but
+       keep the explicit host allowlist gate below. */
+    const char *noconfirm=getenv("TOMPOUCE_NOCONFIRM");
+    int skip_prompt=noconfirm && *noconfirm && strcmp(noconfirm,"0");
     if (!cl_parse_link(text,&collab_join_pending,err,sizeof(err))) {
         snprintf(status_msg,sizeof(status_msg),"invalid join link: %s",
             err[0]?err:"no reason");
@@ -5528,8 +5532,9 @@ static void collab_join_request(const char *text) {
         cl_link_clear(&collab_join_pending);
         return;
     }
-    if (!collab_join_pending.plaintext &&
-        !collab_join_needs_consent(collab_join_pending.host)) {
+    if ((!collab_join_pending.plaintext &&
+        !collab_join_needs_consent(collab_join_pending.host)) ||
+        skip_prompt) {
         if (collab_join_link(&collab_join_pending,NULL,err,sizeof(err))) {
             snprintf(status_msg,sizeof(status_msg),"joined %s",
                 collab_join_pending.room);

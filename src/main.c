@@ -123,7 +123,12 @@ int main(int argc, char **argv) {
             collab_url = argv[++i];
         if (strcmp(argv[i], "--collab-nick") == 0 && i + 1 < argc)
             collab_nick = argv[++i];
-        if (strcmp(argv[i], "--noconfirm") == 0) join_noconfirm = 1;
+        if (strcmp(argv[i], "--noconfirm") == 0) {
+            join_noconfirm = 1;
+            /* Bridge to the interactive TUI: /collab join honors the same
+               per-run opt-out. The explicit host allowlist still applies. */
+            setenv("TOMPOUCE_NOCONFIRM","1",1);
+        }
         if (strcmp(argv[i], "--join") == 0) {
             if (i + 1 >= argc || join_link) {
                 fprintf(stderr,"tompouce: --join needs exactly one link\n");
@@ -141,7 +146,8 @@ int main(int argc, char **argv) {
             puts("  --collab URL connects the collab session.");
             puts("  --collab-nick NAME overrides the stored nickname for one run.");
             puts("  --join LINK validates an invite link, asks for consent, then joins.");
-            puts("  --noconfirm skips that prompt for this run. An explicit host allowlist still applies.");
+            puts("  --noconfirm skips join consent prompts for this run (startup --join and");
+            puts("  interactive /collab join alike). An explicit host allowlist still applies.");
 #endif
             puts("  --install-prebake switchangel downloads the pinned optional starter without overwriting existing files.");
             return 0;

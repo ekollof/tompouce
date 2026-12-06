@@ -170,7 +170,51 @@ def main():
                     process.kill()
                     process.wait()
             os.close(master)
+    noconfirm_skip(link)
     print("collab link tui ok")
+
+
+def noconfirm_skip(link):
+    """TOMPOUCE_NOCONFIRM=1 skips the join consent prompt (closed port
+    refuses fast, so the join attempt fails deterministically)."""
+    with tempfile.TemporaryDirectory(prefix="tompouce-noconfirm-") as root:
+        master, slave = pty.openpty()
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 32, 120, 0, 0))
+        env = dict(
+            os.environ,
+            TERM="xterm-256color",
+            XDG_CONFIG_HOME=root,
+            XDG_CACHE_HOME=root,
+            XDG_STATE_HOME=root,
+            TOMPOUCE_BANKS=root,
+            TOMPOUCE_AUDIO_BACKEND="unknown",
+            TOMPOUCE_NOCONFIRM="1",
+        )
+        env.pop("TMUX", None)
+        env.pop("STY", None)
+        process = subprocess.Popen(
+            [BINARY, "--code", ""], stdin=slave, stdout=slave, stderr=slave,
+            env=env, cwd=root,
+        )
+        os.close(slave)
+        output = bytearray()
+        state = {"negotiated": False}
+        try:
+            wait_for(master, process, output, [b"Type code"], state)
+            os.write(master, f"\x1bOQ/join {link}\r".encode())
+            wait_for(master, process, output, [b"join failed"], state)
+            screen = screen_text(bytes(output))
+            assert b"y/Enter = yes" not in screen, screen
+        finally:
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+            os.close(master)
+    print("collab link tui noconfirm ok")
 
 
 if __name__ == "__main__":

@@ -37,8 +37,9 @@ fragment and is never uploaded.
 **Join.** Use `tompouce://join/…`, `https://host/j/<room>#…`, or
 `:join <link>` / `/collab join <link>`. `--join LINK` works from a
 desktop `tompouce://` handler. Every link shows the host, room, owner
-fingerprint and role before admission; an explicit per-host allowlist is
-the only way to skip that prompt. `tompouce://` registrations from the
+fingerprint and role before admission; an explicit per-host allowlist or
+`--noconfirm` (`TOMPOUCE_NOCONFIRM=1`, per-run harness opt-out) is the
+only way to skip that prompt. `tompouce://` registrations from the
 installer, AppImage and AUR all route through `--join`.
 
 **Join with a code.** `/j/<room>` without a fragment asks for a join code

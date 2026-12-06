@@ -22,7 +22,9 @@ ciphertext; it never sees your code, note history, nicks or invite secrets.
 to read the room id and epoch. Only the owner key can create invites and
 change room policy; keep it safe (it lives in a 0600 secrets file).
 Hosting reconnects to the last director on its own; only a TUI that has
-never connected needs `--collab URL` or a `/collab join` first.
+never connected needs `--collab URL` or a `/collab join` first. Leave any
+current room before hosting; a joined room is rejected before a new room
+is created.
 
 **Invite someone.** `/collab invite editor [max_uses] [ttl_seconds]`
 shows an invite id and secret in a private view. Send both out of band.

@@ -258,6 +258,22 @@ int main(void) {
     check(collab_join_lan_lobby(nodes[found].host,nodes[found].port,
         rooms[room].room,err,sizeof(err)),err);
     check(collab_joined() && collab_is_lobby(),"joined public lobby");
+    {
+        char host_err[512]="";
+        int before=collab_lan_rooms(&nodes[found],rooms,8,host_err,
+            sizeof(host_err));
+        int after;
+        check(before>0 && !host_err[0],"room list before rejected host");
+        check(!collab_host_room(host_err,sizeof(host_err)),
+            "host rejects an already joined room");
+        check(strstr(host_err,"Leave the current room before hosting")!=NULL,
+            "host rejection explains how to proceed");
+        check(collab_joined() && collab_is_lobby(),
+            "rejected host preserves lobby membership");
+        after=collab_lan_rooms(&nodes[found],rooms,8,host_err,
+            sizeof(host_err));
+        check(after==before,"rejected host creates no room");
+    }
     for (i=0;i<20;i++) {
         if (collab_poll(100)<0) break;
     }

@@ -8057,6 +8057,10 @@ int collab_host_room(char *err, size_t errlen) {
     uint8_t key[32], owner_seed[32], owner_sk[CCR_SK_BYTES];
     uint8_t owner_pk[CCR_PK_BYTES];
     int ok=0, public_room=0, fallback=0;
+    if (collab_joined()) {
+        collab_fail(err,errlen,"Leave the current room before hosting");
+        return 0;
+    }
     if (!collab_transport || collab_current_state!=COLLAB_CONNECTED) {
         /* A fresh TUI (--collab never given, or a room left behind)
            has no transport. Reconnect to the last director instead of

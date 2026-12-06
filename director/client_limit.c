@@ -6,6 +6,7 @@
 #include <libwebsockets.h>
 #include <netinet/in.h>
 #include <string.h>
+#include <sys/socket.h>
 #define QUOTA_CLIENTS_MAX 256
 #define QUOTA_POW_BURST 30u
 #define QUOTA_POW_INTERVAL_US (2ULL*1000000ULL)

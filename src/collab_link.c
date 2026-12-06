@@ -2,9 +2,11 @@
 #include "collab_crypto.h"
 #include "collab_proto.h"
 #include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sodium.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 
 #define CL_ZONE_MAX 32
 

@@ -14,10 +14,12 @@
 #include <cjson/cJSON.h>
 #include <libwebsockets.h>
 #include <math.h>
+#include <netinet/in.h>
 #include <sodium.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 #define API_CHALLENGES 16
 #define API_CHALLENGE_TTL_US (120u*1000000u)

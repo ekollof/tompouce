@@ -2,9 +2,11 @@
 #include "collab_crypto.h"
 #include "collab_lan.h"
 #include <arpa/inet.h>
+#include <netinet/in.h>
 #include <sodium.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 static char node_name[COLLAB_LAN_NAME_MAX+1]="tompouce";

@@ -1161,6 +1161,9 @@ globalThis.__compileSlots = async (slotsJson, bpm = 120, prebake = '', solosOff 
     }
     resetDefaultValues();
     const merged = [];
+    /* sampleCalls resets per slot; keep every slot's maps in slot order so
+       the host sees the same last-wins union the web REPL builds. */
+    const allSampleCalls = [];
     const slotResults = [];
     const tempoBySlot = {};
     const allLocations = [];
@@ -1205,6 +1208,7 @@ globalThis.__compileSlots = async (slotsJson, bpm = 120, prebake = '', solosOff 
         error = String((e && e.message) || e);
         tempo = undefined;
       }
+      allSampleCalls.push(...sampleCalls);
       slotResults.push({ id: slot.id, ok, error, voices, locationsBase });
     }
     const isSolo = ([bid]) => {
@@ -1223,8 +1227,8 @@ globalThis.__compileSlots = async (slotsJson, bpm = 120, prebake = '', solosOff 
     selected = __observeBranch(whole, pattern);
     source = slots.map(slot => slot.code).join('\n');
     locations = allLocations;
-    if (pianoUsed) sampleCalls.unshift(['https://raw.githubusercontent.com/felixroos/dough-samples/main/piano.json']);
-    return JSON.stringify({ samples: sampleCalls, locations, visuals, visualSites, voices: Math.max(1, merged.length), csound: csoundUsed ? orchestraCalls : null, sliders: liveSliderReaders.size, slots: slotResults, tempoBySlot });
+    if (pianoUsed) allSampleCalls.unshift(['https://raw.githubusercontent.com/felixroos/dough-samples/main/piano.json']);
+    return JSON.stringify({ samples: allSampleCalls, locations, visuals, visualSites, voices: Math.max(1, merged.length), csound: csoundUsed ? orchestraCalls : null, sliders: liveSliderReaders.size, slots: slotResults, tempoBySlot });
   } finally {
     sliderSourceBase = sliderSourceLength = 0;
     Math.random = origRandom;

@@ -4,11 +4,13 @@
    content change, fail-closed on missing/invalid/oversize input. Hermetic
    fixtures only; no network, no engine. */
 #include "collab_samples.h"
+#include "websamp.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sodium.h>
+#include <unistd.h>
 static void write_file(const char *path, const char *text) {
     FILE *f=fopen(path,"wb");
     assert(f!=NULL);
@@ -20,6 +22,16 @@ static void write_bytes(const char *path, size_t n, char fill) {
     size_t i;
     assert(f!=NULL);
     for (i=0;i<n;i++) fputc(fill,f);
+    assert(fclose(f)==0);
+}
+static void write_wav(const char *path) {
+    static const unsigned char wav[]={
+        'R','I','F','F',44,0,0,0,'W','A','V','E','f','m','t',' ',
+        16,0,0,0,1,0,1,0,68,172,0,0,136,88,1,0,2,0,16,0,
+        'd','a','t','a',8,0,0,0,0,32,0,192,0,16,0,48};
+    FILE *f=fopen(path,"wb");
+    assert(f!=NULL);
+    assert(fwrite(wav,1,sizeof(wav),f)==sizeof(wav));
     assert(fclose(f)==0);
 }
 /* Small lock-shaped fixtures (same schema as the scripts lock files). */
@@ -423,6 +435,49 @@ int main(void) {
         assert(r==0);
         assert(remove(gpath)==0);
         printf("sample manifest verify ok\n");
+    }
+    /* Explicit sample snapshot for the producer side of §11.2: only
+       entries with a present, magic-checked cache file are included. */
+    {
+        char home[]="/tmp/tompouce-manifest-home-XXXXXX";
+        char cache[512], web[512], tompouce[512], dotcache[512];
+        char *old_home=getenv("HOME")?strdup(getenv("HOME")):NULL;
+        const char *url="https://example.invalid/manifest0.wav";
+        CsManifestEntry entries[4];
+        uint8_t digest[32];
+        uint64_t size=0;
+        int n;
+        assert(mkdtemp(home)!=NULL);
+        assert(setenv("HOME",home,1)==0);
+        assert(websamp_cache_path_for_url(url,cache,sizeof(cache))==1);
+        write_wav(cache);
+        websamp_load_arguments(
+            "[[{\"bd\":\"https://example.invalid/manifest0.wav\"}]]");
+        n=websamp_manifest_entries(entries,4);
+        assert(n==1);
+        assert(!strcmp(entries[0].name,"bd") && entries[0].idx==0);
+        assert(!strcmp(entries[0].url,url));
+        assert(cs_manifest_hash_file(cache,digest,&size)==1);
+        assert(entries[0].size==size);
+        assert(!memcmp(entries[0].sha256,digest,32));
+        assert(websamp_manifest_entries(entries,0)==-1);
+        websamp_load_arguments(
+            "[[{\"bd\":\"https://example.invalid/missing.wav\"}]]");
+        assert(websamp_manifest_entries(entries,4)==0);
+        if (old_home) assert(setenv("HOME",old_home,1)==0);
+        else assert(unsetenv("HOME")==0);
+        free(old_home);
+        assert(snprintf(web,sizeof(web),"%s/.cache/tompouce/web",home)<
+            (int)sizeof(web));
+        assert(snprintf(tompouce,sizeof(tompouce),"%s/.cache/tompouce",
+            home)<(int)sizeof(tompouce));
+        assert(snprintf(dotcache,sizeof(dotcache),"%s/.cache",home)<
+            (int)sizeof(dotcache));
+        remove(cache);
+        rmdir(web);
+        rmdir(tompouce);
+        rmdir(dotcache);
+        rmdir(home);
     }
     remove(banks);
     remove(gm);

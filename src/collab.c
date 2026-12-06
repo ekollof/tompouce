@@ -1592,6 +1592,7 @@ static JsProgram *collab_room_compile(JsProfile profile, JsProgram *previous,
 }
 /* Defined with the sample-manifest store below; called here. */
 static void collab_samples_prefetch_hook(void);
+static void collab_samples_publish_loaded(void);
 static void collab_samples_forget_member(uint32_t member);
 int collab_room_apply(double at_cycle, unsigned eval_seq, char *err,
     size_t errlen) {
@@ -1645,6 +1646,7 @@ int collab_room_apply(double at_cycle, unsigned eval_seq, char *err,
         collab_room_fail(err,errlen,"no live track to stage into");
         return 0;
     }
+    collab_samples_publish_loaded();
     return 1;
 }
 /* --- room session flow (M2, sections 7.3, 10.3, 14.5, 14.7) --- */
@@ -4039,6 +4041,45 @@ int collab_samples_publish(const CsManifestEntry *entries, size_t n) {
     collab_own_manifest_n=n;
     collab_have_own_manifest=1;
     return 1;
+}
+/* Field-wise: CsManifestEntry has padding that struct assignment does
+   not guarantee to copy, so memcmp could report a phantom change. */
+static int collab_samples_same_entries(const CsManifestEntry *a, size_t an,
+    const CsManifestEntry *b, size_t bn) {
+    size_t i;
+    if (an!=bn) return 0;
+    for (i=0;i<an;i++) {
+        if (a[i].idx!=b[i].idx || a[i].size!=b[i].size ||
+            strcmp(a[i].name,b[i].name) || strcmp(a[i].url,b[i].url) ||
+            memcmp(a[i].sha256,b[i].sha256,sizeof(a[i].sha256)))
+            return 0;
+    }
+    return 1;
+}
+/* Publish the explicit sample files this client actually loaded for the
+   current composite. Runs after a room eval stages, off the audio
+   callback; the snapshot only includes files already in the web cache,
+   so it never downloads. Unchanged snapshots stay quiet (sealed messages
+   are rate-limited); an empty snapshot clears an older announcement. */
+static void collab_samples_publish_loaded(void) {
+    CsManifestEntry *entries;
+    int n;
+    if (!collab_transport || !collab_joined_flag || !collab_have_keys ||
+        !collab_have_roomkey)
+        return;
+    entries=malloc(CS_MANIFEST_MAX_ENTRIES*sizeof(*entries));
+    if (!entries) return;
+    n=websamp_manifest_entries(entries,CS_MANIFEST_MAX_ENTRIES);
+    if (n<0) {
+        log_console("Jam: samples: manifest exceeds %d entries; not published",
+            CS_MANIFEST_MAX_ENTRIES);
+    } else if ((n>0 || collab_have_own_manifest) &&
+            !(collab_have_own_manifest &&
+              collab_samples_same_entries(entries,(size_t)n,
+                  collab_own_manifest,collab_own_manifest_n))) {
+        (void)collab_samples_publish(entries,(size_t)n);
+    }
+    free(entries);
 }
 /* Store one member's file manifest; repeats with identical bytes stay
    quiet, first arrivals and changes log the entry count. */

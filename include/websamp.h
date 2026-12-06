@@ -1,5 +1,6 @@
 #ifndef WEBSAMP_H
 #define WEBSAMP_H
+#include "collab_samples.h"
 #include "sounds.h"
 
 /* Remote sample maps from Strudel samples(...).
@@ -45,6 +46,12 @@ int websamp_cached_path(const char *url, char *out, size_t cap);
 int websamp_cache_path_for_url(const char *url, char *out, size_t cap);
 /* Cumulative prefetch counters for trace proof (calls, successes). */
 void websamp_prefetch_stats(int *calls, int *ok);
+/* Snapshot the explicit sample slots loaded by the last code evaluation
+   for the room manifest (§11.2): each ready (name, idx) whose URL has a
+   present, magic-checked cache file, with its URL, SHA-256 and size.
+   No network or downloads; unloaded entries are omitted. Returns the
+   number written, or -1 when cap is too small or allocation fails. */
+int websamp_manifest_entries(CsManifestEntry *out, size_t cap);
 
 /* Test helpers. github spec includes the "github:" prefix.
    as_json appends strudel.json; otherwise the URL is a directory.

@@ -2098,6 +2098,84 @@ int main(void) {
             "matching bytes verify clean");
         msg=RAW_EXPECT(&bob,"ack",10000);
         cJSON_Delete(msg);
+        /* Producer side of §11.2: the real client publishes the sample
+           files it actually loaded. Alice registers the cached mm map
+           and her staged eval must seal that manifest to the room. */
+        {
+            char sample_code[256];
+            uint64_t before_seq=collab_last_eval_seq();
+            int found=0;
+            /* Keep slot 0's pattern (note 62 + slider) intact: later
+               sections rely on its 293 Hz events. */
+            CHECK(snprintf(sample_code,sizeof(sample_code),
+                "samples({ mm: '%s' });\n"
+                "$: note(62).s('sine').gain(slider(.5,0,1,.1))",
+                mm_url)<(int)sizeof(sample_code),"sample code fits");
+            CHECK(collab_eval_send(0,sample_code,err,sizeof(err)),err);
+            for (tries=0;tries<50 &&
+                    collab_last_eval_seq()==before_seq;tries++)
+                CHECK(collab_poll(2000)>=0,"producer eval poll");
+            CHECK(collab_last_eval_seq()!=before_seq,
+                "producer eval applied");
+            for (tries=0;tries<100 && !found;tries++) {
+                const cJSON *type, *from, *enc_item;
+                uint8_t *raw=NULL, *plain=NULL;
+                size_t rawlen=0, plainlen=0, b64len;
+                cJSON *fr=raw_recv(&bob,1000);
+                if (!fr) continue;
+                type=cJSON_GetObjectItemCaseSensitive(fr,"t");
+                if (!cJSON_IsString(type) ||
+                    strcmp(type->valuestring,"sealed_msg")) {
+                    cJSON_Delete(fr);
+                    continue;
+                }
+                from=cJSON_GetObjectItemCaseSensitive(fr,"from");
+                enc_item=cJSON_GetObjectItemCaseSensitive(fr,"enc");
+                CHECK(cJSON_IsNumber(from) &&
+                    (uint32_t)from->valuedouble==1 &&
+                    cJSON_IsString(enc_item) && enc_item->valuestring,
+                    "producer manifest frame");
+                b64len=strlen(enc_item->valuestring);
+                raw=malloc(b64len*3/4+4);
+                CHECK(raw!=NULL,"producer raw alloc");
+                CHECK(cp_b64_decode(enc_item->valuestring,raw,
+                    b64len*3/4+4,&rawlen),"producer b64");
+                if (ccr_open_ctrl_typed(bob_sub,TEST_ROOM,0,
+                        CCR_CTRL_MANIFEST,0,alice_pk,raw,rawlen,&plain,
+                        &plainlen,NULL,NULL,NULL)==1) {
+                    cJSON *rec=cJSON_ParseWithLength(
+                        (const char *)plain,plainlen);
+                    const cJSON *entries=cJSON_IsObject(rec)?
+                        cJSON_GetObjectItemCaseSensitive(rec,"entries"):NULL;
+                    const cJSON *entry=NULL;
+                    cJSON_ArrayForEach(entry,entries) {
+                        const cJSON *name=cJSON_GetObjectItemCaseSensitive(
+                            entry,"name");
+                        const cJSON *idx=cJSON_GetObjectItemCaseSensitive(
+                            entry,"idx");
+                        const cJSON *url=cJSON_GetObjectItemCaseSensitive(
+                            entry,"url");
+                        const cJSON *sha=cJSON_GetObjectItemCaseSensitive(
+                            entry,"sha256");
+                        if (cJSON_IsString(name) &&
+                            !strcmp(name->valuestring,"mm") &&
+                            cJSON_IsNumber(idx) && idx->valuedouble==0 &&
+                            cJSON_IsString(url) &&
+                            !strcmp(url->valuestring,mm_url) &&
+                            cJSON_IsString(sha) &&
+                            strlen(sha->valuestring)==64)
+                            found=1;
+                    }
+                    cJSON_Delete(rec);
+                }
+                sodium_memzero(plain,plainlen);
+                free(plain);
+                free(raw);
+                cJSON_Delete(fr);
+            }
+            CHECK(found,"alice publishes her loaded sample manifest");
+            fprintf(stderr,"flow: producer manifest ok\n");
+        }
         /* Flip one byte: the next hook run records (2,"mm",0). */
         wf=fopen(cache_path,"r+b");
         CHECK(wf!=NULL,"cache reopen");

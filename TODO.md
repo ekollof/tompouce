@@ -1551,8 +1551,8 @@ green, docs updated. Milestones map to brief §19 phases.
 
 ### M5 — Samples and sharing (later, brief Phase 4)
 
-- [ ] Bank-set digest, sealed manifest exchange, SHA-256 verification,
-      `websamp_prefetch()`, mismatch warnings. (doing: `cs_bank_digest()`
+- [x] Bank-set digest, sealed manifest exchange, SHA-256 verification,
+      `websamp_prefetch()`, mismatch warnings. (done: `cs_bank_digest()`
       canonical lock-file SHA-256 plus installer lock-file copy landed
       with `test_collab_samples`; `cs_manifest_build()` sealed-manifest
       record plus `cs_manifest_parse/hash/check` landed with round-trip,
@@ -1573,10 +1573,13 @@ green, docs updated. Milestones map to brief §19 phases.
       matching-check recovery) surfaced in the status bar
       (`⚠samples`) and `/collab status` (per-member bank verdicts,
       prefetch counters, entry list) landed with `test_collab_flow`
-      match/flip/clear lifecycle coverage. Remaining:
-      `collab_samples_publish()` has no production caller, so real clients
-      never publish a file manifest; the tests inject `cs_manifest_build()`
-      directly).
+      match/flip/clear lifecycle coverage. The producer is wired: after
+      each staged room eval `collab_samples_publish_loaded()` snapshots
+      the explicit sample slots through `websamp_manifest_entries()`
+      (cached files only), publishes only when the snapshot changes, and
+      `test_collab_flow` proves Alice's sealed manifest reaches Bob.
+      `__compileSlots` now accumulates sample maps from every slot
+      instead of keeping only the last slot's).
 - [ ] Optional user-sound sharing through the director blob store as
       ciphertext, self-hosted only (D6). (doing: `user_sounds_slot_count()`
       plus `user_sounds_slot_file()` per-slot resolution landed with

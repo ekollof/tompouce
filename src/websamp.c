@@ -1863,3 +1863,57 @@ void websamp_prefetch_stats(int *calls, int *ok) {
     if (ok) *ok=(int)websamp_prefetch_ok;
     pthread_mutex_unlock(&web_lock);
 }
+
+int websamp_manifest_entries(CsManifestEntry *out, size_t cap) {
+    CsManifestEntry *snapshot;
+    size_t candidates=0, written=0, i;
+    if (!out && cap) return -1;
+    pthread_mutex_lock(&web_lock);
+    for (int n=0;n<web_n;n++)
+        for (int s=0;s<web_names[n].nslots;s++)
+            if (web_names[n].slots[s].ready &&
+                web_names[n].slots[s].url[0])
+                candidates++;
+    if (candidates>cap) {
+        pthread_mutex_unlock(&web_lock);
+        return -1;
+    }
+    snapshot=candidates?calloc(candidates,sizeof(*snapshot)):NULL;
+    if (candidates && !snapshot) {
+        pthread_mutex_unlock(&web_lock);
+        return -1;
+    }
+    i=0;
+    for (int n=0;n<web_n;n++) {
+        WebName *w=&web_names[n];
+        for (int s=0;s<w->nslots;s++) {
+            WebSlot *slot=&w->slots[s];
+            if (!slot->ready || !slot->url[0]) continue;
+            snprintf(snapshot[i].name,sizeof(snapshot[i].name),"%s",
+                w->name);
+            snapshot[i].idx=s;
+            snprintf(snapshot[i].url,sizeof(snapshot[i].url),"%s",
+                slot->url);
+            i++;
+        }
+    }
+    pthread_mutex_unlock(&web_lock);
+    /* Hash outside the table lock: this reads cached files and must not
+       hold up sample lookups or a code reload. */
+    for (i=0;i<candidates;i++) {
+        char path[512];
+        uint8_t digest[32];
+        uint64_t size=0;
+        if (!websamp_cached_path(snapshot[i].url,path,sizeof(path)) ||
+            !cs_manifest_hash_file(path,digest,&size))
+            continue;
+        memcpy(snapshot[i].sha256,digest,sizeof(digest));
+        snapshot[i].size=size;
+        if (written!=i) snapshot[written]=snapshot[i];
+        written++;
+    }
+    if (written && out)
+        memcpy(out,snapshot,written*sizeof(*out));
+    free(snapshot);
+    return (int)written;
+}

@@ -1036,8 +1036,7 @@ These are live views, not static sample-file previews. Comments and strings do n
 create widgets. Widgets scroll with code but are skipped by editing, selection,
 mouse placement and keyboard movement. UTF-8 terminals use 2×4 braille dots per
 cell, with an ASCII fallback. `/inline off` hides them and `/inline on` restores
-them; the preference persists. The bottom mini scope is suppressed while inline
-widgets are present. F12 opens a fullscreen piano roll and master waveform.
+them; the preference persists. F12 opens a fullscreen piano roll and master waveform.
 F12 or Esc returns to the editor; F1 returns and opens keyboard help.
 Ctrl+P controls playback. Other editor input is ignored while fullscreen,
 including pasted text. Supported terminals use Kitty images; other terminals

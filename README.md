@@ -445,10 +445,6 @@ FluidSynth when available, using the installed FluidR3 GM font — set
 Tompouce's selected output backend plays the prepared PCM, and the audio
 callback never loads fonts or calls FluidSynth.
 
-The editor’s bottom mini scope and piano roll can be hidden with F2 →
-`/scope off` (restored with `/scope on`). This preference persists across
-restarts. F12 controls the separate large visualization pane.
-
 Append `._scope()`, `._pianoroll()`, `._punchcard()`, `._spiral()`,
 `._pitchwheel()`, `._spectrum()` or `._wordfall()` to a playing pattern for a visualization
 inline beneath that source line. Adding, moving or changing a view takes effect

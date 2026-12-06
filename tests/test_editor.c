@@ -447,6 +447,9 @@ static void test_commands(void) {
     command_execute("2"); assert(cur_line==1 && cur_col==0);
     command_execute("$"); assert(cur_line==2);
     command_execute("99999"); assert(cur_line==2 && strstr(status_msg,"E16"));
+    input_mode=0; assert(!input_footer_hint()[0]);
+    input_mode=1; assert(strstr(input_footer_hint(),"Enter submits prompt"));
+    input_mode=2; assert(strstr(input_footer_hint(),"Enter runs command"));
     command_prompt_open(); assert(input_mode==2 && !input_buf[0]);
     snprintf(input_buf,sizeof(input_buf),"set no"); input_len=(int)strlen(input_buf);
     assert(command_complete(0) && !strcmp(input_buf,"set nowrap"));
@@ -1052,7 +1055,6 @@ int main(void) {
     assert(inline_rows(6) == 9 && inline_piano_rows() == 4);
     graphics_supported = graphics_disabled = 0;
     assert(!inline_mask(7) && !inline_mask(8) && inline_mask(9) == 1);
-    assert(editor_footer(32) == 0);
     cols = 120; rows = 32; split_ratio = .6;
     editor_wrap = 1; cur_line = 0; cur_col = 0;
     assert(line_screen_rows(0,64) == 5);
@@ -1065,7 +1067,6 @@ int main(void) {
     assert(view_top == 3); // Horizontal-scroll mode uses the same visual layout.
     inline_visuals = 0;
     assert(line_screen_rows(0,64) == 1);
-    assert(editor_footer(32) == 2);
     inline_visuals = 1;
     unsigned char dots[4][240] = {{0}};
     for (int x = 0; x < 2; x++) for (int y = 0; y < 4; y++) inline_dot(dots,x,y,1,4);

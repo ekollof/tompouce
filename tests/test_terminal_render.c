@@ -153,6 +153,15 @@ static void state_text(char *out, size_t size) {
     out[at]=0;
 }
 
+static void input_footer_text(char *out, size_t size) {
+    size_t at=0;
+    for (int c=0;c<cols && at+1<size;c++) {
+        terminal_cell cell; terminal_move(rows-1,c); assert(terminal_cell_at(&cell)==0);
+        out[at++]=cell.nchars && cell.wchars[0]<128?(char)cell.wchars[0]:' ';
+    }
+    out[at]=0;
+}
+
 static void check_state_modes(void) {
     replace_code_with("note('c4').gain(0)");
     char *code=editor_flatten(); assert(code && current_code_set(code)); free(code);
@@ -171,6 +180,15 @@ static void check_state_modes(void) {
     assert(strstr(text,"mode=COMMAND"));
     input_buf[0]=0; input_len=0; draw_input();
     terminal_cell prompt; terminal_move(rows-2,0); assert(terminal_cell_at(&prompt)==0 && prompt.wchars[0]==':');
+    input_footer_text(text,sizeof(text));
+    assert(strstr(text,"Enter runs command"));
+    input_mode=1; draw_input();
+    input_footer_text(text,sizeof(text));
+    assert(strstr(text,"Enter submits prompt"));
+    input_mode=0; draw_input();
+    input_footer_text(text,sizeof(text));
+    assert(strspn(text," ")==strlen(text));
+    input_mode=2; draw_input();
     snprintf(input_buf,sizeof(input_buf),"%s","e My café.json"); input_len=(int)strlen(input_buf); draw_input();
     terminal_move(rows-2,0); assert(terminal_cell_at(&prompt)==0 && prompt.wchars[0]==':');
     memset(input_buf,'x',sizeof(input_buf)-1); input_buf[sizeof(input_buf)-1]=0;
@@ -456,7 +474,7 @@ int main(void) {
     replace_code_with("  const melody = note(\"c4 e4 g4 b4 c5 e5 g5 b5\").gain(.5)\n  note(\"unfinished\n  const amount = 0.5");
     cols = 80; rows = 24; split_ratio = .6;
     cur_line = cur_col = view_top = view_col = 0;
-    editor_scope = 0; inline_visuals = 0; editor_wrap = 1;
+    inline_visuals = 0; editor_wrap = 1;
     draw_code();
     int row = 2, pane = 48;
     for (int line = 0; line < code_line_count; line++) {

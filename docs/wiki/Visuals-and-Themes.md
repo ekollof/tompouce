@@ -21,7 +21,7 @@ Widgets scroll with source and do not become editable text. Current layout limit
 
 Kitty-capable terminals get pixel graphics after successful capability detection. Other terminals, including direct tmux/screen sessions, retain braille. Select `/graphics braille` or restore `/graphics auto` through F2.
 
-`/inline off` hides inline widgets; `/inline on` restores them. `/scope off` controls the bottom mini display separately. F12 toggles the independent large text visualization pane. These controls are distinct.
+`/inline off` hides inline widgets; `/inline on` restores them. F12 toggles the independent large text visualization pane.
 
 ## Live themes
 

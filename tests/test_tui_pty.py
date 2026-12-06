@@ -411,9 +411,6 @@ def check(name, code, keys=b"", expected=None, vi=False, stop_signal=None, obser
             if command_files and saved_file!='Existing.json':
                 with open(root+'/Existing.json') as file:
                     assert json.load(file)['code']=='note(72).gain(0)'
-            if name == 'disable editor scope':
-                with open(root + '/' + application + '/config.json') as file:
-                    assert json.load(file)['editor_scope'] is False
             if mouse_pixels and mouse:
                 assert re.search(rb'\x1b\[\?1002;1016h', output), (name, 'pixel mouse mode not enabled')
                 assert not mouse_modes().get(1016), (name, 'pixel mouse mode survived exit')
@@ -611,7 +608,6 @@ check("invalid mouse report", "one", b"\x1b[<999999999999999999999999;7;3M", "on
 check("shift selection", "one\ntwo", b"\x1b[1;2B\x1b[1;2F\x18", "")
 check("SIGTERM cleanup", "", stop_signal=signal.SIGTERM)
 check("SIGINT cleanup", "", stop_signal=signal.SIGINT)
-check("disable editor scope", "", b'\x1bOQ/scope off\r', expected='', observed=b'editor scope off')
 check("hide console hotkey", 'note(60).gain(0)', b'\x0c',
       expected='note(60).gain(0)', observed=b'console hidden')
 check("restore console hotkey", 'note(60).gain(0)', b'\x0c\x0c',

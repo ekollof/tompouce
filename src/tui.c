@@ -82,6 +82,7 @@ static int vi_mode = 0; /* 0 = insert, 1 = vi-ish normal */
 static int vi_normal = 0;
 static int vi_pending = 0;  /* for dd/yy */
 static void command_prompt_open(void);
+static const char *input_footer_hint(void);
 static int command_path(const char *arg, char *path, size_t capacity);
 static int command_modified(void);
 static void vi_reset(void);
@@ -109,7 +110,6 @@ static int show_state = 0;
 static int show_tracks = 0;
 static int show_roster = 0;
 static int show_viz = 0;
-static int editor_scope = 1;
 static int inline_visuals = 1;
 static unsigned char *inline_lines;
 static int inline_capacity, inline_count;
@@ -1135,8 +1135,6 @@ static void load_editor_config(void) {
         v->valuedouble >= .3 && v->valuedouble <= .85) split_ratio = v->valuedouble;
     v = cJSON_GetObjectItemCaseSensitive(cfg, "wrap");
     if (cJSON_IsBool(v)) editor_wrap = cJSON_IsTrue(v);
-    v = cJSON_GetObjectItemCaseSensitive(cfg, "editor_scope");
-    if (cJSON_IsBool(v)) editor_scope = cJSON_IsTrue(v);
     v = cJSON_GetObjectItemCaseSensitive(cfg, "inline_visuals");
     if (cJSON_IsBool(v)) inline_visuals = cJSON_IsTrue(v);
     v = cJSON_GetObjectItemCaseSensitive(cfg, "kitty_graphics");
@@ -1173,7 +1171,6 @@ static void save_editor_config(void) {
     cJSON_DeleteItemFromObject(cfg, "wrap");
     cJSON_AddBoolToObject(cfg, "wrap", editor_wrap ? 1 : 0);
     cJSON_DeleteItemFromObject(cfg, "editor_scope");
-    cJSON_AddBoolToObject(cfg, "editor_scope", editor_scope ? 1 : 0);
     cJSON_DeleteItemFromObject(cfg, "inline_visuals");
     cJSON_AddBoolToObject(cfg, "inline_visuals", inline_visuals ? 1 : 0);
     cJSON_DeleteItemFromObject(cfg, "kitty_graphics");
@@ -1661,10 +1658,6 @@ static int inline_rows(int line) {
     for (int kind=1;kind<=VISUAL_KINDS;kind++) if (mask&(1<<(kind-1)))
         rows+=kind==VISUAL_SCOPE?4:inline_piano_rows()+1;
     return rows;
-}
-
-static int editor_footer(int height) {
-    return editor_scope && height >= 14 && !(inline_visuals && inline_count) ? 2 : 0;
 }
 
 /* Span covering byte i, if the parser produced one. */
@@ -2561,8 +2554,6 @@ static void recheck_patterns(void) {
 }
 
 
-static int scope_level(double v);
-
 /* Slider index in source order. Cursor inside slider(...) wins;
    otherwise the first slider on the line. -1 when the line has none. */
 static char *slider_document;
@@ -2824,56 +2815,6 @@ static void output_volume_nudge(int direction) {
     double value=round(audio_get_output_gain()*100)+direction;
     audio_set_output_gain(fmax(0,fmin(1,value/100)));
     output_volume_status();
-}
-
-/* Recent accepted notes; never parse or evaluate user code on the UI thread. */
-static void draw_line_roll(int row, int c0, int w) {
-    if (w<8) return;
-    int rw=w>240?240:w;
-    char strip[241]; memset(strip,'.',(size_t)rw); strip[rw]=0;
-    NoteHist notes[NOTE_HIST_N];
-    int count=note_hist_copy(notes,NOTE_HIST_N);
-    double now=audio_time_now(),span=audio_sec_per_cycle();
-    if (!isfinite(span) || span<=0) span=2;
-    double from=now-span;
-    for (int i=0;i<count;i++) {
-        if (notes[i].t0>now || notes[i].t0+notes[i].dur<from) continue;
-        int first=(int)(fmax(0,(notes[i].t0-from)/span)*rw);
-        int last=(int)(fmin(1,(notes[i].t0+notes[i].dur-from)/span)*rw);
-        if (last<=first) last=first+1;
-        if (last>rw) last=rw;
-        for (int x=first;x<last && x<rw;x++) strip[x]='#';
-    }
-    terminal_move(row,c0); terminal_write_padded(strip,(unsigned)rw);
-    if (rw<w) blank_inner(row,c0+rw,w-rw);
-}
-
-static void draw_mini_scope(int row, int c0, int w) {
-    if (w < 8) return;
-    int rw = w;
-    if (rw > 240) rw = 240;
-    float sbuf[480];
-    int sn = rw * 2;
-    if (sn > 480) sn = 480;
-    if (sn < 2) sn = 2;
-    audio_scope_copy(sbuf, sn);
-    static const char lvch[] = " .:-=+*#";
-    terminal_move(row, c0);
-    for (int x = 0; x < rw; x++) {
-        int i0 = x * sn / rw;
-        int i1 = (x + 1) * sn / rw;
-        if (i1 <= i0) i1 = i0 + 1;
-        if (i1 > sn) i1 = sn;
-        int hi = 0;
-        for (int i = i0; i < i1; i++) {
-            int l = scope_level(sbuf[i]);
-            if (l > hi) hi = l;
-        }
-        if (hi > 7) hi = 7;
-        char c[2] = { lvch[hi], 0 };
-        terminal_write(c);
-    }
-    if (rw < w) blank_inner(row, c0 + rw, w - rw);
 }
 
 /* One terminal cell contains a 2x4 pixel braille tile. */
@@ -3256,8 +3197,7 @@ static void draw_code(void) {
     terminal_write(pane_focus
         ? (editor_wrap ? " code wrap " : " code scroll ")
         : (editor_wrap ? " code wrap [active] " : " code scroll [active] "));
-    int foot = editor_footer(h);
-    int visible = h - 2 - foot;
+    int visible = h - 2;
     if (visible < 1) visible = 1;
     editor_reveal(visible, w);
     fill_play_mask(audio_time_now());
@@ -3406,10 +3346,6 @@ static void draw_code(void) {
         else acc += nrows;
     }
     for (; screen < visible; screen++) blank_inner(screen + 2, 1, w - 2);
-    if (foot == 2 && w > 4) {
-        draw_line_roll(h - 2, 1, w - 2);
-        draw_mini_scope(h - 1, 1, w - 2);
-    }
     if (!pane_focus && input_mode == 0 && cur_line >= 0 && cur_line < code_line_count) {
         int vrow = 0;
         for (int i = 0; i < cur_line; i++) {
@@ -3426,7 +3362,7 @@ static void draw_code(void) {
         if (editor_wrap && vrow <= INT_MAX - r) vrow += r;
         int cy = vrow - view_top + 2;
         int cx = cell + 6;
-        if (cy >= 2 && cy <= h - 1 - foot && cx >= 6 && cx < w - 2) {
+        if (cy >= 2 && cy <= h - 1 && cx >= 6 && cx < w - 2) {
             const char *s = code_lines[cur_line];
             char glyph[8];
             int glen = 1;
@@ -4601,9 +4537,9 @@ static void draw_state_at(int r0, int c0, int h, int w) {
             "braille";
         state_line(&row,maxrow,c0+1,w-2,"graphics=%s cell=%dx%d target=%s",graphics,graphics_cell_width,
             graphics_cell_height,graphics_supported && !graphics_disabled?"60fps":"20fps UI");
-        state_line(&row,maxrow,c0+1,w-2,"inline=%s lines=%d images=%d/%d footer=%s F12=%s",
+        state_line(&row,maxrow,c0+1,w-2,"inline=%s lines=%d images=%d/%d F12=%s",
             inline_visuals?"on":"off",inline_count,graphics_pending_count,GRAPHICS_IMAGES,
-            editor_scope?"enabled":"off",show_viz?"on":"off");
+            show_viz?"on":"off");
         int realtime=audio_render_realtime();
         state_line(&row,maxrow,c0+1,w-2,"audio=%s %s %.0fk %s xrun=%llu rt=%s",
             audio_is_stream_active()?"up":"down",audio_backend_name(),SR/1000.0,
@@ -5120,14 +5056,6 @@ static void draw_tracks_at(int r0, int c0, int h, int w) {
     }
 }
 
-static int scope_level(double v) {
-    if (v < -1.0) v = -1.0;
-    if (v > 1.0) v = 1.0;
-    int l = (int)((v * 0.5 + 0.5) * 7.999);
-    if (l < 0) l = 0;
-    if (l > 7) l = 7;
-    return l;
-}
 #include "tui_visualizer.h"
 
 static void draw_right_pane(void) {
@@ -5166,6 +5094,18 @@ static int prompt_view_start(void) {
     return start;
 }
 
+static const char *input_footer_hint(void) {
+#ifdef HAVE_COLLAB
+    if (collab_join_prompt_active)
+        return "Join this room? y/Enter = yes, n/Esc = no";
+#endif
+    if (input_mode==2)
+        return "Enter runs command. Tab/Shift+Tab complete. Esc cancels.";
+    if (input_mode)
+        return "Enter submits prompt. Esc cancels.";
+    return "";
+}
+
 static void draw_input(void) {
     char buf[sizeof(input_buf)+8];
     int used;
@@ -5180,12 +5120,7 @@ static void draw_input(void) {
         snprintf(buf,sizeof(buf),vi_mode?"Type code. :commands F2=AI prompt F1=help F6=sounds/prebakes.":"Type code. F2=prompt (/companion) F1=help F4=state F6=sounds/prebakes.");
     used=draw_text(rows-2,0,buf,cols,0);
     if (used<cols) blank_inner(rows-2,used,cols-used);
-#ifdef HAVE_COLLAB
-    if (collab_join_prompt_active)
-        snprintf(buf,sizeof(buf),"Join this room? y/Enter = yes, n/Esc = no");
-    else
-#endif
-        snprintf(buf,sizeof(buf),input_mode==2?"Enter runs command. Tab/Shift+Tab complete. Esc cancels.":"Enter submits prompt. Esc cancels.");
+    snprintf(buf,sizeof(buf),"%s",input_footer_hint());
     used=draw_text(rows-1,0,buf,cols,0);
     if (used<cols) blank_inner(rows-1,used,cols-used);
 }
@@ -6467,7 +6402,7 @@ static void do_command_or_ai(const char *text) {
             CMD_REFERENCE, CMD_BPM, CMD_VOLUME, CMD_TUTOR, CMD_PLAY,
             CMD_STOP, CMD_COMPANION, CMD_HYDRA, CMD_CLEAR, CMD_RESCAN,
             CMD_SAVE, CMD_LOAD, CMD_SONG, CMD_INLINE, CMD_GRAPHICS,
-            CMD_THEME, CMD_SCOPE, CMD_WRAP, CMD_COLLAB, CMD_NICK, CMD_JOIN
+            CMD_THEME, CMD_WRAP, CMD_COLLAB, CMD_NICK, CMD_JOIN
         };
         static const struct { const char *name; int command; } command_names[] = {
             {"reference",CMD_REFERENCE}, {"bpm",CMD_BPM},
@@ -6477,7 +6412,7 @@ static void do_command_or_ai(const char *text) {
             {"clear",CMD_CLEAR}, {"rescan",CMD_RESCAN}, {"save",CMD_SAVE},
             {"load",CMD_LOAD}, {"song",CMD_SONG}, {"inline",CMD_INLINE},
             {"graphics",CMD_GRAPHICS}, {"theme",CMD_THEME},
-            {"scope",CMD_SCOPE}, {"wrap",CMD_WRAP}, {"collab",CMD_COLLAB},
+            {"wrap",CMD_WRAP}, {"collab",CMD_COLLAB},
             {"nick",CMD_NICK}, {"join",CMD_JOIN}
         };
         int command = -1;
@@ -6624,16 +6559,6 @@ static void do_command_or_ai(const char *text) {
             if (mode<0) { log_console("theme off|omarchy|pywal|auto"); return; }
             theme_mode=mode; theme_poll(1); save_editor_config();
             snprintf(status_msg,sizeof(status_msg),"theme %s",theme_modes[mode]);
-            break;
-        }
-        case CMD_SCOPE: {
-            char *a = strtok_r(NULL, " \t", &save);
-            if (!a) editor_scope = !editor_scope;
-            else if (!strcmp(a,"on")) editor_scope = 1;
-            else if (!strcmp(a,"off")) editor_scope = 0;
-            else { log_console("scope on|off"); return; }
-            save_editor_config();
-            snprintf(status_msg,sizeof(status_msg),"editor scope %s",editor_scope ? "on" : "off");
             break;
         }
         case CMD_WRAP: {
@@ -6952,7 +6877,8 @@ static void read_mouse(void) {
             return;
         }
     }
-    int visible = h - 2 - editor_footer(h);
+    int visible = h - 2;
+    if (visible < 1) visible = 1;
     if (pane_focus || mouse_y < 2 || mouse_y >= 2 + visible) return;
     int line = -1, sub = 0;
     int vtarget = view_top + mouse_y - 2;
@@ -7756,11 +7682,10 @@ void tui_run(void) {
                 continue;
             }
             {
-                int mid, h, w, sh, th, foot, page;
+                int mid, h, w, sh, th, page;
                 right_geom(&mid, &h, &w, &sh, &th);
                 (void)mid; (void)w; (void)sh; (void)th;
-                foot = editor_footer(h);
-                page = h - 2 - foot;
+                page = h - 2;
                 if (page < 1) page = 1;
                 editor_move_rows(ch == (int)NCKEY_PGDOWN ? page : -page);
             }

@@ -75,7 +75,9 @@ band; the guest runs `/collab join <link>`. The link uses plaintext `ws://`
 on the LAN. Discovery uses mDNS first and a UDP fallback; dual-stack
 announcements with the same fingerprint and port are flattened to one
 node. It never carries room keys or invite secrets. Public lobbies are
-plaintext.
+plaintext. For a repeatable three-host check, use
+[`scripts/collab-lan-tmux-qa.py`](../scripts/collab-lan-tmux-qa.py) and see
+[`docs/collab-lan-testing.md`](collab-lan-testing.md).
 
 **Resync.** If a slot's shared document exceeds its 50 ms CRDT budget,
 the client quarantines that slot, shows `⚠resync` in the status line and

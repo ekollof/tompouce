@@ -207,6 +207,7 @@ still being built. The wiki page below has the current list.
 
 - [`docs/wiki/Home.md`](docs/wiki/Home.md) — project handbook: installation, live coding, sounds, visuals, integrations, development and troubleshooting
 - [`docs/wiki/Collaborative-Jamming.md`](docs/wiki/Collaborative-Jamming.md) — Jam mode: playing together, the Bakery server, LAN discovery and current build status (experimental)
+- [`docs/collab-lan-testing.md`](docs/collab-lan-testing.md) — reproducible three-host tmux LAN QA harness
 - [`docs/wiki/Learn-Strudel.md`](docs/wiki/Learn-Strudel.md) — official Strudel workshops, reference pages and learning resources
 - [GitHub Discussions](https://github.com/ekollof/tompouce/discussions) — questions, ideas and musical showcases
 - [Strudeltutor](#learn-with-strudeltutor) — interactive lessons, exercises and hints inside Tompouce

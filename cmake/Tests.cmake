@@ -60,6 +60,10 @@ if(WITH_COLLAB)
     tompouce_test(collab_flow)
     tompouce_test(collab_lan)
     set_tests_properties(collab_lan PROPERTIES RUN_SERIAL TRUE TIMEOUT 30)
+    add_test(NAME collab_lan_tmux_qa_script COMMAND "${Python3_EXECUTABLE}"
+        tests/test_collab_lan_tmux_qa.py)
+    set_tests_properties(collab_lan_tmux_qa_script PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 30)
     if(TARGET tompouce-director)
         tompouce_test(collab_lan_join)
         target_link_libraries(test_collab_lan_join PRIVATE

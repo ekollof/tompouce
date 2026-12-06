@@ -595,7 +595,9 @@ Tompouce starts `tompouce-director` on a free LAN port, connects to it and
 hosts a private room. The sidecar is advertised through the same discovery
 paths below, invite links use the host's LAN address, and `/collab leave`
 or TUI shutdown stops it. Source builds need `-DWITH_DIRECTOR=ON`; the
-normal installer includes the sidecar.
+normal installer includes the sidecar. A reproducible three-host tmux workflow
+is available in `scripts/collab-lan-tmux-qa.py`; see
+`docs/collab-lan-testing.md`.
 
 To run the director manually, it advertises itself over mDNS
 (`_tompouce-collab._tcp.local`) and answers a bounded UDP broadcast fallback

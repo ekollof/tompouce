@@ -120,6 +120,12 @@ Discovery never carries room keys or invite secrets. Use a trusted network:
 public lobbies and LAN control traffic are plaintext, while private-room
 content remains end-to-end encrypted.
 
+For a repeatable three-host timing and synchronization run, use
+[`scripts/collab-lan-tmux-qa.py`](../../scripts/collab-lan-tmux-qa.py).
+It creates isolated worktrees and tmux sessions, runs `/collab host --local`,
+joins two guests, checks clock/eval synchronization and verifies cleanup. See
+[the LAN testing guide](../collab-lan-testing.md).
+
 ## Clock and collaborators
 
 `/collab status` reports clock epsilon, drift, maximum delay and the audio fit.

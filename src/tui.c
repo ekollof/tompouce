@@ -5749,7 +5749,7 @@ static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
     if (!sub) {
-        log_console("usage: /collab status|scan [node]|join <link>|host [--local] [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate|save <path>");
+        log_console("usage: /collab status|scan [node]|join <link>|host [--local] [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|share|unshare|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate|save <path>");
         return;
     }
     if (!strcmp(sub,"save")) {
@@ -6024,6 +6024,37 @@ static void collab_command(char *save) {
         else
             snprintf(status_msg,sizeof(status_msg),"%sed %s %s",sub,capname,
                 stored);
+        return;
+    }
+    if (!strcmp(sub,"share") || !strcmp(sub,"unshare")) {
+        char *name=strtok_r(NULL," \t",&save);
+        int on=!strcmp(sub,"share");
+        if (!name) {
+            char names[16][64];
+            int n=collab_sample_share_list(names,16), i;
+            if (!collab_joined()) {
+                log_console("join a room first");
+                return;
+            }
+            if (!n)
+                log_console("no shared sounds; /collab share <sound>");
+            for (i=0;i<n;i++) log_console("sharing %s",names[i]);
+            return;
+        }
+        if (strtok_r(NULL," \t",&save)) {
+            log_console("usage: /collab %s <sound>",sub);
+            return;
+        }
+        if (!collab_joined()) {
+            log_console("join a room first");
+            return;
+        }
+        if (!collab_sample_share(name,on)) {
+            log_console("%s failed for %s",sub,name);
+            return;
+        }
+        snprintf(status_msg,sizeof(status_msg),"%s %s",
+            on?"sharing":"not sharing",name);
         return;
     }
     if (!strcmp(sub,"tempo")) {
@@ -6417,7 +6448,7 @@ static void collab_command(char *save) {
         else log_console("lock failed: %s",err[0]?err:"no reason");
         return;
     }
-    log_console("usage: /collab status|scan [node]|join <link>|host [--local] [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
+    log_console("usage: /collab status|scan [node]|join <link>|host [--local] [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|share|unshare|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
 }
 #endif
 

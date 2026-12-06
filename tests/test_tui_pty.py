@@ -638,6 +638,10 @@ check("managed local director invite copy", "", [
       b"\x1b[57441u\x1b[57442u\x1b[57443u", .2, b"c",
       ], observed=b"Invite copied to clipboard", clipboard=True,
       stop_signal=signal.SIGTERM)
+check("managed local director sound share", "", [
+      (b"\x1bOQ/collab host --local\r", b"hosting", 30),
+      (b"\x1bOQ/collab share fixture\r", b"sharing fixture"),
+      ], observed=b"sharing fixture", stop_signal=signal.SIGTERM)
 check("hide console hotkey", 'note(60).gain(0)', b'\x0c',
       expected='note(60).gain(0)', observed=b'console hidden')
 check("restore console hotkey", 'note(60).gain(0)', b'\x0c\x0c',

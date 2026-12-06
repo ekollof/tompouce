@@ -1887,6 +1887,7 @@ row is under `/collab` unless the row says otherwise.
 | `/collab quantum <live\|1/4\|1/2\|1\|2\|4\|8>` | Room quantum (owner only). Default `live`, like a local Alt+Enter (§8.7). |
 | `/collab latency [±ms\|auto]` | Show or trim `L_user`. `auto` resets to the backend-reported latency. |
 | `/collab allow <osc\|midi\|lv2\|samples> <target>` or `/collab allow <csound\|hydra>` / `/collab deny …` | Consent gates (§13.2). `samples` takes an exact hostname. `csound` and `hydra` take no target. `hydra` is a per-user display choice (local slots only vs rendering remote slots in your browser), never a room setting. Named outputs stay denied. |
+| `/collab share <sound>` / `/collab unshare <sound>` | Per-room explicit opt-in to upload imported user-sound slots as sealed subkey-3 blobs and publish their sealed manifest map (§11.2, D6). The public instance keeps the blob store off, so uploads there fail closed; a peer fetches, decrypts, verifies and imports the next slot. |
 | `/collab kick\|ban <name>` / `/collab lock [on\|off]` | Owner moderation. `kick` and `ban` **always rotate the room key** (§14.6). |
 | `/collab start` / `/collab stop` | Room transport (owner only). |
 | `/collab status` | Prints room, members, RTT, `θ`, `ε` and drift to the console. |

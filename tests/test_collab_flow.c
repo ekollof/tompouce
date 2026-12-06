@@ -794,15 +794,20 @@ done:
 }
 /* Raw HTTP PUT against the director blob endpoint as Bob (bearer is
    his resume token). Returns the HTTP status, or -1 on transport
-   failure. Mirrors the URL derivation the client will use. */
+   failure. Mirrors the URL derivation and subkey-3 sealing the client
+   uses; the director only ever sees ciphertext. */
 static long bob_blob_put(const char *ws_url, const char *resume_b64,
     const char *blob_id, const uint8_t *data, size_t len) {
-    char url[256], auth[192];
+    char url[256], auth[192], ad[128];
+    uint8_t key[32], *sealed=NULL;
+    unsigned long long sealedlen=0;
+    size_t sealed_size;
     const char *rest;
     size_t hostlen;
     CURL *h;
     struct curl_slist *hdrs=NULL;
     long code=-1;
+    int adlen;
     if (!strncmp(ws_url,"ws://",5)) rest=ws_url+5;
     else if (!strncmp(ws_url,"wss://",6)) rest=ws_url+6;
     else return -1;
@@ -818,12 +823,30 @@ static long bob_blob_put(const char *ws_url, const char *resume_b64,
                 (int)hostlen,rest,blob_id,TEST_ROOM);
         if (w<0 || (size_t)w>=sizeof(url)) return -1;
     }
+    ccr_subkey(room_key,3,key);
+    adlen=snprintf(ad,sizeof(ad),"tpc-blob-v1%c%s%c%s",0,TEST_ROOM,0,
+        blob_id);
+    if (adlen<=0 || (size_t)adlen>=sizeof(ad)) return -1;
+    sealed_size=24+len+16;
+    sealed=malloc(sealed_size);
+    if (!sealed) return -1;
+    randombytes_buf(sealed,24);
+    if (crypto_aead_xchacha20poly1305_ietf_encrypt(sealed+24,&sealedlen,
+            data,len,(const unsigned char *)ad,(unsigned long long)adlen,
+            NULL,sealed,key)) {
+        free(sealed);
+        return -1;
+    }
     h=curl_easy_init();
-    if (!h) return -1;
+    if (!h) {
+        free(sealed);
+        return -1;
+    }
     snprintf(auth,sizeof(auth),"Authorization: Bearer %s",resume_b64);
     hdrs=curl_slist_append(NULL,auth);
     if (!hdrs) {
         curl_easy_cleanup(h);
+        free(sealed);
         return -1;
     }
     curl_easy_setopt(h,CURLOPT_URL,url);
@@ -832,13 +855,16 @@ static long bob_blob_put(const char *ws_url, const char *resume_b64,
     curl_easy_setopt(h,CURLOPT_CONNECTTIMEOUT,5L);
     curl_easy_setopt(h,CURLOPT_NOSIGNAL,1L);
     curl_easy_setopt(h,CURLOPT_CUSTOMREQUEST,"PUT");
-    curl_easy_setopt(h,CURLOPT_POSTFIELDS,data);
-    curl_easy_setopt(h,CURLOPT_POSTFIELDSIZE,(long)len);
+    curl_easy_setopt(h,CURLOPT_POSTFIELDS,sealed);
+    curl_easy_setopt(h,CURLOPT_POSTFIELDSIZE,(long)(24+sealedlen));
     curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,discard_write);
     if (curl_easy_perform(h)==CURLE_OK)
         curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&code);
     curl_slist_free_all(hdrs);
     curl_easy_cleanup(h);
+    sodium_memzero(sealed,sealed_size);
+    free(sealed);
+    sodium_memzero(key,sizeof(key));
     return code;
 }
 int main(void) {
@@ -876,6 +902,8 @@ int main(void) {
     test_sound_created=1;
     CHECK(setenv("TOMPOUCE_TEST_SOUND_ROOT",test_sound_root,1)==0,
         "sound root env");
+    CHECK(setenv("XDG_CONFIG_HOME",test_sound_root,1)==0,
+        "config root env");
     keyfd=mkstemp(keypath);
     CHECK(keyfd>=0,"mkstemp");
     /* Admission key pinned by the brief: kdf(room_key, id 0, "tpcadm01"). */
@@ -2104,7 +2132,19 @@ int main(void) {
         {
             char sample_code[256];
             uint64_t before_seq=collab_last_eval_seq();
-            int found=0;
+            int found=0, share_manifest=0, share_blobs=0;
+            uint8_t share_digest[32];
+            char share_blob[CS_BLOB_ID_MAX]="";
+            crypto_hash_sha256(share_digest,wav,sizeof(wav));
+            CHECK(user_sounds_import_bytes("sharealice",0,"wav",wav,
+                sizeof(wav),share_digest)==1,"share fixture import");
+            CHECK(collab_sample_share("sharealice",1),
+                "share opt-in persisted");
+            CHECK(collab_sample_shared("sharealice"),
+                "share opt-in visible");
+            collab_consent_reload();
+            CHECK(collab_sample_shared("sharealice"),
+                "share opt-in reloads");
             /* Keep slot 0's pattern (note 62 + slider) intact: later
                sections rely on its 293 Hz events. */
             CHECK(snprintf(sample_code,sizeof(sample_code),
@@ -2117,7 +2157,10 @@ int main(void) {
                 CHECK(collab_poll(2000)>=0,"producer eval poll");
             CHECK(collab_last_eval_seq()!=before_seq,
                 "producer eval applied");
-            for (tries=0;tries<100 && !found;tries++) {
+            char share_hex[65];
+            sodium_bin2hex(share_hex,sizeof(share_hex),share_digest,32);
+            for (tries=0;tries<120 &&
+                    !(found && share_manifest && share_blobs);tries++) {
                 const cJSON *type, *from, *enc_item;
                 uint8_t *raw=NULL, *plain=NULL;
                 size_t rawlen=0, plainlen=0, b64len;
@@ -2147,6 +2190,8 @@ int main(void) {
                         (const char *)plain,plainlen);
                     const cJSON *entries=cJSON_IsObject(rec)?
                         cJSON_GetObjectItemCaseSensitive(rec,"entries"):NULL;
+                    const cJSON *blobs=cJSON_IsObject(rec)?
+                        cJSON_GetObjectItemCaseSensitive(rec,"blobs"):NULL;
                     const cJSON *entry=NULL;
                     cJSON_ArrayForEach(entry,entries) {
                         const cJSON *name=cJSON_GetObjectItemCaseSensitive(
@@ -2165,6 +2210,24 @@ int main(void) {
                             cJSON_IsString(sha) &&
                             strlen(sha->valuestring)==64)
                             found=1;
+                        if (cJSON_IsString(name) &&
+                            !strcmp(name->valuestring,"sharealice") &&
+                            cJSON_IsNumber(idx) && idx->valuedouble==0 &&
+                            cJSON_IsString(sha) &&
+                            !strcmp(sha->valuestring,share_hex))
+                            share_manifest=1;
+                    }
+                    cJSON_ArrayForEach(entry,blobs) {
+                        const cJSON *sha=cJSON_GetObjectItemCaseSensitive(
+                            entry,"sha256");
+                        const cJSON *blob=cJSON_GetObjectItemCaseSensitive(
+                            entry,"blob");
+                        if (cJSON_IsString(sha) &&
+                            !strcmp(sha->valuestring,share_hex) &&
+                            cJSON_IsString(blob) && blob->valuestring)
+                            snprintf(share_blob,sizeof(share_blob),"%s",
+                                blob->valuestring);
+                        if (share_blob[0]) share_blobs=1;
                     }
                     cJSON_Delete(rec);
                 }
@@ -2174,6 +2237,33 @@ int main(void) {
                 cJSON_Delete(fr);
             }
             CHECK(found,"alice publishes her loaded sample manifest");
+            CHECK(share_manifest,"shared user sound reaches the manifest");
+            CHECK(share_blobs && share_blob[0],
+                "shared user sound blob map reaches the room");
+            {
+                uint8_t *got=NULL, imported_digest[32];
+                size_t gotlen=0;
+                uint64_t imported_size=0;
+                char imported_path[1400];
+                CHECK(collab_samples_fetch_blob(share_blob,share_digest,
+                    sizeof(wav),&got,&gotlen)==1,"shared blob fetch");
+                CHECK(gotlen==sizeof(wav) &&
+                    !memcmp(got,wav,sizeof(wav)),"shared blob bytes");
+                CHECK(user_sounds_import_bytes("sharepeer",0,"wav",got,
+                    gotlen,share_digest)==1,"shared blob import");
+                sodium_memzero(got,gotlen);
+                free(got);
+                CHECK(user_sounds_slot_count("sharepeer")==1,
+                    "imported shared sound present");
+                CHECK(user_sounds_slot_file("sharepeer",0,imported_path,
+                    sizeof(imported_path))==1,"imported shared path");
+                CHECK(cs_manifest_hash_file(imported_path,imported_digest,
+                    &imported_size)==1 &&
+                    imported_size==sizeof(wav) &&
+                    !memcmp(imported_digest,share_digest,32),
+                    "imported shared bytes match");
+            }
+            fprintf(stderr,"flow: shared user sound upload/fetch/import ok\n");
             fprintf(stderr,"flow: producer manifest ok\n");
         }
         /* Flip one byte: the next hook run records (2,"mm",0). */

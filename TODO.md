@@ -1580,8 +1580,8 @@ green, docs updated. Milestones map to brief §19 phases.
       `test_collab_flow` proves Alice's sealed manifest reaches Bob.
       `__compileSlots` now accumulates sample maps from every slot
       instead of keeping only the last slot's).
-- [ ] Optional user-sound sharing through the director blob store as
-      ciphertext, self-hosted only (D6). (doing: `user_sounds_slot_count()`
+- [x] Optional user-sound sharing through the director blob store as
+      ciphertext, self-hosted only (D6). (done: `user_sounds_slot_count()`
       plus `user_sounds_slot_file()` per-slot resolution landed with
       hermetic `user_sounds` coverage against a fixture store;
       `cs_blobmap_build/parse/find()` sealed sha256→blob-id record landed
@@ -1609,9 +1609,12 @@ green, docs updated. Milestones map to brief §19 phases.
       atomic index.json, next-slot-only), and bounded missing-sound
       list with `⚠samples` status bar plus `/collab status` detail all
       landed with `test_user_sounds` importer coverage and
-      `test_collab_flow` hook import + missing coverage. Remaining:
-      `collab_samples_publish_blobs()` has no production caller and there
-      is no TUI/MCP opt-in, so user sounds cannot be shared yet).
+      `test_collab_flow` hook import + missing coverage. The producer now
+      uploads each opted-in sound as sealed subkey-3 bytes, publishes the
+      blob map, and names the slot in the manifest; `/collab share` and
+      `/collab unshare` are the per-room opt-in. `test_collab_flow` covers
+      upload, decrypting fetch and import; the PTY case covers the TUI
+      command).
 - [x] Companion asset allowlist (`/assets/<room>/`, unveil-style boundary):
       `companion.py` serves only plain allowlisted file types from a
       resolved per-room directory, refusing traversal, symlinks, hidden

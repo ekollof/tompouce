@@ -295,6 +295,18 @@ int collab_samples_manifest(uint32_t member, CsManifestEntry *out,
    for member_joined re-announce; n==0 publishes (and caches) an empty
    map. Returns nonzero on send. */
 int collab_samples_publish_blobs(const CsBlobEntry *entries, size_t n);
+/* Seal user-sound bytes under content subkey 3 and upload them to the
+   director blob store (self-hosted, opt-in, §11.2 D6) under a random id,
+   with the resume token as bearer. Returns 1 with the id on a 200, 0
+   when not joined, too large or the request fails. Never logs the digest,
+   id or bytes. */
+int collab_samples_upload_blob(const uint8_t *data, size_t len,
+    const uint8_t sha256[32], char out_id[CS_BLOB_ID_MAX]);
+/* User-sound sharing opt-in: imported sound group names the user agreed
+   to upload, persisted in collab.json under "sample_share". */
+int collab_sample_share(const char *name, int on);
+int collab_sample_shared(const char *name);
+int collab_sample_share_list(char out[][64], int cap);
 /* Stored per-member blob map: number of entries, or -1 when no record
    from member has arrived yet. */
 int collab_samples_blobmap_count(uint32_t member);
@@ -302,11 +314,12 @@ int collab_samples_blobmap_count(uint32_t member);
    -1 when unknown or when cap is too small. */
 int collab_samples_blobmap(uint32_t member, CsBlobEntry *out,
     size_t cap);
-/* Fetch one shared user-sound blob (§11.2): GET /v1/blob/<id>?room=…
-   with the resume token as bearer, then verify size and SHA-256.
-   Returns 1 with malloc'd bytes for the caller to free; 0 on any
-   failure (bad input, no session, transport, auth, caps, hash or size
-   mismatch). Never called from the audio callback. */
+/* Fetch and decrypt one shared user-sound blob (§11.2): GET
+   /v1/blob/<id>?room=… with the resume token as bearer, open the
+   subkey-3 AEAD envelope (room/id-bound AD), then verify size and
+   SHA-256. Returns 1 with malloc'd plaintext for the caller to free; 0
+   on any failure (bad input, no session, transport, auth, caps, crypto,
+   hash or size mismatch). Never called from the audio callback. */
 int collab_samples_fetch_blob(const char *blob_id,
     const uint8_t sha256[32], uint64_t size,
     uint8_t **data_out, size_t *len_out);
@@ -634,6 +647,19 @@ static inline int collab_samples_manifest(uint32_t member,
 static inline int collab_samples_publish_blobs(
     const CsBlobEntry *entries, size_t n) {
     (void)entries; (void)n; return 0;
+}
+static inline int collab_samples_upload_blob(const uint8_t *data, size_t len,
+    const uint8_t sha256[32], char out_id[CS_BLOB_ID_MAX]) {
+    (void)data; (void)len; (void)sha256; (void)out_id; return 0;
+}
+static inline int collab_sample_share(const char *name, int on) {
+    (void)name; (void)on; return 0;
+}
+static inline int collab_sample_shared(const char *name) {
+    (void)name; return 0;
+}
+static inline int collab_sample_share_list(char out[][64], int cap) {
+    (void)out; (void)cap; return 0;
 }
 static inline int collab_samples_blobmap_count(uint32_t member) {
     (void)member; return -1;

@@ -59,6 +59,14 @@ installer, AppImage and AUR all route through `--join`.
 and passphrase. The director serves only a passphrase-wrapped blob;
 KDF limits are enforced in the browser and the unwrapping is local.
 
+**Share an imported sound.** In a room, `/collab share <sound>` opts that
+imported sound group into sealed user-sound sharing for the current room;
+`/collab unshare <sound>` removes it. The client uploads each slot as
+ciphertext to a self-hosted director with the blob store enabled, publishes
+a sealed digest-to-blob map, and peers fetch, decrypt, verify and import the
+bytes. The public instance keeps the blob store off, so nothing is uploaded
+there. Disabled by default.
+
 **See collaborators.** Remote cursors in the focused slot are drawn as
 one-cell blocks in each member's director-assigned color; remote
 selections are tinted and cursor lines carry short nick tags at their

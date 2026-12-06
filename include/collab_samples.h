@@ -59,8 +59,12 @@ int cs_manifest_check(const CsManifestEntry *entry, const char *path);
 #define CS_BLOB_ID_MAX 64
 /* Largest single blob the director stores (mirrors
    DIRECTOR_BLOB_FILE_MAX in director/blob_store.h; the server enforces
-   it, the client fails fast without a round trip). */
+   it, the client fails fast without a round trip). The client seals user
+   sounds with a 24-byte nonce and a 16-byte tag, so plaintext is capped
+   below the store limit. */
 #define CS_BLOB_FILE_MAX (2u*1024u*1024u)
+#define CS_BLOB_OVERHEAD 40u
+#define CS_BLOB_DATA_MAX (CS_BLOB_FILE_MAX-CS_BLOB_OVERHEAD)
 typedef struct {
     uint8_t sha256[32];
     char blob[CS_BLOB_ID_MAX];

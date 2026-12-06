@@ -119,6 +119,8 @@ def main():
         state = {"negotiated": False}
         try:
             wait_for(master, process, output, [b"Type code"], state)
+            os.write(master, b"\x1bOQ/collab share fixture\r")
+            wait_for(master, process, output, [b"join a room first"], state)
             for command in ("/join ", ":join ", "/collab join "):
                 os.write(master, f"\x1bOQ{command}{link}\r".encode())
                 wait_for(master, process, output, [

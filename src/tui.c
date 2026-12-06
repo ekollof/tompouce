@@ -1291,6 +1291,7 @@ void tui_shutdown(void) {
         pthread_join(collab_scan_thread,NULL);
         collab_scan_running=0;
     }
+    collab_local_shutdown();
 #endif
     companion_shutdown();
     if (!smg_active && !tty_active) return;
@@ -5541,6 +5542,7 @@ static void collab_status_console(void) {
         collab_state_string(collab_state()),
         collab_room_id()[0]?collab_room_id():"-",
         collab_joined()?collab_self_id():0);
+    if (collab_local_active()) log_console("Jam: local director active");
     if (!collab_joined()) return;
     log_console("Jam: epoch %u %s solos %s eval_seq %llu",collab_key_epoch(),
         collab_key_rotation_pending()?"rotation pending":"",
@@ -5739,7 +5741,7 @@ static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
     if (!sub) {
-        log_console("usage: /collab status|scan [node]|join <link>|host [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate|save <path>");
+        log_console("usage: /collab status|scan [node]|join <link>|host [--local] [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate|save <path>");
         return;
     }
     if (!strcmp(sub,"save")) {
@@ -5873,28 +5875,39 @@ static void collab_command(char *save) {
     }
     if (!strcmp(sub,"host")) {
         char label[64]="";
-        char *name=strtok_r(NULL," \t",&save);
-        if (name) {
-            if (strtok_r(NULL," \t",&save)) {
-                log_console("usage: /collab host [name]");
+        char *tok;
+        int local=0, named=0, ok;
+        while ((tok=strtok_r(NULL," \t",&save))!=NULL) {
+            if (!strcmp(tok,"--local")) {
+                if (local) {
+                    log_console("usage: /collab host [--local] [name]");
+                    return;
+                }
+                local=1;
+            } else if (!named) {
+                if (strlen(tok)>=sizeof(label) ||
+                    !collab_nick_check(tok,err,sizeof(err))) {
+                    log_console("invalid room label: %s",err[0]?err:"bad name");
+                    return;
+                }
+                snprintf(label,sizeof(label),"%s",tok);
+                named=1;
+            } else {
+                log_console("usage: /collab host [--local] [name]");
                 return;
             }
-            if (strlen(name)>=sizeof(label) ||
-                !collab_nick_check(name,err,sizeof(err))) {
-                log_console("invalid room label: %s",err[0]?err:"bad name");
-                return;
-            }
-            snprintf(label,sizeof(label),"%s",name);
         }
-        if (collab_host_room(err,sizeof(err))) {
+        ok=local?collab_host_local(err,sizeof(err)):
+            collab_host_room(err,sizeof(err));
+        if (ok) {
             if (label[0]) {
-                log_console("hosting %s [%s] (private; /collab invite editor --link)",
-                    label,collab_room_id());
+                log_console("hosting %s [%s] (%s; /collab invite editor --link)",
+                    label,collab_room_id(),local?"local director":"private");
                 snprintf(status_msg,sizeof(status_msg),"hosting %s (%s)",
                     label,collab_room_id());
             } else {
-                log_console("hosting %s (private; /collab invite editor --link)",
-                    collab_room_id());
+                log_console("hosting %s (%s; /collab invite editor --link)",
+                    collab_room_id(),local?"local director":"private");
                 snprintf(status_msg,sizeof(status_msg),"hosting %s",
                     collab_room_id());
             }
@@ -5917,8 +5930,11 @@ static void collab_command(char *save) {
         return;
     }
     if (!strcmp(sub,"leave")) {
+        int local=collab_local_active();
         collab_leave_room();
-        snprintf(status_msg,sizeof(status_msg),"left the room");
+        if (local) collab_local_shutdown();
+        snprintf(status_msg,sizeof(status_msg),"%s",local?
+            "left the room; local director stopped":"left the room");
         return;
     }
     if (!strcmp(sub,"reconnect")) {
@@ -6390,7 +6406,7 @@ static void collab_command(char *save) {
         else log_console("lock failed: %s",err[0]?err:"no reason");
         return;
     }
-    log_console("usage: /collab status|scan [node]|join <link>|host [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
+    log_console("usage: /collab status|scan [node]|join <link>|host [--local] [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
 }
 #endif
 

@@ -444,6 +444,11 @@ int collab_allow_list(CollabCap cap, const char *room, char *out,
    `/collab host`. Joins as owner. */
 int collab_generate_room(char *room_id_out, uint8_t key_out[32]);
 int collab_host_room(char *err, size_t errlen);
+/* Start an owned local director, connect to it and host a private room.
+   The director is stopped on explicit leave or TUI shutdown. */
+int collab_host_local(char *err, size_t errlen);
+void collab_local_shutdown(void);
+int collab_local_active(void);
 /* LAN scan room metadata. `room` is empty for a private room; joining one
    needs the invite material, never a bare room id from the scan. */
 typedef struct {
@@ -788,6 +793,11 @@ static inline int collab_generate_room(char *room_id_out,
 static inline int collab_host_room(char *err, size_t errlen) {
     (void)err; (void)errlen; return 0;
 }
+static inline int collab_host_local(char *err, size_t errlen) {
+    (void)err; (void)errlen; return 0;
+}
+static inline void collab_local_shutdown(void) {}
+static inline int collab_local_active(void) { return 0; }
 static inline int collab_lan_rooms(const CollabLanNode *node,
     CollabLanRoom *out, int cap, char *err, size_t errlen) {
     (void)node; (void)out; (void)cap; (void)err; (void)errlen; return 0;

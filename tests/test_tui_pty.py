@@ -608,6 +608,8 @@ check("invalid mouse report", "one", b"\x1b[<999999999999999999999999;7;3M", "on
 check("shift selection", "one\ntwo", b"\x1b[1;2B\x1b[1;2F\x18", "")
 check("SIGTERM cleanup", "", stop_signal=signal.SIGTERM)
 check("SIGINT cleanup", "", stop_signal=signal.SIGINT)
+check("managed local director", "", b"\x1bOQ/collab host --local\r",
+      observed=b"hosting")
 check("hide console hotkey", 'note(60).gain(0)', b'\x0c',
       expected='note(60).gain(0)', observed=b'console hidden')
 check("restore console hotkey", 'note(60).gain(0)', b'\x0c\x0c',

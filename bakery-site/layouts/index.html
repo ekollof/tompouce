@@ -77,7 +77,10 @@
 
 <section class="points">
   <h2>Playing on a LAN</h2>
-  <p>Bakery is optional on a trusted local network. Start a director on one machine:</p>
+  <p>Bakery is optional on a trusted local network. Let Tompouce manage the director:</p>
+  <pre><code>/collab host --local
+/collab invite editor --link</code></pre>
+  <p>Or start a director manually:</p>
   <pre><code>tompouce-director --listen 0.0.0.0:7420 --insecure-lan \
     --node-name living-room \
     --lobby living-room=&lt;26-char-base32-room-id&gt;</code></pre>

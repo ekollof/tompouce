@@ -584,11 +584,24 @@ token for high-frequency runs.
 
 ### 8.2 LAN discovery and room list
 
-A LAN director advertises itself over mDNS (`_tompouce-collab._tcp.local`)
-and answers a bounded UDP broadcast fallback on port 5354. No public server,
-DNS or Avahi dependency is needed. Dual-stack announcements sharing the
-director fingerprint and port are flattened to one scan result, preferring
-mDNS and then IPv4 for the room-list endpoint.
+For a managed local director, run this in Tompouce instead of starting a
+separate process:
+
+```text
+/collab host --local
+```
+
+Tompouce starts `tompouce-director` on a free LAN port, connects to it and
+hosts a private room. The sidecar is advertised through the same discovery
+paths below, invite links use the host's LAN address, and `/collab leave`
+or TUI shutdown stops it. Source builds need `-DWITH_DIRECTOR=ON`; the
+normal installer includes the sidecar.
+
+To run the director manually, it advertises itself over mDNS
+(`_tompouce-collab._tcp.local`) and answers a bounded UDP broadcast fallback
+on port 5354. No public server, DNS or Avahi dependency is needed. Dual-stack
+announcements sharing the director fingerprint and port are flattened to
+one scan result, preferring mDNS and then IPv4 for the room-list endpoint.
 
 ```sh
 tompouce-director --listen 0.0.0.0:7420 --insecure-lan \

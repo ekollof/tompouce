@@ -5658,6 +5658,7 @@ int collab_poll(int timeout_ms) {
     CpMsg msg;
     int rc;
     if (!collab_transport) return -1;
+    (void)collab_local_active();
     collab_clock_pump();
     collab_awareness_pump();
     collab_doc_resync_pump();

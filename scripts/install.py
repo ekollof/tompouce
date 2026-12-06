@@ -27,9 +27,9 @@ SOURCE = Path(__file__).resolve().parents[1]
 TREE_URL = 'https://codeload.github.com/tree-sitter/tree-sitter/tar.gz/refs/tags/v0.25.10'
 TREE_SHA = 'ad5040537537012b16ef6e1210a572b927c7cdc2b99d1ee88d44a7dcdc3ff44c'
 PACKAGES = {
-    'arch': ['gcc', 'make', 'cmake', 'ninja', 'pkgconf', 'xxd', 'notcurses', 'portaudio', 'libpipewire', 'libpulse', 'libsamplerate', 'fluidsynth', 'soundfont-fluid', 'openal', 'curl', 'cjson', 'leveldb', 'alsa-lib', 'tree-sitter', 'lilv', 'python', 'unzip', 'tar', 'ca-certificates'],
-    'debian': ['build-essential', 'cmake', 'ninja-build', 'pkg-config', 'xxd', 'libnotcurses-dev', 'portaudio19-dev', 'libpipewire-0.3-dev', 'libpulse-dev', 'libsamplerate0-dev', 'libfluidsynth-dev', 'fluid-soundfont-gm', 'libopenal-dev', 'libcurl4-openssl-dev', 'libcjson-dev', 'libleveldb-dev', 'libasound2-dev', 'libtree-sitter-dev', 'liblilv-dev', 'python3', 'curl', 'unzip', 'tar', 'ca-certificates'],
-    'fedora': ['gcc', 'gcc-c++', 'make', 'cmake', 'ninja-build', 'pkgconf-pkg-config', 'xxd', 'notcurses-devel', 'portaudio-devel', 'pipewire-devel', 'pulseaudio-libs-devel', 'libsamplerate-devel', 'fluidsynth-devel', 'fluid-soundfont-gm', 'openal-soft-devel', 'libcurl-devel', 'cjson-devel', 'leveldb-devel', 'alsa-lib-devel', 'tree-sitter-devel', 'lilv-devel', 'python3', 'curl', 'unzip', 'tar', 'ca-certificates'],
+    'arch': ['gcc', 'make', 'cmake', 'ninja', 'pkgconf', 'xxd', 'notcurses', 'portaudio', 'libpipewire', 'libpulse', 'libsamplerate', 'fluidsynth', 'soundfont-fluid', 'openal', 'curl', 'cjson', 'leveldb', 'alsa-lib', 'tree-sitter', 'lilv', 'python', 'unzip', 'tar', 'ca-certificates', 'libwebsockets', 'libsodium'],
+    'debian': ['build-essential', 'cmake', 'ninja-build', 'pkg-config', 'xxd', 'libnotcurses-dev', 'portaudio19-dev', 'libpipewire-0.3-dev', 'libpulse-dev', 'libsamplerate0-dev', 'libfluidsynth-dev', 'fluid-soundfont-gm', 'libopenal-dev', 'libcurl4-openssl-dev', 'libcjson-dev', 'libleveldb-dev', 'libasound2-dev', 'libtree-sitter-dev', 'liblilv-dev', 'python3', 'curl', 'unzip', 'tar', 'ca-certificates', 'libwebsockets-dev', 'libsodium-dev'],
+    'fedora': ['gcc', 'gcc-c++', 'make', 'cmake', 'ninja-build', 'pkgconf-pkg-config', 'xxd', 'notcurses-devel', 'portaudio-devel', 'pipewire-devel', 'pulseaudio-libs-devel', 'libsamplerate-devel', 'fluidsynth-devel', 'fluid-soundfont-gm', 'openal-soft-devel', 'libcurl-devel', 'cjson-devel', 'leveldb-devel', 'alsa-lib-devel', 'tree-sitter-devel', 'lilv-devel', 'python3', 'curl', 'unzip', 'tar', 'ca-certificates', 'libwebsockets-devel', 'libsodium-devel'],
 }
 # Director-only dependencies: the server links libwebsockets, libsodium and
 # libcjson and nothing else (no audio, no browser, no tree-sitter, no Csound).
@@ -914,9 +914,10 @@ def copy_runtime(build, application, binary=None):
     for name in ('arpoon.json', 'belldub.json', 'bassfugue.json', 'flatrave.json', 'juxundtollerei.json', 'strudeltutor.json'):
         if (SOURCE / name).is_file():
             atomic_bytes(application / 'examples' / name, (SOURCE / name).read_bytes())
-    # Native V8 worker and its ICU data must sit beside the executable so the
-    # engine discovers them as the default query backend.
-    for name, mode in (('tompouce-v8-worker', 0o755), ('icudtl.dat', 0o644)):
+    # Native workers and the managed local director must sit beside the
+    # executable so the engine discovers them without a separate service.
+    for name, mode in (('tompouce-v8-worker', 0o755), ('icudtl.dat', 0o644),
+                       ('tompouce-director', 0o755), ('tompouce-directorctl', 0o755)):
         artifact = build / name
         if artifact.is_file():
             atomic_bytes(application / name, artifact.read_bytes(), mode)
@@ -1040,7 +1041,8 @@ def main(argv=None):
             shutil.copy2(SOURCE / 'tests/test_install_runtime.c',build / 'tests/test_install_runtime.c')
             binary_dir = build / 'build'
             command = ['cmake', '-S', str(build), '-B', str(binary_dir), '-G', 'Ninja',
-                       '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF', f'-DCSOUND_PREFIX={csound}']
+                       '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF',
+                       '-DWITH_DIRECTOR=ON', f'-DCSOUND_PREFIX={csound}']
             if needs_tree:
                 command.append(f'-DTREE_SITTER_PREFIX={tree}')
             # When a pinned libv8 is discoverable, build the native query worker
@@ -1054,7 +1056,8 @@ def main(argv=None):
             if have_v8:
                 command.append('-DWITH_V8=ON')
             run(command, cwd=build, env=environment)
-            targets = ['tompouce', 'test_install_runtime']
+            targets = ['tompouce', 'test_install_runtime',
+                       'tompouce-director', 'tompouce-directorctl']
             if have_v8:
                 targets.append('tompouce-v8-worker')
             run(['cmake', '--build', binary_dir, '--parallel', str(args.jobs),
@@ -1082,7 +1085,8 @@ def main(argv=None):
                     destination = build / relative
                     directory(destination.parent)
                     shutil.copy2(source, destination)
-            for artifact_name in ('tompouce-v8-worker', 'icudtl.dat'):
+            for artifact_name in ('tompouce-v8-worker', 'icudtl.dat',
+                                  'tompouce-director', 'tompouce-directorctl'):
                 artifact = binary_dir / artifact_name
                 if artifact.is_file():
                     shutil.copy2(artifact, build / artifact_name)
@@ -1117,6 +1121,10 @@ def main(argv=None):
                 result = replies.get(number, {}).get('result', {})
                 if result.get('isError') or not result.get('content') or not json.loads(result['content'][0]['text']).get('items'):
                     raise ValueError('installed piano/drum-machine catalog failed its startup check')
+        director = subprocess.run([application / 'tompouce-director', '--version'],
+            capture_output=True, text=True, timeout=10, cwd=smoke_root, env=smoke_env)
+        if director.returncode:
+            raise ValueError('installed local director failed its startup check: ' + director.stderr[-1000:])
     label = 'Installed (sound banks skipped)' if args.skip_banks else 'Ready'
     print(f'\n{label}: {launcher}\nCompanion: press F2, enter /companion, then Enter.\nExamples: {application / "examples"}')
     if str(prefix / 'bin') not in os.environ.get('PATH', '').split(os.pathsep):

@@ -31,24 +31,38 @@ Jam mode is ready for small experiments, not for a live set. Working today:
 - clock synchronization with epsilon, drift, maximum delay and audio-fit
   status;
 - dual-stack LAN discovery over mDNS with a UDP fallback;
+- managed local directors through `/collab host --local`;
 - remote cursors and selections in the focused slot;
 - per-slot capability gates for OSC and MIDI output;
 - native director TLS with certificate verification;
 - the sandboxed `/hydra` visualizer;
 - the Bakery front door, web invitation pages and guides.
 
-Remaining work includes the long-running soak and full acceptance pass,
-managed local hosting, and the Flok bridge. The full design brief is
+Remaining work includes the long-running soak and full acceptance pass and
+the Flok bridge. The full design brief is
 [`docs/multiplayer.md`](https://github.com/ekollof/tompouce/blob/master/docs/multiplayer.md);
 `TODO.md` tracks the milestones.
 
 ## Host and invite
 
-Build with collab support (libcurl 8.11 or newer with WebSocket support):
+For a local network, let Tompouce manage the director:
+
+```text
+/collab host --local
+/collab invite editor --link
+```
+
+Tompouce starts `tompouce-director` on a free LAN port, connects to it and
+hosts a private room. Other machines discover it with `/collab scan`;
+invite links use this machine's LAN address. `/collab leave` or TUI shutdown
+stops the managed director. The normal installer includes the sidecar.
+
+To run a director manually, build with collab support (libcurl 8.11 or newer
+with WebSocket support) and `-DWITH_DIRECTOR=ON`:
 
 ```sh
-cmake --preset default
-cmake --build --preset default --parallel 4 --target tompouce-director tompouce
+cmake -S . -B build -G Ninja -DWITH_DIRECTOR=ON
+cmake --build build --target tompouce-director tompouce --parallel 4
 ./build/tompouce-director --listen 127.0.0.1:7420
 ```
 
@@ -80,7 +94,8 @@ applies.
 
 ## LAN play
 
-A LAN director needs no public server, DNS or Avahi:
+A LAN director needs no public server, DNS or Avahi. The shortest path is
+`/collab host --local` on the host machine. To run the sidecar manually:
 
 ```sh
 tompouce-director --listen 0.0.0.0:7420 --insecure-lan \

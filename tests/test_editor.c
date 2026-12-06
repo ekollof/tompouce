@@ -713,7 +713,17 @@ static void test_collab_host_label(void) {
     after=console_count_get();
     usage=0;
     for (int i=before;i<after;i++)
-        if (strstr(console_line(i),"usage: /collab host [name]")) usage=1;
+        if (strstr(console_line(i),"usage: /collab host [--local] [name]")) usage=1;
+    assert(usage);
+    snprintf(text,sizeof(text),"collab host --local a b");
+    save=NULL;
+    assert(strtok_r(text," \t",&save));
+    before=console_count_get();
+    collab_command(save);
+    after=console_count_get();
+    usage=0;
+    for (int i=before;i<after;i++)
+        if (strstr(console_line(i),"usage: /collab host [--local] [name]")) usage=1;
     assert(usage);
 }
 #endif

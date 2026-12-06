@@ -3,7 +3,16 @@ title: "Playing on a LAN"
 description: "Start a local director, discover it once, and join a lobby."
 weight: 4
 ---
-On a trusted local network you do not need Bakery. Start a director on one machine:
+On a trusted local network you do not need Bakery. The shortest path is to let Tompouce manage the director:
+
+```text
+/collab host --local
+/collab invite editor --link
+```
+
+Tompouce starts `tompouce-director` on a free LAN port, connects to it and hosts a private room. `/collab leave` or TUI shutdown stops the managed director.
+
+To start a director manually instead:
 
 ```sh
 tompouce-director --listen 0.0.0.0:7420 --insecure-lan \

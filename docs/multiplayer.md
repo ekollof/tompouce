@@ -13,8 +13,8 @@ shared-document host/wire path and editor integration, kind=2 awareness,
 snapshot-request compaction, native director TLS, invite/owner-link joins,
 clock synchronization and the Bakery web front door exist. LAN scanning is
 mDNS-first with a UDP fallback and flattens dual-stack announcements per
-director. Long-running soak/full acceptance, managed local hosting and the
-Flok bridge remain; `TODO.md` is the implementation tracker. This remains a
+director. Long-running soak/full acceptance and the Flok bridge remain;
+`TODO.md` is the implementation tracker. This remains a
 design brief: nothing here exists unless it is cited as an existing file or
 function.
 Target repo: `github.com/ekollof/tompouce`. This brief was written against
@@ -55,10 +55,12 @@ default, local-equivalent `live` eval, recent-software floors).
 > the short join-code path are implemented. LAN scans flatten IPv4/IPv6 and
 > mDNS/UDP announcements sharing a fingerprint and port, preferring mDNS and
 > then IPv4. `/collab host` reconnects to the last director but rejects a
-> currently joined room before creating anything. `--noconfirm` skips both
-> startup and interactive join consent for automated runs while retaining the
-> explicit host allowlist. Three-host LAN and Bakery smoke runs applied owner
-> and guest evaluations on every client with zero re-anchors.
+> currently joined room before creating anything. `/collab host --local`
+> starts an owned sidecar director on a free LAN port and stops it on leave
+> or TUI shutdown. `--noconfirm` skips both startup and interactive join
+> consent for automated runs while retaining the explicit host allowlist.
+> Three-host LAN and Bakery smoke runs applied owner and guest evaluations
+> on every client with zero re-anchors.
 >
 > **Revision note, 2026-11-27 (ekollof), room roster (D12).** §12.5: F7
 > shows members with color, role, focused slot and activity state; F9
@@ -1868,11 +1870,11 @@ row is under `/collab` unless the row says otherwise.
 |---|---|
 | `/nick [name]` | Top-level command (F2), not `/collab`. Sets **your nickname** — one per user, stored in `collab.json` and used in every room, not a room name and not a per-room setting. It is your sealed display name in the roster, slot list, remote cursors and solo attribution. No argument prints the current nick and where it is stored; otherwise the rest of the line is the name, so spaces are allowed. A change is written to `collab.json` immediately; in a room it also sends `profile_update` (§7), and other rooms see it at the next join. Accepted names are 1–32 UTF-8 bytes and at most 24 display columns after trimming; control and bidi-control characters are rejected (§13.5). An invalid name is rejected with a message and the stored nick is unchanged. A generated nick is used until one is set (§18.3). |
 | `/collab join <link>` | Join a room from an invite link (§14.3): `https://host/j/<room>#…` or `tompouce://join/host/<room>#…`. The fragment never goes to the server. **Shows a consent prompt first unless `join_handler` explicitly trusts the host**: host, room id, owner fingerprint, and the invite role as "verified after admission". `:join <link>` and `/join <link>` are short aliases. Plaintext debug rooms need `/collab join --plaintext` (§14.10). |
-| `/collab join <server> <code>` | Join with a join code (§14.4). The passphrase is asked for in a hidden prompt. |
-| `/collab host [name]` | Create a room on the default director (proof-of-work, then `POST /v1/rooms`). You become owner. `[name]` is an optional local label shown in the console/status; the room id is always server-generated and the director never sees the label. The owner secrets are stored under `~/.config/tompouce/collab/rooms/` (0600). The owner link is shown once, with a warning. |
-| `/collab leave [keep]` | Leave (§10.5). |
-| `/collab invite [--role editor\|listener] [--ttl 24h] [--uses N] [--code] [--qr]` | Mint an invite (owner only). Default: single-use editor, 24 h. `--uses N` makes it multi-use (default role listener). `--code` creates a join code plus a generated passphrase (§14.4). `--qr` draws the link or code as a terminal QR. The link or code is copied to the clipboard and printed once. |
-| `/collab invites` / `/collab revoke <id>` | List invites (id, role, expiry, uses) or revoke one (owner only, §14.3). |
+| `/collab join <server> <code>` | Join codes are redeemed in the browser at `/j/<room>`; copy the resulting native link and use `/collab join <link>`. |
+| `/collab host [--local] [name]` | Create a room on the current or last director (proof-of-work, then `POST /v1/rooms`). `--local` starts an owned `tompouce-director` on a free LAN port and stops it on leave or TUI shutdown. `[name]` is an optional local label; the room id is server-generated. Owner secrets are stored under `~/.config/tompouce/collab/rooms/` (0600). |
+| `/collab leave` | Leave the room. A managed local director is stopped. |
+| `/collab invite <editor\|listener> [max_uses] [ttl_seconds] [--link] [--qr]` | Mint an invite (owner only). Default: single-use editor, 24 hours. `--link` prints the invite URL; `--qr` renders it as a terminal QR code. |
+| Web owner console `/o/<room>#…` | Create and revoke invites or lock the room with the owner key. These management actions are not TUI subcommands. |
 | `/collab rotate` | Rotate the room key now (owner only, §14.6). |
 | `/collab slot new <name>` | Create a slot you own and focus it. |
 | `/collab slot mute <slot>` / `/collab slot unmute <slot>` | Owner-only. Sets or clears the room-wide `muted` flag on a slot (`slot_update{muted}`, §7); every client filters that slot at the output stage. This is moderation, distinct from the local-only `/collab mute` below. |

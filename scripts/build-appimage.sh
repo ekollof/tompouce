@@ -6,6 +6,7 @@ set -euo pipefail
 
 SOURCE=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 BINARY="${TOMPOUCE_APPIMAGE_BINARY:-$SOURCE/build/tompouce}"
+DIRECTOR="${TOMPOUCE_APPIMAGE_DIRECTOR:-$SOURCE/build/tompouce-director}"
 OUT="${1:-$SOURCE/tompouce-x86_64.AppImage}"
 TOOL="${APPIMAGETOOL:-$HOME/.cache/appimage-tools/appimagetool-x86_64.AppImage}"
 TOOL_URL=https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
@@ -19,6 +20,7 @@ Usage: scripts/build-appimage.sh [output.AppImage]
 
 Environment:
   TOMPOUCE_APPIMAGE_BINARY  built engine binary (default: build/tompouce)
+  TOMPOUCE_APPIMAGE_DIRECTOR built local director (default: build/tompouce-director)
   TOMPOUCE_APPIMAGE_WORK    work directory (default: a temporary directory)
   CSOUND_PREFIX             Csound prefix with lib/ and plugins/ to bundle
   APPIMAGETOOL              path to appimagetool (downloaded if missing)
@@ -52,6 +54,11 @@ mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" \
   "$APPDIR/usr/share/icons/hicolor/256x256/apps" "$APPDIR/usr/share/doc/tompouce"
 
 install -m 755 "$BINARY" "$APPDIR/usr/bin/tompouce"
+if [[ -x "$DIRECTOR" ]]; then
+  install -m 755 "$DIRECTOR" "$APPDIR/usr/bin/tompouce-director"
+else
+  echo "build-appimage: warning: local director not found; /collab host --local will be unavailable" >&2
+fi
 
 # Bundle Csound when the binary was built with it. Plugins are loaded from a
 # runtime path because the AppImage mount point is not known at build time.
@@ -107,6 +114,9 @@ done
 declare -A seen=()
 home_dep=0
 queue=("$BINARY")
+if [[ -x "$DIRECTOR" ]]; then
+  queue+=("$APPDIR/usr/bin/tompouce-director")
+fi
 if [[ $bundle_csound -eq 1 ]]; then
   queue+=("$APPDIR/usr/share/csound/plugins/"*.so*)
 fi

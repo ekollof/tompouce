@@ -69,6 +69,10 @@ if(WITH_COLLAB)
             "TOMPOUCE_DIRECTOR_BIN=\"$<TARGET_FILE:tompouce-director>\"")
         set_tests_properties(collab_lan_join PROPERTIES
             RUN_SERIAL TRUE TIMEOUT 60)
+        tompouce_test(collab_local_director)
+        add_dependencies(test_collab_local_director tompouce-director)
+        set_tests_properties(collab_local_director PROPERTIES
+            RUN_SERIAL TRUE TIMEOUT 30)
     endif()
     # Network smoke test against a running director; skips unless
     # TOMPOUCE_LIVE_URL or --url is set. See docs/hosting.md §8.1.

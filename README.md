@@ -165,8 +165,8 @@ at a time. F1 remains the Tompouce keybinding reference.
 Jam mode — several Tompouces playing together over the network, everyone
 hearing the same mix at the same shared instant — is experimental and not
 for a live set. Rooms, owner-signed invites, shared editing, clock sync,
-dual-stack LAN discovery and the Bakery web guides exist. The Flok bridge,
-managed local hosting and the remaining long-running acceptance work are
+dual-stack LAN discovery, managed local directors and the Bakery web guides
+exist. The Flok bridge and the remaining long-running acceptance work are
 still being built. The wiki page below has the current list.
 
 - The public room server lives at [Bakery](https://bakery.andrath.nl/), with
@@ -235,6 +235,16 @@ Equivalent commands without presets are `cmake -S . -B build -G Ninja`,
 `cmake --build build`, and `ctest --test-dir build --output-on-failure`.
 Other CMake generators are supported in separate build directories.
 
+For `/collab host --local`, enable the sidecar director and build it beside the
+engine:
+
+```sh
+cmake -S . -B build -G Ninja -DWITH_DIRECTOR=ON
+cmake --build build --target tompouce tompouce-director --parallel 4
+```
+
+The normal installer builds and installs this sidecar automatically.
+
 Builds automatically use `ccache` when installed, including the installer's
 temporary builds. Disable it with `-DWITH_CCACHE=OFF`; an explicit
 `CMAKE_C_COMPILER_LAUNCHER` takes precedence. Inspect cache reuse with
@@ -243,7 +253,9 @@ the compiler supports IPO; disable it with `-DWITH_LTO=OFF`.
 
 Requirements: `notcurses-core` (Notcurses 3.0.9 or newer), `portaudio-2.0`, `libcurl`,
 `libcjson`, `leveldb`, ALSA and `tree-sitter` 0.25+ development libraries, plus
-pkg-config and `xxd`. Optional packages detected at configuration time are
+pkg-config and `xxd`. Jam mode adds `libcurl` 8.11+ with WebSocket support and
+`libsodium`; the standalone/managed director also needs `libwebsockets` 4.5.8+
+with OpenSSL-compatible TLS. Optional packages detected at configuration time are
 `openal` (now the first-choice output when present), `libpipewire-0.3` (0.3.7+),
 `libpulse`, `samplerate`, `fluidsynth` (2.2+) and `lilv-0` (metadata-only LV2
 discovery; no plugin is loaded).

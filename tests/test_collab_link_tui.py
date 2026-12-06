@@ -79,7 +79,7 @@ def wait_for(master, process, output, needles, state, timeout=8):
 def main():
     guide = (Path(__file__).resolve().parents[1] / 'docs/collab.md').read_text()
     assert '## User guide (current build)' in guide
-    assert 'work in progress' in guide
+    assert 'experimental' in guide
     assert '--qr' in guide
     link, secret = invite_link()
     owner, owner_secrets = owner_link()

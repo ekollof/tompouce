@@ -29,6 +29,14 @@ never connected needs `--collab URL` or a `/collab join` first. Leave any
 current room before hosting; a joined room is rejected before a new room
 is created.
 
+**Host locally.** `/collab host --local [name]` starts an owned
+`tompouce-director` on a free LAN port, connects to it, and hosts the room.
+The director is advertised over the usual mDNS/UDP discovery paths, and
+invite links use this machine's LAN address so other machines can use
+them. `/collab leave` stops the managed director; TUI shutdown also
+cleans it up. Source builds need `-DWITH_DIRECTOR=ON` and the
+`tompouce-director` target; the normal installer includes the sidecar.
+
 **Invite someone.** `/collab invite editor [max_uses] [ttl_seconds]`
 shows an invite id and secret in a private view. Send both out of band.
 Add `--link` to show the `http://`/`https://` invite link in that view, or `--qr` to

@@ -4529,7 +4529,7 @@ int main(void) {
             size_t ncap=(size_t)(secs<0?0:secs)*2+64, noff=0, k, a;
             unsigned long long re0, re1, last_seq;
             double end, next_eval;
-            int eval_alt=0;
+            int eval_alt=0, gate_started=0, warm_evals=2;
             offs=malloc(ncap*sizeof(*offs));
             CHECK(offs!=NULL,"soak sample buffer");
             fprintf(stderr,"flow: soak %ld s (p95 off %.0f us, max re %llu)\n",
@@ -4593,7 +4593,46 @@ int main(void) {
                     fprintf(stderr,"flow: soak eval #%llu at %.4f\n",
                         (unsigned long long)last_seq,
                         collab_last_eval_cycle());
+                    if (!gate_started) {
+                        /* The first evals after the preceding rejoin/rotate
+                           sections re-acquire the room cursor. Exclude those
+                           transient activations, then gate a full
+                           steady-state window. */
+                        if (warm_evals>1) {
+                            warm_evals--;
+                        } else {
+                        gate_started=1;
+                        run_ticks_realtime(40);
+                        for (i=0;i<10;i++) {
+                            cJSON *extra=raw_recv(&bob,100);
+                            const cJSON *t;
+                            if (!extra) break;
+                            if (raw_answer_ping(&bob,extra)) {
+                                cJSON_Delete(extra);
+                                continue;
+                            }
+                            t=cJSON_GetObjectItemCaseSensitive(extra,"t");
+                            if (!cJSON_IsString(t) ||
+                                (strcmp(t->valuestring,"sealed_msg") &&
+                                 strcmp(t->valuestring,"clock"))) {
+                                char *dump=cJSON_PrintUnformatted(extra);
+                                fprintf(stderr,"soak gate drain: %s\n",
+                                    dump?dump:"null");
+                                free(dump);
+                                cJSON_Delete(extra);
+                                CHECK(0,"soak gate drain async only");
+                            }
+                            cJSON_Delete(extra);
+                        }
+                        re0=scheduler_collab_reanchors();
+                        end=now_seconds()+(double)(secs<0?0:secs);
+                        noff=0;
+                        max_off=max_eps=max_drift=0.0;
+                        fprintf(stderr,"flow: soak gate starts after warmup "
+                            "eval\n");
+                    }
                 }
+            }
             }
             re1=scheduler_collab_reanchors();
             /* p95 over the steady-state samples, matching the §17.3

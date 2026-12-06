@@ -1537,13 +1537,19 @@ green, docs updated. Milestones map to brief §19 phases.
       through it on the broadband row (client-measured ping RTT proves
       the impairment is in-path, director-measured `max_delay_ms`
       reflects the 40 ms round trip, eval lead follows), 30-minute soak
-      still pending (gate landed below; only the 60 s smoke recorded),
+      still pending: the first full 1800 s run held p95 19 us / max 24 us
+      / eps 66 us but counted 2 re-anchors against the max-1 gate; the
+      first was the room re-acquire after the preceding rejoin/rotate
+      sections. The test now warms two evals before starting the gate and
+      a 60 s run with max 0 passes (p95 16 us, 0 re-anchors). A fresh
+      1800 s run was started and halted after ~4 min before completion,
       manual two-machine alignment procedure documented
       `TOMPOUCE_COLLAB_CLOCK_SKEW` hook landed with divergent-clock flow
       coverage (+10 s at +200 ppm: offset absorbed to microseconds, drift
       measured, alignment and trust hold), 30-minute soak gate landed
       as a `TOMPOUCE_SOAK_SECONDS`-gated `test_collab_flow` phase (off
-      by default in ctest; 60 s smoke: max off 36 us, 0 re-anchors),
+      by default in ctest; two warmup evals, then 60 s with max 0:
+      p95 16 us, 0 re-anchors),
       manual two-machine alignment procedure landed in `docs/collab.md`,
       full 120 s end-to-end matrix landed via `scripts/netem-matrix.sh`
       (all five rows pass: LAN p95 0.5 ms, broadband 3.6 ms, long

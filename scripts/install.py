@@ -1035,7 +1035,7 @@ def main(argv=None):
             for name in STAGED_FILES:
                 shutil.copy2(SOURCE / name, build / name)
             ignore = shutil.ignore_patterns('*.o', '*.d', '*.inc', 'node_modules', '__pycache__', '.git')
-            for relative in ('cmake', 'src', 'include', 'thirdparty', 'js/dist', 'web', 'web-collab'):
+            for relative in ('cmake', 'src', 'include', 'thirdparty', 'js/dist', 'web', 'web-collab', 'director'):
                 shutil.copytree(SOURCE / relative, build / relative, ignore=ignore)
             directory(build / 'tests')
             shutil.copy2(SOURCE / 'tests/test_install_runtime.c',build / 'tests/test_install_runtime.c')
@@ -1113,6 +1113,10 @@ def main(argv=None):
             smoke = subprocess.run([application / 'tompouce', '--mcp'],
                 input=''.join(json.dumps(request)+'\n' for request in requests), capture_output=True,
                 text=True, timeout=30, cwd=smoke_root, env=smoke_env)
+            director = subprocess.run([application / 'tompouce-director', '--version'],
+                capture_output=True, text=True, timeout=10, cwd=smoke_root, env=smoke_env)
+            if director.returncode:
+                raise ValueError('installed local director failed its startup check: ' + director.stderr[-1000:])
         replies = {reply.get('id'): reply for reply in map(json.loads, smoke.stdout.splitlines())}
         if smoke.returncode or replies.get(1, {}).get('result', {}).get('serverInfo', {}).get('name') != 'tompouce':
             raise ValueError('installed engine failed its MCP startup check: ' + smoke.stderr[-1000:])
@@ -1121,10 +1125,6 @@ def main(argv=None):
                 result = replies.get(number, {}).get('result', {})
                 if result.get('isError') or not result.get('content') or not json.loads(result['content'][0]['text']).get('items'):
                     raise ValueError('installed piano/drum-machine catalog failed its startup check')
-        director = subprocess.run([application / 'tompouce-director', '--version'],
-            capture_output=True, text=True, timeout=10, cwd=smoke_root, env=smoke_env)
-        if director.returncode:
-            raise ValueError('installed local director failed its startup check: ' + director.stderr[-1000:])
     label = 'Installed (sound banks skipped)' if args.skip_banks else 'Ready'
     print(f'\n{label}: {launcher}\nCompanion: press F2, enter /companion, then Enter.\nExamples: {application / "examples"}')
     if str(prefix / 'bin') not in os.environ.get('PATH', '').split(os.pathsep):

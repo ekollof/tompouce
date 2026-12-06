@@ -3600,7 +3600,8 @@ static int collab_handle_binary(const uint8_t *frame, size_t len) {
         if (hdr.slot!=CP_AWARENESS_SLOT || hdr.member==collab_self_member)
             return 1;
         at=collab_member_find(hdr.member);
-        if (at<0 || !collab_members[at].verified) return 1;
+        if (at<0 || collab_members[at].left ||
+            !collab_members[at].verified) return 1;
         if (!hdr.seq) return 1;
         if (collab_members[at].has_awareness_seq &&
             (hdr.seq<=collab_members[at].awareness_seq)) return 1;
@@ -5414,6 +5415,7 @@ static int collab_handle_text(cJSON *obj) {
         uint8_t pk[CCR_PK_BYTES];
         size_t outlen=0;
         uint32_t id;
+        int joined=!strcmp(name,"member_joined");
         if (!collab_get_member_id(member,&id)) return 1;
         if (!cJSON_IsString(mpk) ||
             !cp_b64_decode(mpk->valuestring,pk,sizeof(pk),&outlen) ||
@@ -5431,13 +5433,30 @@ static int collab_handle_text(cJSON *obj) {
                 collab_member_set_cert(at,cert);
             else if (at>=0)
                 collab_verify_member(at);
-            if (at>=0) collab_member_set_color(at,member);
+            if (at>=0) {
+                CollabMember *m=&collab_members[at];
+                collab_member_set_color(at,member);
+                /* The director orders this event before presence from
+                   the new session, including replacement without a leave.
+                   Presence bindings and replay counters are session-local. */
+                if (joined && m->verified && id!=collab_self_member) {
+                    if (m->has_awareness)
+                        cd_awareness_remove(m->awareness_client,NULL,0);
+                    m->has_awareness=0;
+                    m->awareness_client=0;
+                    m->has_awareness_seq=0;
+                    m->awareness_seq=0;
+                }
+            }
         }
         if (id==collab_self_member) {
             collab_have_self=1;
             collab_doc_refresh_writable();
-        } else if (!strcmp(name,"member_joined") && collab_joined_flag &&
+        } else if (joined && collab_joined_flag &&
             collab_synced_flag) {
+            /* Presence is not replayed. Send it on the next poll so a
+               new peer need not wait for the full heartbeat interval. */
+            collab_awareness_last_heartbeat=0.0;
             /* Re-announce our bank set so the newcomer learns it without
                waiting for our next eval; best effort. */
             collab_samples_announce();
@@ -5462,10 +5481,6 @@ static int collab_handle_text(cJSON *obj) {
                     NULL,0);
             collab_members[at].has_awareness=0;
             collab_members[at].awareness_client=0;
-            /* Keep awareness_seq: a replayed pre-leave frame must not be
-               accepted as a fresh first sighting after the state is
-               cleared. It resets only on explicit leave/room change or a
-               re-keyed member identity. */
             collab_members[at].has_nick=0;
             collab_members[at].nick[0]=0;
         }

@@ -514,6 +514,34 @@ static uint8_t *raw_make_binary(uint8_t kind, int slot, uint32_t member,
     *frame_len=CP_BIN_HEADER+len;
     return frame;
 }
+
+static void check_guest_cursor(RawClient *guest, const uint8_t frame_key[32],
+    const uint8_t pk[32], const uint8_t sk[64], uint8_t client, uint32_t seq,
+    unsigned position) {
+    uint8_t update[80]={1,client,1};
+    uint8_t *sealed=NULL, *frame;
+    size_t sealed_len=0, frame_len=0;
+    CollabRemoteCursor cursor[2];
+    /* One awareness record with single-byte varuint fields. */
+    int n=snprintf((char *)update+4,sizeof(update)-4,
+        "{\"slot\":0,\"cursor\":[%u,%u]}",position,position);
+    CHECK(n>0 && (size_t)n<sizeof(update)-4,"encode guest cursor state");
+    update[3]=(uint8_t)n;
+    CHECK(ccr_seal_frame(frame_key,TEST_ROOM,0,CP_AWARENESS_SLOT,2,seq,
+        pk,sk,update,(size_t)n+4,&sealed,&sealed_len),"seal guest cursor");
+    frame=raw_make_binary(2,CP_AWARENESS_SLOT,0,seq,0,sealed,sealed_len,
+        &frame_len);
+    CHECK(frame && raw_send(guest,frame,frame_len,1),"send guest cursor");
+    free(frame);
+    free(sealed);
+    for (int i=0;i<30;i++) {
+        CHECK(collab_poll(100)>=0,"poll guest cursor");
+        if (collab_remote_cursors(cursor,2)==1 && cursor[0].member==2 &&
+            cursor[0].slot==0 && cursor[0].cursor==position &&
+            cursor[0].anchor==position) return;
+    }
+    CHECK(0,"guest cursor visible on receiving client");
+}
 /* At controlled points only async clock text may precede the binary we
    want. Any other text is an ordering bug and fails the test. */
 static uint8_t *raw_expect_binary(RawClient *c, size_t *len, int timeout_ms) {
@@ -1067,6 +1095,19 @@ int main(void) {
                 "distinct member colors");
             CHECK(collab_remote_cursors(rc,16)==0,
                 "no remote cursors before awareness");
+        }
+        {
+            RawClient replacement={0};
+            check_guest_cursor(&bob,bob_frame,bob_pk,bob_sk,1,70,0);
+            /* A second connection for Bob's identity replaces his live
+               session without a member_left event. A fresh client starts
+               with a new Yjs client ID and a fresh presence sequence. */
+            bob_join(&replacement,url,admission,bob_pk,bob_sk,bob_sub,
+                bob_challenge,alice_pk,&have_alice_pk,bob_resume_b64,
+                sizeof(bob_resume_b64));
+            curl_easy_cleanup(bob.handle);
+            bob=replacement;
+            check_guest_cursor(&bob,bob_frame,bob_pk,bob_sk,2,1,1);
         }
         /* Live sliders (§9.4): Alice's signed record reaches Bob with the
            director-supplied author, and Bob's reply is queued locally. */

@@ -3299,7 +3299,8 @@ static void draw_code(void) {
                         remote[ri].color_idx);
                 }
             }
-            int tag_drawn=0;
+            int row_cursors[16], row_count=0;
+            int tag_left=used, tag_right=(w-2)-chip;
             for (int ri=0;ri<nremote;ri++) {
                 int rl=0, rc=0, cell=0, color;
                 char glyph[8];
@@ -3323,19 +3324,20 @@ static void draw_code(void) {
                 terminal_use_role(208+(color>=0?color%8:0));
                 terminal_write(glyph);
                 terminal_style_reset();
-                if (!tag_drawn && !chip) {
-                    char tag[40];
-                    int tagw=remote_nick_tag(tag,sizeof(tag),
-                        remote[ri].member);
-                    int avail=(w-2)-used;
-                    if (tagw>0 && tagw<=avail) {
-                        terminal_move(r+2,1+(w-2)-tagw);
-                        terminal_use_role(216+(color>=0?color%8:0));
-                        terminal_write(tag);
-                        terminal_style_reset();
-                        tag_drawn=1;
-                    }
-                }
+                if (6+cell>tag_left) tag_left=6+cell;
+                row_cursors[row_count++]=ri;
+            }
+            for (int i=0;i<row_count && tag_right>tag_left;i++) {
+                const CollabRemoteCursor *cursor=&remote[row_cursors[i]];
+                char tag[40];
+                int tagw=remote_nick_tag(tag,sizeof(tag),cursor->member);
+                int color=cursor->color_idx;
+                if (tagw<=0 || tagw>tag_right-tag_left) continue;
+                tag_right-=tagw;
+                terminal_move(r+2,1+tag_right);
+                terminal_use_role(216+(color>=0?color%8:0));
+                terminal_write(tag);
+                terminal_style_reset();
             }
 #endif
             if (chip && sub == 0)

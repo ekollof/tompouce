@@ -70,6 +70,16 @@ typedef struct {
     uint32_t cursor;
     uint32_t anchor;
 } CollabRemoteCursor;
+/* LAN scan room metadata. `room` is empty for a private room; joining one
+   needs the invite material, never a bare room id from the scan. */
+typedef struct {
+    char label[64];
+    char room[27];
+    int public_room;
+    int invite;
+    unsigned members;
+    unsigned max_members;
+} CollabLanRoom;
 #ifdef HAVE_COLLAB
 int collab_capability_allowed(uint16_t slot, CollabCap cap,
     const char *target);
@@ -387,6 +397,11 @@ int collab_room_set_quantum(uint64_t num, unsigned den, char *err,
    delivery. TTL is clamped to 1s..7d. */
 int collab_invite_create(int role, unsigned max_uses, unsigned long ttl_s,
     char out_id[27], char out_isk_b64[88], char *err, size_t errlen);
+/* Same, with a generated short join code and passphrase wrapped into the
+   invite_create request. The director stores only the ciphertext. */
+int collab_invite_create_code(int role, unsigned max_uses,
+    unsigned long ttl_s, char out_id[27], char out_isk_b64[88],
+    CollabInviteCode *code, char *err, size_t errlen);
 /* Build the canonical https invite link for a freshly created invite from
    the live room session (owner key, room key, epoch, host). Returns 0 when
    not joined or on bad id/secret/output; the link contains the secret and
@@ -404,6 +419,10 @@ int collab_join_invite(const char *room_id, const uint8_t room_key[32],
    supplied seed and persist it to the room's 0600 owner-key file. */
 int collab_join_link(const CollabLink *link, const char *nick_override,
     char *err, size_t errlen);
+/* Redeem a short join code against a LAN director over plaintext HTTP,
+   unwrap it locally and join exactly like an invite link. */
+int collab_join_code(const char *host, unsigned port, int plaintext,
+    const char *code, const char *passphrase, char *err, size_t errlen);
 /* As collab_join_link with explicit private-CA/mTLS material for wss://. */
 int collab_join_link_tls(const CollabLink *link, const char *nick_override,
     const char *ca_file, const char *client_cert, const char *client_key,
@@ -465,16 +484,6 @@ int collab_local_active(void);
 /* Rename the managed local director's LAN node through its private admin
    socket. No-op (error) when no managed director owns this session. */
 int collab_local_node_name(const char *name, char *err, size_t errlen);
-/* LAN scan room metadata. `room` is empty for a private room; joining one
-   needs the invite material, never a bare room id from the scan. */
-typedef struct {
-    char label[64];
-    char room[27];
-    int public_room;
-    int invite;
-    unsigned members;
-    unsigned max_members;
-} CollabLanRoom;
 /* Fetch /v1/rooms from a discovered LAN node over plaintext HTTP. Returns
    the room count, or 0 with err set when the node is unreachable or its
    fingerprint does not match the discovery record. */
@@ -759,6 +768,12 @@ static inline int collab_invite_create(int role, unsigned max_uses,
     (void)role; (void)max_uses; (void)ttl_s; (void)out_id; (void)out_isk_b64;
     (void)err; (void)errlen; return 0;
 }
+static inline int collab_invite_create_code(int role, unsigned max_uses,
+    unsigned long ttl_s, char *out_id, char *out_isk_b64,
+    CollabInviteCode *code, char *err, size_t errlen) {
+    (void)role; (void)max_uses; (void)ttl_s; (void)out_id; (void)out_isk_b64;
+    (void)code; (void)err; (void)errlen; return 0;
+}
 static inline int collab_invite_link(const char *id_b32,
     const char *isk_b64, char *out, size_t cap) {
     (void)id_b32; (void)isk_b64;
@@ -838,6 +853,12 @@ static inline int collab_lan_rooms(const CollabLanNode *node,
 static inline int collab_join_lan_lobby(const char *host, unsigned port,
     const char *room, char *err, size_t errlen) {
     (void)host; (void)port; (void)room; (void)err; (void)errlen; return 0;
+}
+static inline int collab_join_code(const char *host, unsigned port,
+    int plaintext, const char *code, const char *passphrase, char *err,
+    size_t errlen) {
+    (void)host; (void)port; (void)plaintext; (void)code; (void)passphrase;
+    (void)err; (void)errlen; return 0;
 }
 #endif
 #endif

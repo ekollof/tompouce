@@ -100,6 +100,8 @@ if(WITH_COLLAB)
         tompouce_test(director_config)
         target_include_directories(test_director_config PRIVATE director)
         target_include_directories(test_director_codes PRIVATE director)
+        target_compile_definitions(test_director_codes PRIVATE
+            DIRECTOR_CODES_STANDALONE)
         target_include_directories(test_director_api PRIVATE director)
         target_sources(test_director_api PRIVATE director/client_limit.c
             director/config.c director/creation_token.c director/log.c)
@@ -121,6 +123,12 @@ if(WITH_COLLAB)
     set_tests_properties(collab_link_tui PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 60
         ENVIRONMENT "TOMPOUCE_TEST_BINARY=$<TARGET_FILE:tompouce>")
+    add_test(NAME join_code_tui COMMAND "${Python3_EXECUTABLE}"
+        tests/test_join_code_tui.py)
+    set_tests_properties(join_code_tui PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120
+        ENVIRONMENT "TOMPOUCE_TEST_BINARY=$<TARGET_FILE:tompouce>"
+        RUN_SERIAL TRUE)
     # Userspace impairment proxy self-test (§17.3 approach A): echo server
     # plus subprocess proxy, stdlib only. The flow suite drives Alice and
     # Bob through it when TOMPOUCE_NETEM is set (see scripts/netem-matrix.sh).
@@ -184,7 +192,8 @@ if(WITH_COLLAB AND TARGET tompouce-director)
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120)
     add_executable(test_director_fuzz tests/test_director_fuzz.c
         director/load.c director/room.c director/rate_limits.c
-        director/blob_store.c director/store.c
+        director/blob_store.c director/store.c director/codes.c
+        director/client_limit.c
         src/collab_proto.c src/collab_crypto.c)
     set_target_properties(test_director_fuzz PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")

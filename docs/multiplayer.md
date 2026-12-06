@@ -51,9 +51,9 @@ default, local-equivalent `live` eval, recent-software floors).
 > lobby joins; managed hosting, `/node servername` and the short join-code
 > handshake remain.
 >
-> **Revision note, 2026-12-06.** Clock synchronization, Bakery web guides and
-> the web join-code path (`GET /v1/codes/<code>`) are implemented; the LAN
-> short join-code handshake remains. LAN scans flatten IPv4/IPv6 and
+> **Revision note, 2026-12-06.** Clock synchronization, Bakery web guides,
+> the web join-code path (`GET /v1/codes/<code>`) and the LAN short
+> join-code handshake are implemented. LAN scans flatten IPv4/IPv6 and
 > mDNS/UDP announcements sharing a fingerprint and port, preferring mDNS and
 > then IPv4. `/collab host` reconnects to the last director but rejects a
 > currently joined room before creating anything. `/collab host --local`
@@ -814,9 +814,9 @@ network find each other, and whoever starts hosting first becomes the
 director for the room.
 
 **Implemented slice (2026-12-06).** The director advertises itself; clients
-scan, list rooms and join a public lobby without a public server. The
-managed child and runtime node rename are done; the join-code handshake
-below is the remaining host/join polish.
+scan, list rooms, join a public lobby and redeem a short join code without
+a public server. The managed child, runtime node rename and join-code
+handshake are done; a real terminal scan picker is the remaining polish.
 
 - **Hosting.** The director takes `--node-name NAME` and, with
   `--insecure-lan` on a non-loopback LAN address, announces itself with an
@@ -848,9 +848,11 @@ below is the remaining host/join polish.
   out of band and is joined with `/collab join <link>`. LAN invite links
   are `http://` (or native links with `p=1`) and join over plaintext
   `ws://`; the link contains the room key and invite secret, so share it
-  only through a private channel. The short join-code and passphrase
-  handshake is still planned; the current invite link/secret path remains
-  the private admission method.
+  only through a private channel. `/collab invite <role> --code` mints an
+  invite with a short code and passphrase; `/collab join-code
+  <host[:port]> <code>` fetches the wrapped invite, asks for the
+  passphrase without echo, unwraps it locally and joins. The code store is
+  checked against the invite’s expiry, uses, revocation and epoch.
 - **Room list.** `GET /v1/rooms` returns `{v,node,fp,rooms:[…]}` with
   `label`, `public`, `members`, `max`, a `room` id only for public lobbies,
   and `invite:true` for private rooms. It is enabled with `--insecure-lan`
@@ -876,13 +878,15 @@ below is the remaining host/join polish.
   keys and invite secrets never appear there. A VPN looks like a LAN to
   this machinery; LAN is not trusted and the remote profile (§13.2)
   applies exactly as on the internet.
-- **Remaining LAN work.** The short join-code handshake and terminal
-  rendering for the scan picker. Managed local director, `/node servername`,
-  `ws://` private invite links and IPv6 mDNS are done.
+- **Remaining LAN work.** A real terminal scan picker. Managed local
+  director, `/node servername`, `ws://` private invite links, IPv6 mDNS and
+  the short join-code handshake are done.
 
 Tests: `tests/test_collab_lan.c` (name validation, malformed packets,
-mDNS/UDP announce/browse) and `tests/test_collab_lan_join.c` (real director,
-discovery, `/v1/rooms`, public-lobby join).
+mDNS/UDP announce/browse), `tests/test_collab_lan_join.c` (real director,
+discovery, `/v1/rooms`, public-lobby join), `tests/test_collab_local_director.c`
+(managed child and short-code create/redeem/join) and `tests/test_collab_link.c`
+(code wrap/unwrap vectors).
 
 ## 7. Wire protocol (`tompouce.collab.v1`)
 
@@ -1876,7 +1880,8 @@ row is under `/collab` unless the row says otherwise.
 | `/collab join <server> <code>` | Join codes are redeemed in the browser at `/j/<room>`; copy the resulting native link and use `/collab join <link>`. |
 | `/collab host [--local] [name]` | Create a room on the current or last director (proof-of-work, then `POST /v1/rooms`). `--local` starts an owned `tompouce-director` on a free LAN port and stops it on leave or TUI shutdown. `[name]` is an optional local label; the room id is server-generated. Owner secrets are stored under `~/.config/tompouce/collab/rooms/` (0600). |
 | `/collab leave` | Leave the room. A managed local director is stopped. |
-| `/collab invite <editor\|listener> [max_uses] [ttl_seconds] [--link] [--qr]` | Mint an invite (owner only). Default: single-use editor, 24 hours. `--link` prints the invite URL; `--qr` renders it as a terminal QR code. |
+| `/collab invite <editor\|listener> [max_uses] [ttl_seconds] [--link] [--qr] [--code]` | Mint an invite (owner only). Default: single-use editor, 24 hours. `--link` prints the invite URL; `--qr` renders it as a terminal QR code; `--code` mints a short code and passphrase (shown in the invite view) for `/collab join-code`. |
+| `/collab join-code <host[:port]> <code>` | Redeem a LAN short join code: fetch the wrapped invite, prompt for the passphrase without echo, unwrap locally and join. Plaintext LAN transport; the code and passphrase are separate channels. |
 | Web owner console `/o/<room>#…` | Create and revoke invites or lock the room with the owner key. These management actions are not TUI subcommands. |
 | `/collab rotate` | Rotate the room key now (owner only, §14.6). |
 | `/collab slot new <name>` | Create a slot you own and focus it. |
@@ -2462,6 +2467,13 @@ For when sending a key-bearing URL is not acceptable. The owner shares **two
 things over two channels**: a short **join code** (for example `K7QF-92XM-PD4T`)
 and a **passphrase** (for example `TW3K-9HDP-QMXA-7R2E`).
 
+**Status (2026-12-06).** The native client implements creation with
+`/collab invite <role> --code` and redemption with `/collab join-code
+<host[:port]> <code>`. The director stores the client’s salt, checks the
+invite’s expiry, uses, revocation and key epoch on every lookup, and reuses
+dead code slots. The web landing page already implements the browser
+unwrapping path.
+
 **Creation (owner's client or the owner console):**
 
 ```text
@@ -2479,11 +2491,12 @@ expires, is exhausted or is revoked. It never sees `passphrase`, `kw`, `P`,
 `isk` or `K`.
 
 **Redeeming.** The invitee enters `code` and `passphrase` in the client
-(`:join <server> <code>`, then a hidden passphrase prompt) or on the web
-landing page. They run `GET /v1/codes/<code>`, derive `kw`, decrypt `P`
-locally, and continue exactly like a link join (§14.2). The client **refuses
-KDF parameters outside** memlimit 16–512 MiB and ops 1–10, so a hostile server
-cannot make it burn arbitrary resources or weaken the wrapping.
+(`/collab join-code <host[:port]> <code>`, then a hidden passphrase prompt)
+or on the web landing page. They run `GET /v1/codes/<code>`, derive `kw`,
+decrypt `P` locally, and continue exactly like a link join (§14.2). The
+client **refuses KDF parameters outside** memlimit 16–512 MiB and ops 1–10,
+so a hostile server cannot make it burn arbitrary resources or weaken the
+wrapping.
 
 **Properties and limits.**
 

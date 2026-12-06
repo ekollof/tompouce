@@ -14,16 +14,19 @@ typedef struct {
     int used;
     char code[DIRECTOR_CODE_LEN+1];
     char room[27];
+    char invite_id[27];
     uint8_t w[DIRECTOR_CODE_W_MAX];
     size_t wlen;
     uint8_t salt[16];
     uint32_t memlimit;
     unsigned ops;
 } DirectorCode;
-/* Add or replace one code. Returns 0 on bad code/room/w overly large or
-   no slot; 1 on success. Salt is generated internally. */
-int director_code_add(const char *room, const char *code,
-    const uint8_t *w, size_t wlen, uint32_t memlimit, unsigned ops);
+/* Add or replace one code. Returns 0 on bad code/room/invite/w/salt,
+   overly large input or no slot; 1 on success. The client supplies the
+   salt used to wrap the blob. */
+int director_code_add(const char *room, const char *invite_id,
+    const char *code, const uint8_t *w, size_t wlen,
+    const uint8_t salt[16], uint32_t memlimit, unsigned ops);
 /* Lookup by validated code. Returns NULL for unknown codes. */
 const DirectorCode *director_code_find(const char *code);
 /* Valid code alphabet: 32 chars, no 0/O/1/I, 4-4-4 presentation. */

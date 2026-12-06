@@ -44,7 +44,10 @@ shows an invite id and secret in a private view. Send both out of band.
 Add `--link` to show the `http://`/`https://` invite link in that view, or `--qr` to
 render the same link as a terminal QR code; the link is passed to the
 renderer on a private pipe, never in process arguments or logs. A phone
-can scan that QR and hand the link to a client. The web owner console at
+can scan that QR and hand the link to a client. `--code` mints a short
+join code and a generated passphrase instead; the private view shows both,
+and the `c` hotkey copies them (or the link when `--link`/`--qr` is also
+used). Share the code and passphrase over two channels. The web owner console at
 `/o/<room>#…` can also create and revoke invites and lock the room after
 confirming with an Ed25519 signature; the owner seed stays in the link
 fragment and is never uploaded.
@@ -57,9 +60,14 @@ fingerprint and role before admission; an explicit per-host allowlist or
 only way to skip that prompt. `tompouce://` registrations from the
 installer, AppImage and AUR all route through `--join`.
 
-**Join with a code.** `/j/<room>` without a fragment asks for a join code
-and passphrase. The director serves only a passphrase-wrapped blob;
-KDF limits are enforced in the browser and the unwrapping is local.
+**Join with a code.** On a LAN, `/collab join-code <host[:port]> <code>`
+asks for the passphrase without echo, fetches the wrapped invite from the
+director, unwraps it locally and joins. A code alone is harmless; the
+code plus passphrase equals an invite link. The director checks the
+wrapped invite’s expiry, uses, revocation and key epoch, and answers
+unknown or dead codes with an indistinguishable decoy. The browser join
+page (`/j/<room>` without a fragment) uses the same wrapped-blob endpoint,
+with KDF limits enforced in the browser and local unwrapping.
 
 **Share an imported sound.** In a room, `/collab share <sound>` opts that
 imported sound group into sealed user-sound sharing for the current room;
@@ -81,7 +89,9 @@ selects a node and fetches its public room list. Public lobbies show their
 room id and can be joined with `/collab join <room-number>` and consent; private rooms
 show `invite required`. For a private LAN room, the host runs
 `/collab invite editor --link` and shares the printed `http://` link out of
-band; the guest runs `/collab join <link>`. The link uses plaintext `ws://`
+band; the guest runs `/collab join <link>`. Alternatively the host uses
+`--code` and the guest runs `/collab join-code <host:port> <code>` with the
+passphrase. The link and code paths use plaintext `ws://`
 on the LAN. Discovery uses mDNS first and a UDP fallback; dual-stack
 announcements with the same fingerprint and port are flattened to one
 node. It never carries room keys or invite secrets. Public lobbies are

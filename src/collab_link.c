@@ -537,3 +537,186 @@ int cl_describe_link(const CollabLink *link, char *out, size_t cap) {
         fingerprint,role);
     return len>0 && (size_t)len<cap;
 }
+/* --- short join codes (§14.4) --- */
+static const char cl_code_alphabet[]="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+static int cl_code_bare(const char *in, char *out, int want) {
+    int n=0;
+    if (!in || !out) return 0;
+    while (*in) {
+        unsigned char c=(unsigned char)*in++;
+        if (c=='-' || c==' ' || c=='\t') continue;
+        if (c>='a' && c<='z') c=(unsigned char)(c-'a'+'A');
+        if (!strchr(cl_code_alphabet,c) || n>=want) return 0;
+        out[n++]=(char)c;
+    }
+    if (n!=want) return 0;
+    out[n]=0;
+    return 1;
+}
+
+static void cl_code_format(const char *bare, int n, char *out) {
+    int i, o=0;
+    for (i=0;i<n;i++) {
+        if (i && i%4==0) out[o++]='-';
+        out[o++]=bare[i];
+    }
+    out[o]=0;
+}
+
+int cl_code_normalize(const char *in, char *out, size_t cap, int passphrase) {
+    char bare[17];
+    int want=passphrase?16:12;
+    size_t need=(size_t)want+(size_t)(want-1)/4+1;
+    if (!out || cap<need || !cl_code_bare(in,bare,want)) return 0;
+    cl_code_format(bare,want,out);
+    return 1;
+}
+
+int cl_code_generate(char code[CL_CODE_LEN+1],
+    char passphrase[CL_PASS_LEN+1]) {
+    unsigned char raw[28];
+    char bare[17];
+    int i;
+    if (!code || !passphrase) return 0;
+    randombytes_buf(raw,sizeof(raw));
+    for (i=0;i<12;i++) bare[i]=(char)cl_code_alphabet[raw[i]&31];
+    cl_code_format(bare,12,code);
+    for (i=0;i<16;i++) bare[i]=(char)cl_code_alphabet[raw[12+i]&31];
+    cl_code_format(bare,16,passphrase);
+    sodium_memzero(raw,sizeof(raw));
+    sodium_memzero(bare,sizeof(bare));
+    return 1;
+}
+
+static int cl_code_ad(const char *room, const char *code, char *ad,
+    size_t cap) {
+    int n;
+    if (!room || !code) return 0;
+    n=snprintf(ad,cap,"tpc-code-v1%s%s",room,code);
+    return n>0 && (size_t)n<cap?n:0;
+}
+
+int cl_code_wrap(const CollabLink *link, const char *code,
+    const char *passphrase, CollabCodeBlob *out, char *err, size_t errlen) {
+    uint8_t p[1+32+16+32+32+2];
+    uint8_t kw[32], nonce[24];
+    char code_text[CL_CODE_LEN+1], pass_bare[17], ad[64];
+    unsigned long long clen=0;
+    int adlen;
+    if (!link || link->kind!=COLLAB_LINK_INVITE || !out ||
+        !ccr_room_ok(link->room) ||
+        !cl_code_normalize(code,code_text,sizeof(code_text),0) ||
+        !cl_code_bare(passphrase,pass_bare,16)) {
+        cl_fail(err,errlen,"bad join-code input");
+        return 0;
+    }
+    adlen=cl_code_ad(link->room,code_text,ad,sizeof(ad));
+    if (!adlen) {
+        cl_fail(err,errlen,"bad join-code AD");
+        return 0;
+    }
+    p[0]=1;
+    memcpy(p+1,link->opk,sizeof(link->opk));
+    memcpy(p+33,link->invite_id,sizeof(link->invite_id));
+    memcpy(p+49,link->isk,32); /* Ed25519 seed */
+    memcpy(p+81,link->room_key,sizeof(link->room_key));
+    p[113]=(uint8_t)(link->epoch>>8);
+    p[114]=(uint8_t)link->epoch;
+    randombytes_buf(out->salt,sizeof(out->salt));
+    if (crypto_pwhash(kw,sizeof(kw),pass_bare,strlen(pass_bare),
+            out->salt,CL_CODE_OPS,CL_CODE_MEMLIMIT,
+            crypto_pwhash_ALG_ARGON2ID13)!=0) {
+        sodium_memzero(p,sizeof(p));
+        sodium_memzero(pass_bare,sizeof(pass_bare));
+        cl_fail(err,errlen,"join-code KDF failed");
+        return 0;
+    }
+    if (24+sizeof(p)+crypto_aead_xchacha20poly1305_ietf_ABYTES>
+            sizeof(out->w)) {
+        sodium_memzero(p,sizeof(p));
+        sodium_memzero(pass_bare,sizeof(pass_bare));
+        sodium_memzero(kw,sizeof(kw));
+        cl_fail(err,errlen,"join-code blob too large");
+        return 0;
+    }
+    randombytes_buf(nonce,sizeof(nonce));
+    memcpy(out->w,nonce,sizeof(nonce));
+    if (crypto_aead_xchacha20poly1305_ietf_encrypt(out->w+24,&clen,p,
+            sizeof(p),(const unsigned char *)ad,(unsigned long long)adlen,
+            NULL,nonce,kw)!=0) {
+        sodium_memzero(p,sizeof(p));
+        sodium_memzero(pass_bare,sizeof(pass_bare));
+        sodium_memzero(kw,sizeof(kw));
+        cl_fail(err,errlen,"join-code wrap failed");
+        return 0;
+    }
+    out->wlen=(size_t)(24+clen);
+    out->memlimit=CL_CODE_MEMLIMIT;
+    out->ops=CL_CODE_OPS;
+    out->argon2id=1;
+    sodium_memzero(p,sizeof(p));
+    sodium_memzero(pass_bare,sizeof(pass_bare));
+    sodium_memzero(kw,sizeof(kw));
+    sodium_memzero(ad,sizeof(ad));
+    return 1;
+}
+
+int cl_code_unwrap(const CollabCodeBlob *blob, const char *code,
+    const char *passphrase, CollabLink *link, char *err, size_t errlen) {
+    uint8_t p[1+32+16+32+32+2];
+    uint8_t kw[32], pk[32];
+    char code_text[CL_CODE_LEN+1], pass_bare[17], ad[64];
+    unsigned long long plen=0;
+    int adlen;
+    if (!blob || !link || !blob->argon2id || !ccr_room_ok(link->room) ||
+        blob->wlen!=24+sizeof(p)+crypto_aead_xchacha20poly1305_ietf_ABYTES ||
+        blob->wlen>sizeof(blob->w) ||
+        blob->memlimit<(16u*1024u*1024u) ||
+        blob->memlimit>(512u*1024u*1024u) || blob->ops<1 || blob->ops>10 ||
+        !cl_code_normalize(code,code_text,sizeof(code_text),0) ||
+        !cl_code_bare(passphrase,pass_bare,16)) {
+        cl_fail(err,errlen,"bad join-code blob");
+        return 0;
+    }
+    adlen=cl_code_ad(link->room,code_text,ad,sizeof(ad));
+    if (!adlen) {
+        cl_fail(err,errlen,"bad join-code AD");
+        return 0;
+    }
+    if (crypto_pwhash(kw,sizeof(kw),pass_bare,strlen(pass_bare),
+            blob->salt,blob->ops,blob->memlimit,
+            crypto_pwhash_ALG_ARGON2ID13)!=0) {
+        sodium_memzero(pass_bare,sizeof(pass_bare));
+        cl_fail(err,errlen,"join-code KDF failed");
+        return 0;
+    }
+    if (crypto_aead_xchacha20poly1305_ietf_decrypt(p,&plen,NULL,
+            blob->w+24,blob->wlen-24,(const unsigned char *)ad,
+            (unsigned long long)adlen,blob->w,kw)!=0 ||
+        plen!=sizeof(p) || p[0]!=1) {
+        sodium_memzero(p,sizeof(p));
+        sodium_memzero(pass_bare,sizeof(pass_bare));
+        sodium_memzero(kw,sizeof(kw));
+        cl_fail(err,errlen,"wrong code or passphrase");
+        return 0;
+    }
+    link->kind=COLLAB_LINK_INVITE;
+    memcpy(link->opk,p+1,sizeof(link->opk));
+    memcpy(link->invite_id,p+33,sizeof(link->invite_id));
+    if (crypto_sign_seed_keypair(pk,link->isk,p+49)!=0) {
+        sodium_memzero(p,sizeof(p));
+        sodium_memzero(pass_bare,sizeof(pass_bare));
+        sodium_memzero(kw,sizeof(kw));
+        cl_fail(err,errlen,"join-code invite key");
+        return 0;
+    }
+    memcpy(link->room_key,p+81,sizeof(link->room_key));
+    link->epoch=(uint16_t)(((uint16_t)p[113]<<8)|p[114]);
+    sodium_memzero(p,sizeof(p));
+    sodium_memzero(pk,sizeof(pk));
+    sodium_memzero(pass_bare,sizeof(pass_bare));
+    sodium_memzero(kw,sizeof(kw));
+    sodium_memzero(ad,sizeof(ad));
+    return 1;
+}

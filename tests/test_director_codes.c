@@ -5,6 +5,12 @@
 #include <stdio.h>
 #include <string.h>
 static const char room[]="aaaaaaaaaaaaaaaaaaaaaaaaaa";
+static const char invite[]="aaaaaaaaaaaaaaaaaaaaaaaaaa";
+static const uint8_t salt[16]={0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15};
+static int add_code(const char *room_id, const char *code, const uint8_t *w,
+    size_t wlen, uint32_t memlimit, unsigned ops) {
+    return director_code_add(room_id,invite,code,w,wlen,salt,memlimit,ops);
+}
 int main(void) {
     uint8_t w[DIRECTOR_CODE_W_MAX];
     const DirectorCode *found;
@@ -23,36 +29,38 @@ int main(void) {
     assert(!director_code_valid("K7QF-92XM-PD4"));
     assert(director_code_valid("K7QF-92XM-PD4T"));
     /* Bad rooms, bounds and payloads fail closed. */
-    assert(!director_code_add("short","K7QF-92XM-PD4T",w,20,
+    assert(!director_code_add("short",invite,"K7QF-92XM-PD4T",w,20,salt,
         128u*1024u*1024u,3));
-    assert(!director_code_add(room,"bad",w,20,128u*1024u*1024u,3));
-    assert(!director_code_add(room,"K7QF-92XM-PD4T",NULL,20,
+    assert(!add_code(room,"bad",w,20,128u*1024u*1024u,3));
+    assert(!add_code(room,"K7QF-92XM-PD4T",NULL,20,
         128u*1024u*1024u,3));
-    assert(!director_code_add(room,"K7QF-92XM-PD4T",w,0,
+    assert(!add_code(room,"K7QF-92XM-PD4T",w,0,
         128u*1024u*1024u,3));
-    assert(!director_code_add(room,"K7QF-92XM-PD4T",w,
+    assert(!add_code(room,"K7QF-92XM-PD4T",w,
         DIRECTOR_CODE_W_MAX+1,128u*1024u*1024u,3));
-    assert(!director_code_add(room,"K7QF-92XM-PD4T",w,20,
+    assert(!add_code(room,"K7QF-92XM-PD4T",w,20,
         8u*1024u*1024u,3));
-    assert(!director_code_add(room,"K7QF-92XM-PD4T",w,20,
+    assert(!add_code(room,"K7QF-92XM-PD4T",w,20,
         1024u*1024u*1024u,3));
-    assert(!director_code_add(room,"K7QF-92XM-PD4T",w,20,
+    assert(!add_code(room,"K7QF-92XM-PD4T",w,20,
         128u*1024u*1024u,0));
-    assert(!director_code_add(room,"K7QF-92XM-PD4T",w,20,
+    assert(!add_code(room,"K7QF-92XM-PD4T",w,20,
         128u*1024u*1024u,11));
     assert(director_code_find("K7QF-92XM-PD4T")==NULL);
     /* Round trip: opaque bytes, KDF params and room preserved. */
-    assert(director_code_add(room,"K7QF-92XM-PD4T",w,20,
+    assert(add_code(room,"K7QF-92XM-PD4T",w,20,
         128u*1024u*1024u,3));
     found=director_code_find("K7QF-92XM-PD4T");
     assert(found!=NULL);
     assert(found->wlen==20 && !memcmp(found->w,w,20));
     assert(found->memlimit==128u*1024u*1024u && found->ops==3);
     assert(!strcmp(found->room,room));
+    assert(!strcmp(found->invite_id,invite));
+    assert(!memcmp(found->salt,salt,sizeof(salt)));
     assert(director_code_find("AAAA-AAAAA-AAAAA")==NULL);
     /* Replacement keeps one slot and new bytes. */
     memset(w,0xab,32);
-    assert(director_code_add(room,"K7QF-92XM-PD4T",w,32,
+    assert(add_code(room,"K7QF-92XM-PD4T",w,32,
         64u*1024u*1024u,4));
     found=director_code_find("K7QF-92XM-PD4T");
     assert(found && found->wlen==32 && found->w[0]==0xab);
@@ -68,9 +76,9 @@ int main(void) {
         code[8]=a[(i*5)%32]; code[9]='-';
         code[10]=a[(i*13)%32]; code[11]=a[(i*17)%32];
         code[12]=a[(i*19)%32]; code[13]=a[(i*23)%32]; code[14]=0;
-        assert(director_code_add(room,code,w,32,128u*1024u*1024u,3));
+        assert(add_code(room,code,w,32,128u*1024u*1024u,3));
     }
-    assert(!director_code_add(room,"ZZZZ-ZZZZZ-ZZZZZ",w,32,
+    assert(!add_code(room,"ZZZZ-ZZZZZ-ZZZZZ",w,32,
         128u*1024u*1024u,3));
     director_codes_reset();
     assert(director_code_find("K7QF-92XM-PD4T")==NULL);

@@ -39,6 +39,7 @@ static unsigned url_port(const char *url) {
 int main(void) {
     char err[512]="", config[1200], state[1200], log_path[1200];
     char invite_id[27], invite_isk[88];
+    CollabInviteCode code;
     struct stat st;
     unsigned port;
     int fd;
@@ -57,6 +58,10 @@ int main(void) {
     assert(strlen(collab_room_id())==26);
     assert(collab_invite_create(CCR_ROLE_EDITOR,1,3600,invite_id,invite_isk,
         err,sizeof(err)));
+    assert(collab_invite_create_code(CCR_ROLE_EDITOR,1,3600,invite_id,
+        invite_isk,&code,err,sizeof(err)));
+    assert(code.code[0] && code.passphrase[0]);
+    for (int i=0;i<50;i++) assert(collab_poll(100)>=0);
     snprintf(config,sizeof(config),"%s/tompouce/local-director",state);
     assert(stat(config,&st)==0 && S_ISDIR(st.st_mode));
     assert((st.st_mode&0777)==0700);
@@ -66,6 +71,17 @@ int main(void) {
     port=url_port(collab_room_tag());
     assert(port>0);
     collab_disconnect();
+    if (!collab_join_code("127.0.0.1",port,1,code.code,code.passphrase,
+            err,sizeof(err))) {
+        fprintf(stderr,"join-code failed: %s\n",err);
+        return 1;
+    }
+    assert(collab_joined());
+    collab_disconnect();
+    /* The invite is single-use; the same code must now read as the
+       indistinguishable decoy and fail to unwrap. */
+    assert(!collab_join_code("127.0.0.1",port,1,code.code,code.passphrase,
+        err,sizeof(err)));
     collab_local_shutdown();
     assert(!collab_local_active());
     fd=socket(AF_INET,SOCK_STREAM,0);

@@ -7,6 +7,9 @@
 #include <libwebsockets.h>
 #include "client_limit.h"
 #include "collab_proto.h"
+#ifndef DIRECTOR_CODES_STANDALONE
+#include "room.h"
+#endif
 #include <sodium.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +26,7 @@ static uint64_t codes_now_us(void) {
     clock_gettime(CLOCK_MONOTONIC,&now);
     return (uint64_t)now.tv_sec*1000000u+(uint64_t)now.tv_nsec/1000u;
 }
+static int code_live(const DirectorCode *c);
 int director_code_valid(const char *code) {
     size_t i;
     if (!code || strlen(code)!=DIRECTOR_CODE_LEN) return 0;
@@ -35,12 +39,18 @@ int director_code_valid(const char *code) {
     }
     return 1;
 }
-int director_code_add(const char *room, const char *code,
-    const uint8_t *w, size_t wlen, uint32_t memlimit, unsigned ops) {
+int director_code_add(const char *room, const char *invite_id,
+    const char *code, const uint8_t *w, size_t wlen,
+    const uint8_t salt[16], uint32_t memlimit, unsigned ops) {
     DirectorCode *slot=NULL;
+    uint8_t idraw[16];
+    size_t outlen=0;
     unsigned i;
-    if (!room || strlen(room)!=26 || !director_code_valid(code) ||
-        !w || !wlen || wlen>DIRECTOR_CODE_W_MAX ||
+    if (!room || strlen(room)!=26 || !invite_id ||
+        strlen(invite_id)!=26 ||
+        !cp_b32_decode(invite_id,idraw,sizeof(idraw),&outlen) ||
+        outlen!=sizeof(idraw) || !director_code_valid(code) ||
+        !w || !wlen || wlen>DIRECTOR_CODE_W_MAX || !salt ||
         memlimit<(16u*1024u*1024u) || memlimit>(512u*1024u*1024u) ||
         ops<1 || ops>10)
         return 0;
@@ -55,14 +65,24 @@ int director_code_add(const char *room, const char *code,
                 slot=&codes[i];
                 break;
             }
-        if (!slot) return 0;
     }
+    /* Reuse a code whose invite has expired, been revoked, exhausted,
+       rotated or deleted instead of refusing new invites forever. */
+    if (!slot) {
+        for (i=0;i<DIRECTOR_CODE_MAX;i++)
+            if (codes[i].used && !code_live(&codes[i])) {
+                slot=&codes[i];
+                break;
+            }
+    }
+    if (!slot) return 0;
     memset(slot,0,sizeof(*slot));
     memcpy(slot->code,code,DIRECTOR_CODE_LEN+1);
     memcpy(slot->room,room,27);
+    memcpy(slot->invite_id,invite_id,27);
     memcpy(slot->w,w,wlen);
     slot->wlen=wlen;
-    randombytes_buf(slot->salt,sizeof(slot->salt));
+    memcpy(slot->salt,salt,sizeof(slot->salt));
     slot->memlimit=memlimit;
     slot->ops=ops;
     slot->used=1;
@@ -105,6 +125,31 @@ static int send_json(struct lws *wsi, const char *text, size_t len) {
     n=(int)lws_write(wsi,(unsigned char *)text,len,LWS_WRITE_HTTP_FINAL);
     return n==(int)len?lws_http_transaction_completed(wsi):-1;
 }
+/* A code is live only while its invite is still usable: same room and
+   epoch, not revoked, unexpired and not exhausted. Room deletion makes
+   the lookup fail too, so the HTTP path answers with a decoy. */
+#ifdef DIRECTOR_CODES_STANDALONE
+static int code_live(const DirectorCode *c) {
+    (void)c;
+    return 1;
+}
+#else
+static int code_live(const DirectorCode *c) {
+    DirectorRoom *room;
+    time_t now=time(NULL);
+    unsigned i;
+    if (!c) return 0;
+    room=director_room_find(c->room);
+    if (!room) return 0;
+    for (i=0;i<DIRECTOR_INVITES_MAX;i++) {
+        const DirectorInvite *inv=&room->invites[i];
+        if (inv->used && !strcmp(inv->id,c->invite_id))
+            return !inv->revoked && inv->epoch==room->key_epoch &&
+                (uint64_t)now<inv->expires && inv->uses<inv->max_uses;
+    }
+    return 0;
+}
+#endif
 int director_codes_http(struct lws *wsi, enum lws_callback_reasons reason,
     const char *uri) {
     static const char prefix[]="/v1/codes/";
@@ -130,6 +175,7 @@ int director_codes_http(struct lws *wsi, enum lws_callback_reasons reason,
         }
     }
     found=director_code_find(uri+sizeof(prefix)-1);
+    if (found && !code_live(found)) found=NULL;
     if (found) {
         blob=found->w;
         len=found->wlen;

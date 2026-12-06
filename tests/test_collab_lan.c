@@ -54,29 +54,34 @@ static void udp_fallback_probe(void) {
     assert(recv(fd,buf,sizeof(buf),MSG_DONTWAIT)<0);
     assert(sendto(fd,query,sizeof(query)-1,0,(struct sockaddr *)&addr,
         sizeof(addr))==(ssize_t)(sizeof(query)-1));
-    for (i=0;i<40 && n<=0;i++) {
+    int found=0;
+    for (i=0;i<40 && !found;i++) {
         collab_lan_announce_poll();
         n=recv(fd,buf,sizeof(buf)-1,MSG_DONTWAIT);
-        if (n<=0) usleep(50000);
+        if (n<=0) {
+            usleep(50000);
+            continue;
+        }
+        buf[n]=0;
+        obj=cJSON_ParseWithLength(buf,(size_t)n);
+        if (!obj) continue;
+        type=cJSON_GetObjectItemCaseSensitive(obj,"t");
+        name=cJSON_GetObjectItemCaseSensitive(obj,"name");
+        host=cJSON_GetObjectItemCaseSensitive(obj,"host");
+        port=cJSON_GetObjectItemCaseSensitive(obj,"port");
+        fp=cJSON_GetObjectItemCaseSensitive(obj,"fp");
+        if (cJSON_IsString(type) && !strcmp(type->valuestring,
+                "tompouce-node") &&
+            cJSON_IsString(name) && !strcmp(name->valuestring,"test-node") &&
+            cJSON_IsString(host) && !strcmp(host->valuestring,"127.0.0.1") &&
+            cJSON_IsNumber(port) && port->valueint==7420 &&
+            cJSON_IsString(fp) &&
+            !strcmp(fp->valuestring,"abcdefghijklmnop"))
+            found=1;
+        cJSON_Delete(obj);
     }
     close(fd);
-    assert(n>0);
-    buf[n]=0;
-    obj=cJSON_ParseWithLength(buf,(size_t)n);
-    assert(obj);
-    type=cJSON_GetObjectItemCaseSensitive(obj,"t");
-    name=cJSON_GetObjectItemCaseSensitive(obj,"name");
-    host=cJSON_GetObjectItemCaseSensitive(obj,"host");
-    port=cJSON_GetObjectItemCaseSensitive(obj,"port");
-    fp=cJSON_GetObjectItemCaseSensitive(obj,"fp");
-    assert(cJSON_IsString(type) && !strcmp(type->valuestring,
-        "tompouce-node"));
-    assert(cJSON_IsString(name) && !strcmp(name->valuestring,"test-node"));
-    assert(cJSON_IsString(host) && !strcmp(host->valuestring,"127.0.0.1"));
-    assert(cJSON_IsNumber(port) && port->valueint==7420);
-    assert(cJSON_IsString(fp) &&
-        !strcmp(fp->valuestring,"abcdefghijklmnop"));
-    cJSON_Delete(obj);
+    assert(found);
 }
 
 int main(void) {

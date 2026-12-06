@@ -547,6 +547,76 @@ int main(void) {
         CHECK(!strcmp(nick,"member-999"),"unknown member nick text");
     }
 
+    /* Short join code (§14.4): canonical text, wrong-passphrase and
+       tamper rejection, and an exact invite field round-trip. */
+    {
+        CollabLink code_link, opened;
+        CollabCodeBlob blob, bad;
+        CollabInviteCode generated;
+        uint8_t seed[32], pk[32];
+        char canonical[CL_CODE_LEN+1];
+        memset(&code_link,0,sizeof(code_link));
+        memset(&opened,0,sizeof(opened));
+        code_link.kind=COLLAB_LINK_INVITE;
+        snprintf(code_link.room,sizeof(code_link.room),"%s",
+            "mfrggzdfmztwq2lknnwg23tpoa");
+        randombytes_buf(code_link.opk,sizeof(code_link.opk));
+        randombytes_buf(code_link.invite_id,
+            sizeof(code_link.invite_id));
+        randombytes_buf(code_link.room_key,sizeof(code_link.room_key));
+        randombytes_buf(seed,sizeof(seed));
+        CHECK(crypto_sign_seed_keypair(pk,code_link.isk,seed)==0,
+            "invite seed keypair");
+        code_link.epoch=7;
+        CHECK(cl_code_generate(generated.code,generated.passphrase),
+            "code generate");
+        CHECK(strlen(generated.code)==CL_CODE_LEN &&
+            generated.code[4]=='-' && generated.code[9]=='-',
+            "code shape");
+        CHECK(strlen(generated.passphrase)==CL_PASS_LEN &&
+            generated.passphrase[4]=='-' &&
+            generated.passphrase[9]=='-' &&
+            generated.passphrase[14]=='-',"passphrase shape");
+        CHECK(cl_code_normalize("k7qf92xmpd4t",canonical,
+            sizeof(canonical),0),"code normalize");
+        CHECK(!strcmp(canonical,"K7QF-92XM-PD4T"),"code canonical text");
+        CHECK(cl_code_wrap(&code_link,generated.code,generated.passphrase,
+            &blob,NULL,0),"code wrap");
+        snprintf(opened.room,sizeof(opened.room),"%s",code_link.room);
+        snprintf(opened.host,sizeof(opened.host),"%s","127.0.0.1");
+        opened.port=7420;
+        opened.plaintext=1;
+        CHECK(cl_code_unwrap(&blob,generated.code,generated.passphrase,
+            &opened,NULL,0),"code unwrap");
+        CHECK(opened.kind==COLLAB_LINK_INVITE &&
+            !memcmp(opened.opk,code_link.opk,sizeof(opened.opk)) &&
+            !memcmp(opened.invite_id,code_link.invite_id,
+                sizeof(opened.invite_id)) &&
+            !memcmp(opened.isk,code_link.isk,sizeof(opened.isk)) &&
+            !memcmp(opened.room_key,code_link.room_key,
+                sizeof(opened.room_key)) && opened.epoch==7,
+            "code round-trip fields");
+        memset(&bad,0,sizeof(bad));
+        snprintf(opened.room,sizeof(opened.room),"%s",code_link.room);
+        CHECK(!cl_code_unwrap(&blob,generated.code,
+            "AAAA-AAAA-AAAA-AAAA",&opened,NULL,0),
+            "wrong passphrase rejected");
+        bad=blob;
+        bad.w[30]^=1;
+        CHECK(!cl_code_unwrap(&bad,generated.code,generated.passphrase,
+            &opened,NULL,0),"tampered blob rejected");
+        bad=blob;
+        bad.memlimit=1;
+        CHECK(!cl_code_unwrap(&bad,generated.code,generated.passphrase,
+            &opened,NULL,0),"hostile KDF rejected");
+        CHECK(!cl_code_unwrap(&blob,generated.code,"",&opened,NULL,0),
+            "empty passphrase rejected");
+        cl_link_clear(&code_link);
+        cl_link_clear(&opened);
+        sodium_memzero(&blob,sizeof(blob));
+        sodium_memzero(&bad,sizeof(bad));
+        sodium_memzero(&generated,sizeof(generated));
+    }
     cl_link_clear(&link);
     snprintf(path,sizeof(path),"%s/tompouce/collab.json",dir);
     unlink(path);

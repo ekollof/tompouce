@@ -640,7 +640,10 @@ these listeners use a numeric host or localhost and a matching Origin
 when the browser sends one. On a LAN, `/collab invite editor --link` shows
 an `http://` invite link in a private view. Its fragment carries the room key and invite
 secret; share it only through a private channel, and join it with
-`/collab join <link>` (plaintext `ws://` on the LAN). Discovery exposes node
+`/collab join <link>` (plaintext `ws://` on the LAN). Alternatively use
+`/collab invite editor --code` and `/collab join-code <host:port> <code>`
+with the generated passphrase; the director stores only the wrapped
+invite and checks its expiry, uses, revocation and epoch. Discovery exposes node
 presence, names, fingerprints and lobby ids. The fingerprint is announced
 without authentication. Use a trusted network for plaintext control traffic.
 

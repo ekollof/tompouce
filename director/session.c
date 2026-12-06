@@ -1,4 +1,5 @@
 #include "session.h"
+#include "codes.h"
 #include "collab_proto.h"
 #include "collab_crypto.h"
 #include "load.h"
@@ -2029,10 +2030,67 @@ static int invite_room_bytes(const char *room_id, uint8_t out[16]) {
     if (!cp_b32_decode(room_id,out,16,&outlen) || outlen!=16) return 0;
     return 1;
 }
+/* Optional join-code wrapper (§14.4): the owner client wraps the invite
+   locally and sends ciphertext plus its own salt. The director stores it
+   only after the invite signature and slot checks pass. A missing code
+   object is fine; a malformed one fails the whole invite. */
+static int invite_code_add(const cJSON *item, const char *room,
+    const char *invite_id, char *err, size_t errlen) {
+    const cJSON *code, *w, *kdf, *alg, *salt, *mem, *ops;
+    uint8_t raw[DIRECTOR_CODE_W_MAX], salt_raw[16];
+    size_t rawlen=0, saltlen=0;
+    double memlimit, opcount;
+    if (!item) return 1;
+    if (!cJSON_IsObject(item)) goto bad;
+    code=cJSON_GetObjectItemCaseSensitive(item,"code");
+    w=cJSON_GetObjectItemCaseSensitive(item,"w");
+    kdf=cJSON_GetObjectItemCaseSensitive(item,"kdf");
+    if (!cJSON_IsString(code) || !code->valuestring ||
+        !director_code_valid(code->valuestring) ||
+        !cJSON_IsString(w) || !w->valuestring ||
+        !cJSON_IsObject(kdf))
+        goto bad;
+    if (!cp_b64_decode(w->valuestring,raw,sizeof(raw),&rawlen) ||
+        !rawlen || rawlen>DIRECTOR_CODE_W_MAX)
+        goto bad;
+    alg=cJSON_GetObjectItemCaseSensitive(kdf,"alg");
+    salt=cJSON_GetObjectItemCaseSensitive(kdf,"salt");
+    mem=cJSON_GetObjectItemCaseSensitive(kdf,"memlimit");
+    ops=cJSON_GetObjectItemCaseSensitive(kdf,"ops");
+    if (!cJSON_IsString(alg) || !alg->valuestring ||
+        strcmp(alg->valuestring,"argon2id13") ||
+        !cJSON_IsString(salt) || !salt->valuestring ||
+        !cp_b64_decode(salt->valuestring,salt_raw,sizeof(salt_raw),
+            &saltlen) || saltlen!=sizeof(salt_raw) ||
+        !cJSON_IsNumber(mem) || !cJSON_IsNumber(ops) ||
+        !isfinite(mem->valuedouble) || !isfinite(ops->valuedouble))
+        goto bad;
+    memlimit=mem->valuedouble;
+    opcount=ops->valuedouble;
+    if (!(memlimit>=16.0*1024*1024 && memlimit<=512.0*1024*1024) ||
+        memlimit!=(double)(uint32_t)memlimit ||
+        opcount<1 || opcount>10 || opcount!=(double)(unsigned)opcount)
+        goto bad;
+    if (!director_code_add(room,invite_id,code->valuestring,raw,rawlen,
+            salt_raw,(uint32_t)memlimit,(unsigned)opcount)) {
+        if (err && errlen) {
+            snprintf(err,errlen,"join-code store is full");
+            err[errlen-1]=0;
+        }
+        return 0;
+    }
+    return 1;
+bad:
+    if (err && errlen) {
+        snprintf(err,errlen,"bad join-code fields");
+        err[errlen-1]=0;
+    }
+    return 0;
+}
 static void handle_invite_create(DirectorSession *s, const CpMsg *msg) {
     const void *obj=msg->owned;
     const cJSON *id_item, *ipk_item, *role_item, *epoch_item, *exp_item,
-        *uses_item, *osig_item;
+        *uses_item, *osig_item, *code_item;
     uint8_t ipk[32], osig[64], room_bytes[16], icert[90];
     uint8_t invite_id[16];
     size_t outlen=0;
@@ -2056,6 +2114,7 @@ static void handle_invite_create(DirectorSession *s, const CpMsg *msg) {
     uses_item=cJSON_GetObjectItemCaseSensitive((const cJSON *)obj,
         "max_uses");
     osig_item=cJSON_GetObjectItemCaseSensitive((const cJSON *)obj,"osig");
+    code_item=cJSON_GetObjectItemCaseSensitive((const cJSON *)obj,"code");
     if (!cJSON_IsString(id_item) || !id_item->valuestring ||
         !cJSON_IsString(ipk_item) || !cJSON_IsNumber(role_item) ||
         !cJSON_IsNumber(epoch_item) || !cJSON_IsNumber(exp_item) ||
@@ -2131,6 +2190,17 @@ static void handle_invite_create(DirectorSession *s, const CpMsg *msg) {
         if (slot>=DIRECTOR_INVITES_MAX) {
             send_error(s,CP_E_QUOTA,"too many invites",msg->has_id,msg->id);
             return;
+        }
+        {
+            char code_err[96]="";
+            int code_ok=invite_code_add(code_item,s->room->id,
+                    id_item->valuestring,code_err,sizeof(code_err));
+            if (!code_ok) {
+                send_error(s,CP_E_SCHEMA,
+                    code_err[0]?code_err:"bad invite code",msg->has_id,
+                    msg->id);
+                return;
+            }
         }
         {
             DirectorInvite *entry=&s->room->invites[slot];

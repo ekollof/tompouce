@@ -7129,6 +7129,114 @@ int collab_join_link(const CollabLink *link, const char *nick_override,
     char *err, size_t errlen) {
     return collab_join_link_tls(link,nick_override,NULL,NULL,NULL,err,errlen);
 }
+/* Fetch and parse GET /v1/codes/<code> from a LAN or self-hosted
+   director. The response is public ciphertext plus the client's salt. */
+static int collab_code_get(const char *authority, unsigned port,
+    int plaintext, const char *code, CollabCodeBlob *blob, char *room,
+    size_t roomcap, char *err, size_t errlen) {
+    char url[512];
+    CURL *h=NULL;
+    CollabBlobBody body={0};
+    CURLcode code_result;
+    long status=0;
+    cJSON *root=NULL;
+    const cJSON *w_item, *room_item, *kdf, *alg, *salt, *mem, *ops;
+    size_t outlen=0;
+    int ok=0;
+    if (!authority || !port || port>65535 || !plaintext || !code || !blob ||
+        !room || !roomcap)
+        return 0;
+    if (snprintf(url,sizeof(url),"%s://%s:%u/v1/codes/%s",
+            plaintext?"http":"https",authority,port,code)>=
+            (int)sizeof(url))
+        return 0;
+    h=curl_easy_init();
+    if (!h) return 0;
+    collab_blob_curl(h,url);
+    curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,collab_blob_write);
+    curl_easy_setopt(h,CURLOPT_WRITEDATA,&body);
+    code_result=curl_easy_perform(h);
+    if (code_result==CURLE_OK)
+        curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&status);
+    curl_easy_cleanup(h);
+    if (code_result!=CURLE_OK || status!=200 || !body.data || !body.len ||
+        body.len>65536)
+        goto done;
+    root=cJSON_ParseWithLength((const char *)body.data,body.len);
+    if (!root) goto done;
+    w_item=cJSON_GetObjectItemCaseSensitive(root,"w");
+    room_item=cJSON_GetObjectItemCaseSensitive(root,"room");
+    kdf=cJSON_GetObjectItemCaseSensitive(root,"kdf");
+    if (!cJSON_IsString(w_item) || !w_item->valuestring ||
+        !cJSON_IsString(room_item) || !room_item->valuestring ||
+        !ccr_room_ok(room_item->valuestring) || !cJSON_IsObject(kdf))
+        goto done;
+    if (!cp_b64_decode(w_item->valuestring,blob->w,sizeof(blob->w),
+            &outlen) || !outlen || outlen>sizeof(blob->w))
+        goto done;
+    blob->wlen=outlen;
+    snprintf(room,roomcap,"%s",room_item->valuestring);
+    alg=cJSON_GetObjectItemCaseSensitive(kdf,"alg");
+    salt=cJSON_GetObjectItemCaseSensitive(kdf,"salt");
+    mem=cJSON_GetObjectItemCaseSensitive(kdf,"memlimit");
+    ops=cJSON_GetObjectItemCaseSensitive(kdf,"ops");
+    if (!cJSON_IsString(alg) || !alg->valuestring ||
+        strcmp(alg->valuestring,"argon2id13") ||
+        !cJSON_IsString(salt) || !salt->valuestring ||
+        !cp_b64_decode(salt->valuestring,blob->salt,sizeof(blob->salt),
+            &outlen) || outlen!=sizeof(blob->salt) ||
+        !cJSON_IsNumber(mem) || !cJSON_IsNumber(ops) ||
+        !isfinite(mem->valuedouble) || !isfinite(ops->valuedouble))
+        goto done;
+    blob->memlimit=(uint32_t)mem->valuedouble;
+    blob->ops=(unsigned)ops->valuedouble;
+    if (mem->valuedouble!=blob->memlimit ||
+        ops->valuedouble!=blob->ops ||
+        blob->memlimit<(16u*1024u*1024u) ||
+        blob->memlimit>(512u*1024u*1024u) ||
+        blob->ops<1 || blob->ops>10)
+        goto done;
+    blob->argon2id=1;
+    ok=1;
+done:
+    cJSON_Delete(root);
+    if (body.data) {
+        sodium_memzero(body.data,body.len);
+        free(body.data);
+    }
+    if (!ok && err && errlen)
+        snprintf(err,errlen,"collab: join-code lookup failed");
+    return ok;
+}
+int collab_join_code(const char *host, unsigned port, int plaintext,
+    const char *code, const char *passphrase, char *err, size_t errlen) {
+    CollabCodeBlob blob;
+    CollabLink link;
+    char authority[CL_HOST_MAX+8], room[27], canonical[CL_CODE_LEN+1];
+    int ok=0;
+    memset(&blob,0,sizeof(blob));
+    memset(&link,0,sizeof(link));
+    if (!host || !port || port>65535 || !plaintext || !code || !passphrase ||
+        !collab_url_host(host,authority,sizeof(authority)) ||
+        !cl_code_normalize(code,canonical,sizeof(canonical),0)) {
+        collab_fail(err,errlen,"collab: bad join-code target");
+        return 0;
+    }
+    if (!collab_code_get(authority,port,plaintext,canonical,&blob,room,
+            sizeof(room),err,errlen))
+        goto done;
+    snprintf(link.host,sizeof(link.host),"%s",host);
+    link.port=port;
+    link.plaintext=plaintext;
+    snprintf(link.room,sizeof(link.room),"%s",room);
+    if (!cl_code_unwrap(&blob,canonical,passphrase,&link,err,errlen))
+        goto done;
+    ok=collab_join_link(&link,NULL,err,errlen);
+done:
+    cl_link_clear(&link);
+    sodium_memzero(&blob,sizeof(blob));
+    return ok;
+}
 int collab_join_lan_lobby(const char *host, unsigned port, const char *room,
     char *err, size_t errlen) {
     CollabConfig cfg;
@@ -7989,8 +8097,62 @@ int collab_member_verified(uint32_t id) {
    owner key, registers it with the director, and returns the link
    material. The invite secret never leaves this machine except through
    the returned out-of-band string. */
-int collab_invite_create(int role, unsigned max_uses, unsigned long ttl_s,
-    char out_id[27], char out_isk_b64[88], char *err, size_t errlen) {
+static int collab_live_invite_link(const char *id_b32,
+    const uint8_t isk[64], CollabLink *link);
+/* Generate the code/passphrase and attach the wrapped blob to an already
+   built invite_create message. Returns 1 on success. */
+static int collab_invite_attach_code(cJSON *msg, const char *id_text,
+    const uint8_t isk[CCR_SK_BYTES], CollabInviteCode *out, char *err,
+    size_t errlen) {
+    CollabCodeBlob blob;
+    CollabLink link;
+    char *w_b64=NULL, *salt_b64=NULL;
+    cJSON *code_obj=NULL, *kdf=NULL;
+    int ok=0;
+    memset(&blob,0,sizeof(blob));
+    memset(&link,0,sizeof(link));
+    if (out) memset(out,0,sizeof(*out));
+    if (!msg || !id_text || !isk || !out) goto done;
+    if (!cl_code_generate(out->code,out->passphrase) ||
+        !collab_live_invite_link(id_text,isk,&link) ||
+        !cl_code_wrap(&link,out->code,out->passphrase,&blob,err,errlen))
+        goto done;
+    cl_link_clear(&link);
+    w_b64=collab_b64enc(blob.w,blob.wlen);
+    salt_b64=collab_b64enc(blob.salt,sizeof(blob.salt));
+    if (!w_b64 || !salt_b64) goto done;
+    code_obj=cJSON_CreateObject();
+    kdf=cJSON_CreateObject();
+    if (!code_obj || !kdf) goto done;
+    if (!cJSON_AddStringToObject(code_obj,"code",out->code) ||
+        !cJSON_AddStringToObject(code_obj,"w",w_b64) ||
+        !cJSON_AddStringToObject(kdf,"alg","argon2id13") ||
+        !cJSON_AddStringToObject(kdf,"salt",salt_b64))
+        goto done;
+    cJSON_AddNumberToObject(kdf,"memlimit",(double)blob.memlimit);
+    cJSON_AddNumberToObject(kdf,"ops",(double)blob.ops);
+    if (!cJSON_AddItemToObject(code_obj,"kdf",kdf)) goto done;
+    kdf=NULL;
+    if (!cJSON_AddItemToObject(msg,"code",code_obj)) goto done;
+    code_obj=NULL;
+    ok=1;
+done:
+    if (code_obj) cJSON_Delete(code_obj);
+    if (kdf) cJSON_Delete(kdf);
+    free(w_b64);
+    free(salt_b64);
+    cl_link_clear(&link);
+    sodium_memzero(&blob,sizeof(blob));
+    if (!ok) {
+        if (out) sodium_memzero(out,sizeof(*out));
+        if (err && errlen)
+            snprintf(err,errlen,"collab: could not build the join code");
+    }
+    return ok;
+}
+static int collab_invite_create_inner(int role, unsigned max_uses,
+    unsigned long ttl_s, char out_id[27], char out_isk_b64[88],
+    CollabInviteCode *code_out, char *err, size_t errlen) {
     CollabInvite invite;
     uint8_t isk[CCR_SK_BYTES], osk[CCR_SK_BYTES];
     uint8_t file_opk[CCR_PK_BYTES];
@@ -8084,10 +8246,18 @@ int collab_invite_create(int role, unsigned max_uses, unsigned long ttl_s,
     free(ipk_b64);
     free(osig_b64);
     sodium_memzero(&invite,sizeof(invite));
+    if (code_out && !collab_invite_attach_code(msg,id_text,isk,code_out,
+            err,errlen)) {
+        cJSON_Delete(msg);
+        free(isk_b64);
+        sodium_memzero(isk,sizeof(isk));
+        return 0;
+    }
     if (!collab_send_json(msg)) {
         cJSON_Delete(msg);
         free(isk_b64);
         sodium_memzero(isk,sizeof(isk));
+        if (code_out) sodium_memzero(code_out,sizeof(*code_out));
         collab_fail(err,errlen,"collab: invite_create send failed");
         return 0;
     }
@@ -8098,17 +8268,28 @@ int collab_invite_create(int role, unsigned max_uses, unsigned long ttl_s,
     sodium_memzero(isk,sizeof(isk));
     return 1;
 }
-int collab_invite_link(const char *id_b32, const char *isk_b64,
-    char *out, size_t cap) {
-    CollabLink link;
+int collab_invite_create(int role, unsigned max_uses, unsigned long ttl_s,
+    char out_id[27], char out_isk_b64[88], char *err, size_t errlen) {
+    return collab_invite_create_inner(role,max_uses,ttl_s,out_id,
+        out_isk_b64,NULL,err,errlen);
+}
+int collab_invite_create_code(int role, unsigned max_uses,
+    unsigned long ttl_s, char out_id[27], char out_isk_b64[88],
+    CollabInviteCode *code, char *err, size_t errlen) {
+    return collab_invite_create_inner(role,max_uses,ttl_s,out_id,
+        out_isk_b64,code,err,errlen);
+}
+/* Live room fields for a freshly minted invite. Used for link building
+   and for the join-code wrapper; no I/O. */
+static int collab_live_invite_link(const char *id_b32,
+    const uint8_t isk[64], CollabLink *link) {
     const char *rest;
     size_t hostlen, outlen=0;
     unsigned port=443;
-    int plaintext=0, ok=0;
-    if (!out || !cap || !id_b32 || !isk_b64 || !collab_url[0] ||
+    int plaintext=0;
+    if (!link || !id_b32 || !isk || !collab_url[0] ||
         !collab_joined_flag || !collab_have_roomkey)
         return 0;
-    out[0]=0;
     rest=strstr(collab_url,"://");
     if (!rest) return 0;
     if (!strncmp(collab_url,"ws://",5)) {
@@ -8121,25 +8302,40 @@ int collab_invite_link(const char *id_b32, const char *isk_b64,
     }
     rest+=3;
     hostlen=strcspn(rest,"/?#");
-    memset(&link,0,sizeof(link));
-    if (!cl_parse_authority(rest,hostlen,link.host,sizeof(link.host),port,
+    memset(link,0,sizeof(*link));
+    if (!cl_parse_authority(rest,hostlen,link->host,sizeof(link->host),port,
             &port)) return 0;
-    link.kind=COLLAB_LINK_INVITE;
-    link.port=port;
-    link.plaintext=plaintext;
-    (void)snprintf(link.room,sizeof(link.room),"%s",collab_roomid);
-    memcpy(link.opk,collab_opk,sizeof(link.opk));
-    memcpy(link.room_key,collab_roomkey,sizeof(link.room_key));
-    link.epoch=collab_key_epoch_value;
+    link->kind=COLLAB_LINK_INVITE;
+    link->port=port;
+    link->plaintext=plaintext;
+    (void)snprintf(link->room,sizeof(link->room),"%s",collab_roomid);
+    memcpy(link->opk,collab_opk,sizeof(link->opk));
+    memcpy(link->room_key,collab_roomkey,sizeof(link->room_key));
+    link->epoch=collab_key_epoch_value;
+    memcpy(link->isk,isk,64);
     if (strlen(id_b32)!=26 ||
-        !cp_b32_decode(id_b32,link.invite_id,sizeof(link.invite_id),
-            &outlen) || outlen!=sizeof(link.invite_id) ||
-        !cp_b64_decode(isk_b64,link.isk,sizeof(link.isk),&outlen) ||
-        outlen!=sizeof(link.isk))
-        goto done;
-    ok=cl_build_link(&link,0,out,cap)>0;
-done:
+        !cp_b32_decode(id_b32,link->invite_id,sizeof(link->invite_id),
+            &outlen) || outlen!=sizeof(link->invite_id))
+        return 0;
+    return 1;
+}
+int collab_invite_link(const char *id_b32, const char *isk_b64,
+    char *out, size_t cap) {
+    CollabLink link;
+    uint8_t isk[64];
+    size_t outlen=0;
+    int ok=0;
+    if (!out || !cap || !id_b32 || !isk_b64) return 0;
+    out[0]=0;
+    if (!cp_b64_decode(isk_b64,isk,sizeof(isk),&outlen) ||
+        outlen!=sizeof(isk)) {
+        sodium_memzero(isk,sizeof(isk));
+        return 0;
+    }
+    if (collab_live_invite_link(id_b32,isk,&link))
+        ok=cl_build_link(&link,0,out,cap)>0;
     cl_link_clear(&link);
+    sodium_memzero(isk,sizeof(isk));
     return ok;
 }
 /* Random room id: 16 bytes as 26 lowercase base32 chars (no padding). */

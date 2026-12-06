@@ -4,6 +4,27 @@
 #include <stdint.h>
 #define CL_LINK_MAX 2048
 #define CL_HOST_MAX 255
+/* Short join code and passphrase (§14.4): 12 code symbols shown 4-4-4
+   and 16 passphrase symbols shown 4-4-4-4, from the 32-symbol alphabet
+   without 0/O/1/I. */
+#define CL_CODE_LEN 14
+#define CL_PASS_LEN 19
+#define CL_CODE_W_MAX 512
+#define CL_CODE_MEMLIMIT (128u*1024u*1024u)
+#define CL_CODE_OPS 3u
+typedef struct {
+    uint8_t w[CL_CODE_W_MAX];
+    size_t wlen;
+    uint8_t salt[16];
+    uint32_t memlimit;
+    unsigned ops;
+    int argon2id;
+} CollabCodeBlob;
+/* The two pieces the owner shares out of band. */
+typedef struct {
+    char code[CL_CODE_LEN+1];
+    char passphrase[CL_PASS_LEN+1];
+} CollabInviteCode;
 typedef enum {
     COLLAB_LINK_INVITE=1,
     COLLAB_LINK_OWNER=2,
@@ -44,4 +65,19 @@ size_t cl_build_link(const CollabLink *link, int custom_scheme, char *out,
    (lobbies instead warn that they are public and reset when empty). */
 int cl_describe_link(const CollabLink *link, char *out, size_t cap);
 void cl_link_clear(CollabLink *link);
+/* Generate a canonical code (4-4-4) and passphrase (4-4-4-4). */
+int cl_code_generate(char code[CL_CODE_LEN+1],
+    char passphrase[CL_PASS_LEN+1]);
+/* Normalize typed input: strip spaces/hyphens, fold to uppercase and
+   require exactly 12 (code) or 16 (passphrase) alphabet symbols. Writes
+   the canonical 4-4-4 / 4-4-4-4 text. */
+int cl_code_normalize(const char *in, char *out, size_t cap, int passphrase);
+/* Wrap the invite fields in a passphrase blob. The link must be an
+   invite with room, opk, invite_id, isk, room_key and epoch set. */
+int cl_code_wrap(const CollabLink *link, const char *code,
+    const char *passphrase, CollabCodeBlob *out, char *err, size_t errlen);
+/* Unwrap into link; the caller presets room, host, port and plaintext.
+   Refuses non-Argon2id13 blobs and KDF parameters outside the brief. */
+int cl_code_unwrap(const CollabCodeBlob *blob, const char *code,
+    const char *passphrase, CollabLink *link, char *err, size_t errlen);
 #endif

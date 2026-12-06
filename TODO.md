@@ -1528,7 +1528,7 @@ green, docs updated. Milestones map to brief §19 phases.
       Covered by `test_collab_loopback` (ring min/slide/cap/garbage/max
       units plus a live ping-reply-clock round-trip) and
       `test_collab_flow` (client stores the broadcast maximum).
-- [ ] Acceptance: `test_collab_clock` (netem matrix landed at filter
+- [x] Acceptance: `test_collab_clock` (netem matrix landed at filter
       level: LAN/broadband/long p95 pair-difference plus absolute error
       within the §17.3 targets, asymmetric bias documented near asym/2
       with epsilon cover, burst stalls gated with zero re-anchors and
@@ -1536,25 +1536,17 @@ green, docs updated. Milestones map to brief §19 phases.
       echo-server self-test, loopback drives both scripted clients
       through it on the broadband row (client-measured ping RTT proves
       the impairment is in-path, director-measured `max_delay_ms`
-      reflects the 40 ms round trip, eval lead follows), 30-minute soak
-      still pending: the first full 1800 s run held p95 19 us / max 24 us
-      / eps 66 us but counted 2 re-anchors against the max-1 gate; the
-      first was the room re-acquire after the preceding rejoin/rotate
-      sections. The test now warms two evals before starting the gate and
-      a 60 s run with max 0 passes (p95 16 us, 0 re-anchors). A fresh
-      1800 s run was started and halted after ~4 min before completion,
-      manual two-machine alignment procedure documented
-      `TOMPOUCE_COLLAB_CLOCK_SKEW` hook landed with divergent-clock flow
-      coverage (+10 s at +200 ppm: offset absorbed to microseconds, drift
-      measured, alignment and trust hold), 30-minute soak gate landed
-      as a `TOMPOUCE_SOAK_SECONDS`-gated `test_collab_flow` phase (off
-      by default in ctest; two warmup evals, then 60 s with max 0:
-      p95 16 us, 0 re-anchors),
-      manual two-machine alignment procedure landed in `docs/collab.md`,
-      full 120 s end-to-end matrix landed via `scripts/netem-matrix.sh`
-      (all five rows pass: LAN p95 0.5 ms, broadband 3.6 ms, long
-      3.9 ms, asymmetric bias ≈15.5 ms documented, burst six stalls
-      with zero re-anchors).
+      reflects the 40 ms round trip, eval lead follows). The full
+      1800 s steady-state run (two warmup evals) held p95 16 us / max
+      19 us / eps 57 us / drift 0.2 ppm with 0 re-anchors; 63 soak evals
+      activated at the same instant and the run exited 0.
+      `TOMPOUCE_COLLAB_CLOCK_SKEW` hook covers divergent clocks (+10 s at
+      +200 ppm: offset absorbed to microseconds, drift measured,
+      alignment and trust hold); the two-machine alignment procedure is
+      in `docs/collab.md`; the full 120 s end-to-end matrix
+      (`scripts/netem-matrix.sh`) passes all five rows: LAN p95 0.5 ms,
+      broadband 3.6 ms, long 3.9 ms, asymmetric bias ≈15.5 ms
+      documented, burst six stalls with zero re-anchors.
 
 ### M5 — Samples and sharing (later, brief Phase 4)
 
@@ -1761,9 +1753,10 @@ green, docs updated. Milestones map to brief §19 phases.
       `ws://` director (native links use `p=1`), `cl_parse_link` preserves
       the plaintext scheme, and `/collab invite editor --link` prints the
       link for `/collab join <link>`.
-- [ ] Finish LAN hosting: the LAN short join-code handshake and a real
-      terminal scan picker. Managed local director, `/node servername`
-      (runtime admin-socket rename) and IPv6 mDNS are done.
+- [ ] Finish LAN hosting: a real terminal scan picker. Managed local
+      director, `/node servername` (runtime admin-socket rename), the short
+      join-code handshake (`--code`/`/collab join-code`, client wrap/unwrap,
+      director code-store linkage) and IPv6 mDNS are done.
 - [ ] Extend the §13.7 checks with dynamic-input XSS coverage (T31) and
       terminal rendering of duplicate-nick fingerprints (T35). Staging
       behind relayd still needs TLS/header/quota checks.

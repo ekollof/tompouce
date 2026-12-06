@@ -2095,7 +2095,7 @@ static void draw_status(void) {
     rows = terminal_rows; cols = terminal_cols;
     terminal_move(0, 0);
     terminal_style_reverse();
-    const char *mode_str = input_mode==2 ? "COMMAND" : input_mode==1 ? "PROMPT" : (vi_mode ? (vi_normal ? "VI:NORMAL" : "VI:INSERT") : "INSERT");
+    const char *mode_str = input_mode==4 ? "CODE" : input_mode==2 ? "COMMAND" : input_mode==1 ? "PROMPT" : (vi_mode ? (vi_normal ? "VI:NORMAL" : "VI:INSERT") : "INSERT");
     if (!input_mode && vi_mode && vi_normal && sel_active)
         mode_str = sel_linewise ? "VI:VISUAL LINE" : "VI:VISUAL";
     char songstr[64] = {0};
@@ -4447,7 +4447,7 @@ static void draw_state_at(int r0, int c0, int h, int w) {
     int qd = event_queue_depth();
     int av = 0; int by[10] = {0};
     audio_voice_stats(&av, by);
-    const char *mode = input_mode==2 ? "COMMAND" : input_mode==1 ? "PROMPT" : (vi_mode ? (vi_normal ? "VI:N" : "VI:I") : "INS");
+    const char *mode = input_mode==4 ? "CODE" : input_mode==2 ? "COMMAND" : input_mode==1 ? "PROMPT" : (vi_mode ? (vi_normal ? "VI:N" : "VI:I") : "INS");
     state_line(&row,maxrow,c0+1,w-2,"mode=%s wrap=%s mouse=%s selection=%s",mode,
         editor_wrap?"on":"off",mouse_enabled?"on":"off",sel_active?(sel_linewise?"lines":"text"):"none");
     snprintf(b, sizeof(b), "bpm %.0f %s t=%.1fs beat=%.3fs cyc=%.3fs",
@@ -4580,6 +4580,17 @@ static int collab_join_prompt_active=0;
 static char collab_invite_display[CL_LINK_MAX+sizeof("Invite ")];
 static char collab_invite_url[CL_LINK_MAX];
 static int collab_invite_note;
+static char collab_code_host[CL_HOST_MAX+1];
+static unsigned collab_code_port;
+static char collab_code_text[CL_CODE_LEN+1];
+static int collab_code_prompt_active;
+static void collab_code_prompt_cancel(void) {
+    if (!collab_code_prompt_active) return;
+    collab_code_prompt_active=0;
+    sodium_memzero(collab_code_text,sizeof(collab_code_text));
+    input_len=0;
+    sodium_memzero(input_buf,sizeof(input_buf));
+}
 static char collab_join_detail[512];
 static char *collab_shadow=NULL;
 static struct undo_snap *collab_saved_undo, *collab_saved_redo;
@@ -5093,7 +5104,8 @@ static void draw_console(void) {
 }
 
 static int prompt_view_start(void) {
-    int start=0, width=cols-(input_mode==2?1:4)-1;
+    int prefix=input_mode==2?1:(input_mode==4?12:4);
+    int start=0, width=cols-prefix-1;
     if (width<0) width=0;
     while (start<input_len && editor_visual_col(input_buf+start,input_len-start)>width)
         start=vi_next(input_buf,start,input_len);
@@ -5107,6 +5119,10 @@ static const char *input_footer_hint(void) {
 #endif
     if (input_mode==2)
         return "Enter runs command. Tab/Shift+Tab complete. Esc cancels.";
+#ifdef HAVE_COLLAB
+    if (input_mode==4)
+        return "Enter redeems the code. Esc cancels.";
+#endif
     if (input_mode)
         return "Enter submits prompt. Esc cancels.";
     return "";
@@ -5119,6 +5135,15 @@ static void draw_input(void) {
     if (collab_join_prompt_active)
         snprintf(buf,sizeof(buf),"%s",collab_join_detail);
     else
+#endif
+#ifdef HAVE_COLLAB
+    if (input_mode==4) {
+        char stars[CL_PASS_LEN+1];
+        int n=input_len<CL_PASS_LEN?input_len:CL_PASS_LEN;
+        memset(stars,'*',(size_t)n);
+        stars[n]=0;
+        snprintf(buf,sizeof(buf),"passphrase> %s",stars);
+    } else
 #endif
     if (input_mode)
         snprintf(buf,sizeof(buf),"%s%s",input_mode==2?":":"AI> ",input_buf+prompt_view_start());
@@ -5153,7 +5178,9 @@ static void draw_invite(void) {
         sodium_memzero(line,sizeof(line));
         text=end+1;
     }
-    const char *footer = "Private invite. c copy link, Esc to dismiss.";
+    const char *footer = collab_invite_url[0] ?
+        "Private invite. c copy link, Esc to dismiss." :
+        "Private invite. c copy code/passphrase, Esc to dismiss.";
     if (collab_invite_note > 0)
         footer = "Invite copied to clipboard. c copy again, Esc to dismiss.";
     else if (collab_invite_note < 0)
@@ -5749,7 +5776,7 @@ static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
     if (!sub) {
-        log_console("usage: /collab status|scan [node]|join <link>|host [--local] [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|share|unshare|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate|save <path>");
+        log_console("usage: /collab status|scan [node]|join <link>|join-code <host[:port]> <code>|host [--local] [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|share|unshare|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate|save <path>");
         return;
     }
     if (!strcmp(sub,"save")) {
@@ -6057,6 +6084,32 @@ static void collab_command(char *save) {
             on?"sharing":"not sharing",name);
         return;
     }
+    if (!strcmp(sub,"join-code")) {
+        char *host_arg=strtok_r(NULL," \t",&save);
+        char *code_arg=strtok_r(NULL," \t",&save);
+        char host[CL_HOST_MAX+1], code[CL_CODE_LEN+1];
+        unsigned port=80;
+        if (!host_arg || !code_arg || strtok_r(NULL," \t",&save) ||
+            !cl_parse_authority(host_arg,strlen(host_arg),host,
+                sizeof(host),80,&port)) {
+            log_console("usage: /collab join-code <host[:port]> <code>");
+            return;
+        }
+        if (!cl_code_normalize(code_arg,code,sizeof(code),0)) {
+            log_console("bad join code; expected 4-4-4");
+            return;
+        }
+        snprintf(collab_code_host,sizeof(collab_code_host),"%s",host);
+        collab_code_port=port;
+        snprintf(collab_code_text,sizeof(collab_code_text),"%s",code);
+        collab_code_prompt_active=1;
+        input_mode=4;
+        input_len=0;
+        input_buf[0]=0;
+        snprintf(status_msg,sizeof(status_msg),
+            "passphrase for %s at %s:%u",code,host,port);
+        return;
+    }
     if (!strcmp(sub,"tempo")) {
         char *arg=strtok_r(NULL," \t",&save);
         char *end=NULL;
@@ -6154,12 +6207,15 @@ static void collab_command(char *save) {
         char *role_arg=strtok_r(NULL," \t",&save);
         char *pos[2]={NULL,NULL};
         char invite_id[27], invite_isk[88], invite_url[1024];
+        CollabInviteCode invite_code;
         char *tok;
-        int role=0, qr=0, link_out=0, npos=0;
+        int role=0, qr=0, link_out=0, code_mode=0, npos=0;
         unsigned long max_uses=1, ttl=86400;
+        memset(&invite_code,0,sizeof(invite_code));
         while ((tok=strtok_r(NULL," \t",&save))!=NULL) {
             if (!strcmp(tok,"--qr")) qr=1;
             else if (!strcmp(tok,"--link")) link_out=1;
+            else if (!strcmp(tok,"--code")) code_mode=1;
             else if (npos<2) pos[npos++]=tok;
             else {
                 npos=3;
@@ -6167,13 +6223,13 @@ static void collab_command(char *save) {
             }
         }
         if (!role_arg || npos>2) {
-            log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds] [--qr] [--link]");
+            log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds] [--qr] [--link] [--code]");
             return;
         }
         if (!strcmp(role_arg,"editor")) role=1;
         else if (!strcmp(role_arg,"listener")) role=2;
         else {
-            log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds] [--qr] [--link]");
+            log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds] [--qr] [--link] [--code]");
             return;
         }
         if (pos[0]) {
@@ -6182,7 +6238,7 @@ static void collab_command(char *save) {
             max_uses=strtoul(pos[0],&end,10);
             if (errno || end==pos[0] || *end || max_uses<1 ||
                 max_uses>65535 || strspn(pos[0],"0123456789")!=strlen(pos[0])) {
-                log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds] [--qr] [--link]");
+                log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds] [--qr] [--link] [--code]");
                 return;
             }
         }
@@ -6192,22 +6248,35 @@ static void collab_command(char *save) {
             ttl=strtoul(pos[1],&end,10);
             if (errno || end==pos[1] || *end || ttl<1 ||
                 strspn(pos[1],"0123456789")!=strlen(pos[1])) {
-                log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds] [--qr] [--link]");
+                log_console("usage: /collab invite <editor|listener> [max_uses] [ttl_seconds] [--qr] [--link] [--code]");
                 return;
             }
         }
-        if (collab_invite_create(role,(unsigned)max_uses,(unsigned long)ttl,
-                invite_id,invite_isk,err,sizeof(err))) {
+        int created=code_mode?
+            collab_invite_create_code(role,(unsigned)max_uses,
+                (unsigned long)ttl,invite_id,invite_isk,&invite_code,err,
+                sizeof(err)):
+            collab_invite_create(role,(unsigned)max_uses,
+                (unsigned long)ttl,invite_id,invite_isk,err,sizeof(err));
+        if (created) {
             sodium_memzero(collab_invite_display,sizeof(collab_invite_display));
             sodium_memzero(collab_invite_url,sizeof(collab_invite_url));
-            snprintf(collab_invite_display,sizeof(collab_invite_display),
-                "Invite %s %s",invite_id,invite_isk);
+            if (code_mode)
+                snprintf(collab_invite_display,
+                    sizeof(collab_invite_display),
+                    "Code %s  Passphrase %s",invite_code.code,
+                    invite_code.passphrase);
+            else
+                snprintf(collab_invite_display,
+                    sizeof(collab_invite_display),"Invite %s %s",invite_id,
+                    invite_isk);
             collab_invite_note=0;
             if (collab_invite_link(invite_id,invite_isk,invite_url,
                     sizeof(invite_url))) {
-                snprintf(collab_invite_url,sizeof(collab_invite_url),"%s",
-                    invite_url);
-                if (link_out)
+                if (link_out || qr || !code_mode)
+                    snprintf(collab_invite_url,
+                        sizeof(collab_invite_url),"%s",invite_url);
+                if (link_out && !code_mode)
                     snprintf(collab_invite_display,
                         sizeof(collab_invite_display),"%s",invite_url);
                 if (qr && !companion_qr_render(invite_url))
@@ -6220,6 +6289,7 @@ static void collab_command(char *save) {
                 invite_id);
         } else log_console("invite failed: %s",err[0]?err:"no reason");
         sodium_memzero(invite_isk,sizeof(invite_isk));
+        sodium_memzero(&invite_code,sizeof(invite_code));
         return;
     }
     if (!strcmp(sub,"join-invite")) {
@@ -6448,7 +6518,7 @@ static void collab_command(char *save) {
         else log_console("lock failed: %s",err[0]?err:"no reason");
         return;
     }
-    log_console("usage: /collab status|scan [node]|join <link>|host [--local] [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|share|unshare|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
+    log_console("usage: /collab status|scan [node]|join <link>|join-code <host[:port]> <code>|host [--local] [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|share|unshare|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
 }
 #endif
 
@@ -6851,7 +6921,7 @@ void tui_frame(void) {
         cursor_c = editor_cur_c;
     } else if (input_mode && input_mode!=3) {
         int start=prompt_view_start();
-        cursor_r=rows-2; cursor_c=(input_mode==2?1:4)+editor_visual_col(input_buf+start,input_len-start);
+        cursor_r=rows-2; cursor_c=(input_mode==4?12:(input_mode==2?1:4))+editor_visual_col(input_buf+start,input_len-start);
         if (cursor_c>=cols) cursor_c=cols-1;
         terminal_move(cursor_r,cursor_c);
     }
@@ -7109,6 +7179,9 @@ static void read_paste(void) {
             !strncmp(input_buf,":join ",6) ||
             !strncmp(input_buf,"/collab join ",13)?
             sizeof(input_buf)-1:(size_t)AI_PROMPT_MAX;
+#ifdef HAVE_COLLAB
+        if (input_mode==4) lim=CL_PASS_LEN;
+#endif
         size_t room=lim>(size_t)input_len?lim-(size_t)input_len:0;
         size_t take=n<room?n:room;
         size_t i;
@@ -7154,6 +7227,10 @@ void tui_run(void) {
     int ch;
     if (!editor_written) editor_written=editor_flatten();
     while (!quit_requested) {
+#ifdef HAVE_COLLAB
+        if (collab_code_prompt_active && input_mode!=4)
+            collab_code_prompt_cancel();
+#endif
 #ifdef HAVE_COLLAB
         collab_scan_finish();
         collab_editor_sync();
@@ -7438,6 +7515,22 @@ void tui_run(void) {
             case '\n':
             case '\r':
                 input_buf[input_len] = 0;
+#ifdef HAVE_COLLAB
+                if (input_mode==4 && collab_code_prompt_active) {
+                    char code_err[256]="";
+                    int joined=collab_join_code(collab_code_host,
+                        collab_code_port,1,collab_code_text,input_buf,
+                        code_err,sizeof(code_err));
+                    if (joined)
+                        log_console("joined via short code");
+                    else
+                        log_console("join-code failed: %s",
+                            code_err[0]?code_err:"no reason");
+                    collab_code_prompt_active=0;
+                    sodium_memzero(collab_code_text,
+                        sizeof(collab_code_text));
+                } else
+#endif
                 if (input_len > 0) {
                     if (input_mode==2) command_execute(input_buf);
                     else if (input_buf[0]==':') command_execute(input_buf+1);
@@ -7450,13 +7543,20 @@ void tui_run(void) {
                 input_buf[0] = 0;
 #endif
 #ifdef HAVE_COLLAB
-                if (!collab_join_prompt_active)
+                if (!collab_join_prompt_active && !collab_code_prompt_active)
 #endif
                 input_mode = 0;
                 break;
             case 27:
                 input_mode = 0;
                 input_len = 0;
+#ifdef HAVE_COLLAB
+                if (collab_code_prompt_active) {
+                    collab_code_prompt_active=0;
+                    sodium_memzero(collab_code_text,
+                        sizeof(collab_code_text));
+                }
+#endif
                 input_buf[0] = 0;
                 break;
             case (int)NCKEY_BACKSPACE:
@@ -7477,6 +7577,15 @@ void tui_run(void) {
                 input_buf[0]=0;
                 break;
             default:
+#ifdef HAVE_COLLAB
+                if (input_mode==4) {
+                    if (ch>=32 && ch<=126 && input_len<CL_PASS_LEN) {
+                        input_buf[input_len++]=(char)ch;
+                        input_buf[input_len]=0;
+                    }
+                    break;
+                }
+#endif
                 if (ch >= 32 && ch <= 255 && ch!=127 &&
                     input_len < (input_mode==2 ||
                         !strncmp(input_buf,"/join ",6) ||

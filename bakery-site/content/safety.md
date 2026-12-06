@@ -4,7 +4,9 @@ description: "What the server sees, what it never sees, and how to verify."
 ---
 ## The one idea
 
-Every room has a 32-byte key the server never learns. It travels to you inside the invite link's **fragment** (`#…`) — the part of a URL browsers never send to a server — or unwrapped from a join code by your passphrase on your own machine. Everything that would reveal what you play or who you are is sealed with that key: code, slot text, nicks, chat, sample lists.
+Every private room has a 32-byte key the server never learns. It travels to you inside the invite link's **fragment** (`#…`) — the part of a URL browsers never send to a server — or unwrapped from a join code by your passphrase on your own machine. Everything that would reveal what you play or who you are is sealed with that key: code, slot text, nicks, chat, sample lists.
+
+Public lobbies are the exception: they are plaintext, open to anyone, and reset when empty. Treat anything played there as public.
 
 ## What the server sees
 

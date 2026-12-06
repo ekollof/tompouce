@@ -23,7 +23,8 @@
 typedef struct { double re, im; } complex_t;
 
 double now_seconds(void);
-void log_console(const char *fmt, ...);
+void log_console(const char *fmt, ...)
+    __attribute__((format(printf,1,2)));
 void log_console_stderr(int on); /* 0 = ring buffer only (for fullscreen UI) */
 /* Optional debug sink: append the same scrubbed lines as the console
    ring. The path must be absolute; existing symlinks are refused. */

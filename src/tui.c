@@ -5686,7 +5686,7 @@ static void collab_status_console(void) {
         else if (collab_slot_resyncing(slots[i]))
             log_console("Jam: slot %d resyncing from a peer snapshot",
                 slots[i]);
-        else log_console("Jam: slot %d ok%s%s%s%s",slots[i],
+        else log_console("Jam: slot %d ok%s%s%s",slots[i],
             collab_slot_muted(slots[i])?" muted":"",
             na>0?" shared:":"",shares);
     }

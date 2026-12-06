@@ -20,6 +20,7 @@
 #ifdef HAVE_COLLAB
 #include "collab.h"
 #include "collab_proto.h"
+#include "clipboard.h"
 #include <pthread.h>
 #include <sodium.h>
 #include <stdatomic.h>
@@ -4577,6 +4578,8 @@ static double collab_pub_at=0.0;
 static CollabLink collab_join_pending;
 static int collab_join_prompt_active=0;
 static char collab_invite_display[CL_LINK_MAX+sizeof("Invite ")];
+static char collab_invite_url[CL_LINK_MAX];
+static int collab_invite_note;
 static char collab_join_detail[512];
 static char *collab_shadow=NULL;
 static struct undo_snap *collab_saved_undo, *collab_saved_redo;
@@ -5150,7 +5153,12 @@ static void draw_invite(void) {
         sodium_memzero(line,sizeof(line));
         text=end+1;
     }
-    draw_text(rows-1,0,"Private invite. Press any key to dismiss.",cols,0);
+    const char *footer = "Private invite. c copy link, Esc to dismiss.";
+    if (collab_invite_note > 0)
+        footer = "Invite copied to clipboard. c copy again, Esc to dismiss.";
+    else if (collab_invite_note < 0)
+        footer = "Clipboard unavailable. c retry, Esc to dismiss.";
+    draw_text(rows-1,0,footer,cols,0);
 }
 #endif
 
@@ -6159,21 +6167,24 @@ static void collab_command(char *save) {
         }
         if (collab_invite_create(role,(unsigned)max_uses,(unsigned long)ttl,
                 invite_id,invite_isk,err,sizeof(err))) {
+            sodium_memzero(collab_invite_display,sizeof(collab_invite_display));
+            sodium_memzero(collab_invite_url,sizeof(collab_invite_url));
             snprintf(collab_invite_display,sizeof(collab_invite_display),
                 "Invite %s %s",invite_id,invite_isk);
-            if (qr || link_out) {
-                if (collab_invite_link(invite_id,invite_isk,invite_url,
-                        sizeof(invite_url))) {
-                    if (link_out)
-                        snprintf(collab_invite_display,
-                            sizeof(collab_invite_display),"%s",invite_url);
-                    if (qr && !companion_qr_render(invite_url))
-                        log_console("QR renderer unavailable; use the web invite page");
-                } else {
-                    log_console("invite link skipped: could not build it");
-                }
-                sodium_memzero(invite_url,sizeof(invite_url));
+            collab_invite_note=0;
+            if (collab_invite_link(invite_id,invite_isk,invite_url,
+                    sizeof(invite_url))) {
+                snprintf(collab_invite_url,sizeof(collab_invite_url),"%s",
+                    invite_url);
+                if (link_out)
+                    snprintf(collab_invite_display,
+                        sizeof(collab_invite_display),"%s",invite_url);
+                if (qr && !companion_qr_render(invite_url))
+                    log_console("QR renderer unavailable; use the web invite page");
+            } else {
+                log_console("invite link skipped: could not build it");
             }
+            sodium_memzero(invite_url,sizeof(invite_url));
             snprintf(status_msg,sizeof(status_msg),"invite %s created",
                 invite_id);
         } else log_console("invite failed: %s",err[0]?err:"no reason");
@@ -7315,7 +7326,26 @@ void tui_run(void) {
         }
 #ifdef HAVE_COLLAB
         if (collab_invite_display[0]) {
+            if (ch == 2100) {
+                read_mouse();
+                continue;
+            }
+            if (ch == 'c' || ch == 'C') {
+                const char *payload = collab_invite_url[0] ?
+                    collab_invite_url : collab_invite_display;
+                collab_invite_note = clipboard_copy(payload) ? 1 : -1;
+                if (collab_invite_note > 0)
+                    log_console("invite copied to clipboard");
+                else
+                    log_console("clipboard copy failed; use /collab invite --link");
+                continue;
+            }
+            if (ch != 27 && ch != 3 && ch != '\r' && ch != '\n' &&
+                ch != 'q' && ch != 'Q')
+                continue;
+            sodium_memzero(collab_invite_url,sizeof(collab_invite_url));
             sodium_memzero(collab_invite_display,sizeof(collab_invite_display));
+            collab_invite_note=0;
             companion_qr_clear();
             continue;
         }

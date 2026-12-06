@@ -54,7 +54,7 @@ def gm_supported():
     return GM_SUPPORTED
 
 
-def check(name, code, keys=b"", expected=None, vi=False, stop_signal=None, observed=None, companion=None, import_sounds=False, persisted_vi=None, application="tompouce", graphics=None, load_song=False, theme=False, manifest=False, mouse_pixels=False, mouse=True, command_files=False, saved_file=None, tutor_existing=None, tutor_saved=False, live_slider=False, transport=None, source_state=None, simd=None, output_volume=False, lv2=False, prebakes=False):
+def check(name, code, keys=b"", expected=None, vi=False, stop_signal=None, observed=None, companion=None, import_sounds=False, persisted_vi=None, application="tompouce", graphics=None, load_song=False, theme=False, manifest=False, mouse_pixels=False, mouse=True, command_files=False, saved_file=None, tutor_existing=None, tutor_saved=False, live_slider=False, transport=None, source_state=None, simd=None, output_volume=False, lv2=False, prebakes=False, clipboard=False):
     if CASE_FILTER and CASE_FILTER not in name:
         return
     if name.startswith('GM synth') and not gm_supported():
@@ -136,6 +136,14 @@ def check(name, code, keys=b"", expected=None, vi=False, stop_signal=None, obser
             os.chmod(root + "/chromium", 0o700)
             env["PATH"] = root + os.pathsep + env["PATH"]
             env["TEST_BROWSER_RECORD"] = browser_record
+        clipboard_path = None
+        if clipboard:
+            clipboard_path = root + "/clipboard.txt"
+            with open(root + "/wl-copy", "w") as helper:
+                helper.write('#!/bin/sh\n/bin/cat > "$CLIPBOARD_TEST_OUT"\n')
+            os.chmod(root + "/wl-copy", 0o700)
+            env["PATH"] = root + os.pathsep + env["PATH"]
+            env["CLIPBOARD_TEST_OUT"] = clipboard_path
         proc = subprocess.Popen([launch_binary, "--code", code], stdin=slave,
                                 stdout=slave, stderr=slave, env=env, cwd=root if command_files else None)
         application = "tompouce"  # Legacy roots migrate during startup.
@@ -279,6 +287,12 @@ def check(name, code, keys=b"", expected=None, vi=False, stop_signal=None, obser
                     for chunk in keys:
                         if isinstance(chunk, (float, int)):
                             drain(chunk)
+                        elif isinstance(chunk, tuple):
+                            terminal_keys(chunk[0])
+                            deadline = time.monotonic() + (chunk[2] if len(chunk) > 2 else 10)
+                            while chunk[1] not in screen_text(output) and time.monotonic() < deadline:
+                                drain(.05)
+                            assert chunk[1] in screen_text(output), (name, "key wait missing", screen_text(output))
                         else:
                             terminal_keys(chunk)
                 else:
@@ -366,6 +380,14 @@ def check(name, code, keys=b"", expected=None, vi=False, stop_signal=None, obser
                 while observed not in re.sub(rb'\x1b\[[0-9;]*m', b'', output) and observed not in screen_text(output) and proc.poll() is None and time.monotonic() < deadline:
                     drain(.05)
                 assert observed in re.sub(rb'\x1b\[[0-9;]*m', b'', output) or observed in screen_text(output), (name, "expected display value missing", screen_text(output))
+            if clipboard:
+                deadline = time.monotonic() + 3
+                while not os.path.exists(clipboard_path) and time.monotonic() < deadline:
+                    drain(.05)
+                with open(clipboard_path) as copied:
+                    invite = copied.read()
+                assert invite.startswith(('http://', 'https://', 'tompouce://')), (name, invite)
+                assert '&e=' in invite or '#v=1' in invite, (name, invite)
             if stop_signal:
                 proc.send_signal(stop_signal)
             else:
@@ -610,6 +632,12 @@ check("SIGTERM cleanup", "", stop_signal=signal.SIGTERM)
 check("SIGINT cleanup", "", stop_signal=signal.SIGINT)
 check("managed local director", "", b"\x1bOQ/collab host --local\r",
       observed=b"hosting")
+check("managed local director invite copy", "", [
+      (b"\x1bOQ/collab host --local\r", b"hosting", 30),
+      (b"\x1bOQ/collab invite editor\r", b"Private invite"),
+      b"\x1b[57441u\x1b[57442u\x1b[57443u", .2, b"c",
+      ], observed=b"Invite copied to clipboard", clipboard=True,
+      stop_signal=signal.SIGTERM)
 check("hide console hotkey", 'note(60).gain(0)', b'\x0c',
       expected='note(60).gain(0)', observed=b'console hidden')
 check("restore console hotkey", 'note(60).gain(0)', b'\x0c\x0c',

@@ -60,8 +60,10 @@ room id and can be joined with `/collab join <room-number>` and consent; private
 show `invite required`. For a private LAN room, the host runs
 `/collab invite editor --link` and shares the printed `http://` link out of
 band; the guest runs `/collab join <link>`. The link uses plaintext `ws://`
-on the LAN. Discovery uses mDNS first and a UDP fallback; it never carries
-room keys or invite secrets. Public lobbies are plaintext.
+on the LAN. Discovery uses mDNS first and a UDP fallback; dual-stack
+announcements with the same fingerprint and port are flattened to one
+node. It never carries room keys or invite secrets. Public lobbies are
+plaintext.
 
 **Resync.** If a slot's shared document exceeds its 50 ms CRDT budget,
 the client quarantines that slot, shows `⚠resync` in the status line and

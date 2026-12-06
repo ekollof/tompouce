@@ -82,7 +82,7 @@ static void udp_fallback_probe(void) {
 int main(void) {
     CollabLanNode nodes[8];
     char err[256]="";
-    int n, i, found=0, found6=0;
+    int n, i, found=0;
     int probe6=socket(AF_INET6,SOCK_DGRAM,0);
     assert(collab_lan_name_ok("living-room"));
     assert(!collab_lan_name_ok("bad.name"));
@@ -111,11 +111,10 @@ int main(void) {
     for (i=0;i<n;i++) {
         if (strcmp(nodes[i].name,"test-node") || nodes[i].port!=7420 ||
             strcmp(nodes[i].fp,"abcdefghijklmnop")) continue;
-        if (!strcmp(nodes[i].host,"127.0.0.1")) found++;
-        if (!strcmp(nodes[i].host,"::1")) found6++;
+        found++;
+        assert(!strcmp(nodes[i].host,"127.0.0.1"));
     }
     assert(found==1);
-    if (probe6>=0) assert(found6==1);
     collab_lan_announce_close();
     assert(!collab_lan_announce_active());
     puts("collab lan discovery ok");

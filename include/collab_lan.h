@@ -48,9 +48,10 @@ int collab_lan_announce_fd(int source);
 void collab_lan_announce_close(void);
 int collab_lan_announce_active(void);
 
-/* Blocking browser. Probes mDNS and UDP concurrently, preferring mDNS
-   for duplicate endpoints. Returns the node count (0 when nothing answered) and
-   fills err only when both transports are unavailable. */
+/* Blocking browser. Probes mDNS and UDP concurrently, flattening announcements
+   with the same fingerprint and port into one node. mDNS is preferred over
+   UDP, then IPv4 over IPv6. Returns the node count (0 when nothing answered)
+   and fills err only when both transports are unavailable. */
 int collab_lan_scan(CollabLanNode *out, int cap, int timeout_ms,
     char *err, size_t errlen);
 #endif

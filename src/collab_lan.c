@@ -561,18 +561,25 @@ static int txt_value(const uint8_t *buf, size_t start,
     return found;
 }
 
+static int node_rank(const CollabLanNode *node) {
+    int source=node->source==COLLAB_LAN_SOURCE_MDNS?2:0;
+    return source+(collab_lan_host_is_v6(node->host)?0:1);
+}
+
 static int add_node(CollabLanNode *out, int cap, int *n,
     const CollabLanNode *node) {
     int i;
-    if (!out || !n || !node || *n>=cap) return 0;
+    if (!out || !n || !node) return 0;
     for (i=0;i<*n;i++) {
-        if (out[i].port==node->port && !strcmp(out[i].host,node->host)) {
-            if (out[i].source!=COLLAB_LAN_SOURCE_MDNS &&
-                node->source==COLLAB_LAN_SOURCE_MDNS)
-                out[i]=*node;
+        if (out[i].port==node->port && !strcmp(out[i].fp,node->fp)) {
+            /* One director can announce every interface over both mDNS and
+               UDP. Keep one result per identity, preferring mDNS and then
+               IPv4 so room fetches use a deterministic reachable endpoint. */
+            if (node_rank(node)>node_rank(&out[i])) out[i]=*node;
             return 1;
         }
     }
+    if (*n>=cap) return 0;
     out[(*n)++]=*node;
     return 1;
 }

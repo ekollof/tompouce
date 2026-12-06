@@ -819,8 +819,9 @@ polish.
   `_tompouce-collab._tcp.local`. TXT records carry only `v`, `name` and
   `fp` (the director's ephemeral session fingerprint, an unverified label).
   The advertised address must match the reply source. For link-local
-  addresses, the scanner supplies the receiving interface's zone. Discovery
-  packets never carry room ids,
+  addresses, the scanner supplies the receiving interface's zone. Announcements
+  sharing a fingerprint and port are flattened to one node, preferring mDNS
+  and then IPv4. Discovery packets never carry room ids,
   keys, invite secrets, member lists, nicks or code: multicast is
   plaintext, and the E2E posture (D2) extends to LAN.
 - **Joining.** `/collab scan` lists discovered nodes with name, endpoint

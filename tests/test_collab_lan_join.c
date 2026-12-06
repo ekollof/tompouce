@@ -183,7 +183,7 @@ int main(void) {
     CollabLanNode loop6;
     CollabLanNode nodes[16];
     CollabLanRoom rooms[8];
-    int port, n, i, found=-1, found6=-1, room=-1, private_rooms=0;
+    int port, n, i, found=-1, matches=0, room=-1, private_rooms=0;
     if (access(TOMPOUCE_DIRECTOR_BIN,X_OK)!=0) {
         puts("collab lan join skipped: no director binary");
         return 0;
@@ -220,10 +220,13 @@ int main(void) {
     for (i=0;i<n;i++) {
         if (strcmp(nodes[i].name,"lan-test") || nodes[i].port!=(unsigned)port)
             continue;
-        if (collab_lan_host_is_v6(nodes[i].host)) found6=i;
-        else found=i;
+        found=i;
+        matches++;
     }
-    check(found>=0,"discovered lan-test over IPv4");
+    check(matches==1,"dual-stack announcements flatten to one node");
+    check(found>=0,"discovered lan-test");
+    check(!collab_lan_host_is_v6(nodes[found].host),
+        "flattened node prefers IPv4");
     check(collab_lan_url_host(nodes[found].host,authority,sizeof(authority)),
         "format IPv4 authority");
     snprintf(cfg.url,sizeof(cfg.url),"ws://%s:%u/v1",authority,
@@ -231,11 +234,6 @@ int main(void) {
     check(collab_connect(&cfg,err,sizeof(err)),err);
     check(collab_host_room(err,sizeof(err)),err);
     check_room_list(&nodes[found],collab_room_id());
-    if (found6>=0) {
-        check(!strcmp(nodes[found].fp,nodes[found6].fp),
-            "both address families advertise the same director identity");
-        check_room_list(&nodes[found6],collab_room_id());
-    }
     {
         int probe=socket(AF_INET6,SOCK_STREAM,0);
         if (probe>=0) {
@@ -278,13 +276,6 @@ int main(void) {
         if (collab_poll(100)<0) break;
     }
     collab_leave_room();
-    if (found6>=0) {
-        check(collab_join_lan_lobby(nodes[found6].host,nodes[found6].port,
-            room_id,err,sizeof(err)),err);
-        check(collab_joined() && collab_is_lobby(),"joined the discovered IPv6 lobby");
-        collab_leave_room();
-        puts("collab lan join: discovered and joined over IPv6");
-    }
     if (loop6.host[0]) {
         check(collab_join_lan_lobby(loop6.host,loop6.port,room_id,
             err,sizeof(err)),err);

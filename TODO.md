@@ -1237,7 +1237,7 @@ green, docs updated. Milestones map to brief §19 phases.
 - [x] Provisional room→local cycle mapping at join (anchor epoch to the
       local cursor; past instants activate now). M4 replaces it with the
       clock filter (drift, tempo skew, cross-machine delay, late_by).
-- [ ] `/collab` command family and the F2 `/nick` command (done:
+- [x] `/collab` command family and the F2 `/nick` command (done:
       status/join/host/leave/allow/deny/tempo/solos + top-level `/nick`
       with sealed `profile_update` send); `profile_update` /
       `member_updated` flow (done: director relay added, client verify +
@@ -1257,7 +1257,7 @@ green, docs updated. Milestones map to brief §19 phases.
       test proves deny-by-default plus allow-`hw:1,0` end to end; caught a
       real test bug where double-quoted mini-parsed strings mangled the
       port).
-- [ ] Tempo grants (§14.2 owner-signed, needs M3 roles/certificates;
+- [x] Tempo grants (§14.2 owner-signed, needs M3 roles/certificates;
       director enforces owner-only until then).
 - [ ] Acceptance: loopback two-client test (typing converges ≤ 200 ms,
       same `at_cycle`, `room_us` within 20 ms, bad-signature/tampered frames
@@ -1267,6 +1267,9 @@ green, docs updated. Milestones map to brief §19 phases.
       + flow drop paths), nick generation/persistence/propagation (incl. the
       profile_update verify roundtrip). Typing convergence is now covered
       by the M3 shared-document flow below; `test-security` targets pass.
+      Remaining: the typing test polls up to 1 s and does not assert the
+      ≤200 ms bound; the two-client check allows ±1 s rather than the
+      20 ms `room_us` target.
 
 ### M3 — Rooms and identity (done: awareness delivery and snapshot compaction shipped in 43248d3)
 
@@ -1299,7 +1302,7 @@ green, docs updated. Milestones map to brief §19 phases.
       Covered by loopback (redeem, single-use exhaustion, revoke,
       listener bans) and flow (create shape, self/TOFU verify, rejoin via
       invite with pinned `opk`, ghost eval drop) tests.
-- [ ] Master seed, `POST /v1/rooms`, key epochs in headers.
+- [x] Master seed, `POST /v1/rooms`, key epochs in headers.
 - [x] Roles/ACLs on the director (§13.5): owner-or-editor `slot_create`
       (listeners refused), `owner?` (room-owner-only assignment) and
       `acl?` (`{write:[ids]}`, ≤16) on create/update, `acl` echoed in
@@ -1460,14 +1463,14 @@ green, docs updated. Milestones map to brief §19 phases.
       `author`; lobbies use plaintext records by design. Covered by crypto codec
       round-trip/rejection cases, the scheduler cycle-boundary regression,
       and a live director flow with both slider directions.
-- [ ] Acceptance: brief §19 Phase 2 list (listener cannot write, ghost member
+- [x] Acceptance: brief §19 Phase 2 list (listener cannot write, ghost member
       detected, single-use invites, kick → rekey, 10-minute fuzz clean).
 
 ### M4 — Clock sync and latency (later, brief Phase 3)
 
-- [ ] `collab_clock.c`: offset/drift estimation, audio↔monotonic↔room-cycle
+- [x] `collab_clock.c`: offset/drift estimation, audio↔monotonic↔room-cycle
       mapping, correction policy; epoch tempo changes; `L_out` + `L_user`.
-      (doing: pure offset/drift estimator + `test_collab_clock` landed,
+      (done: pure offset/drift estimator + `test_collab_clock` landed,
       client `ping`/`pong` sampling and auto-schedule (16-ping join burst,
       2 s cadence, 500 ms step cadence) wired with `test_collab_flow`
       auto + explicit round-trips; audio↔monotonic fit (MAD-robust LS,
@@ -1533,7 +1536,8 @@ green, docs updated. Milestones map to brief §19 phases.
       through it on the broadband row (client-measured ping RTT proves
       the impairment is in-path, director-measured `max_delay_ms`
       reflects the 40 ms round trip, eval lead follows), 30-minute soak
-      still pending, manual two-machine alignment procedure documented
+      still pending (gate landed below; only the 60 s smoke recorded),
+      manual two-machine alignment procedure documented
       `TOMPOUCE_COLLAB_CLOCK_SKEW` hook landed with divergent-clock flow
       coverage (+10 s at +200 ppm: offset absorbed to microseconds, drift
       measured, alignment and trust hold), 30-minute soak gate landed
@@ -1569,7 +1573,10 @@ green, docs updated. Milestones map to brief §19 phases.
       matching-check recovery) surfaced in the status bar
       (`⚠samples`) and `/collab status` (per-member bank verdicts,
       prefetch counters, entry list) landed with `test_collab_flow`
-      match/flip/clear lifecycle coverage).
+      match/flip/clear lifecycle coverage. Remaining:
+      `collab_samples_publish()` has no production caller, so real clients
+      never publish a file manifest; the tests inject `cs_manifest_build()`
+      directly).
 - [ ] Optional user-sound sharing through the director blob store as
       ciphertext, self-hosted only (D6). (doing: `user_sounds_slot_count()`
       plus `user_sounds_slot_file()` per-slot resolution landed with
@@ -1599,7 +1606,9 @@ green, docs updated. Milestones map to brief §19 phases.
       atomic index.json, next-slot-only), and bounded missing-sound
       list with `⚠samples` status bar plus `/collab status` detail all
       landed with `test_user_sounds` importer coverage and
-      `test_collab_flow` hook import + missing coverage).
+      `test_collab_flow` hook import + missing coverage. Remaining:
+      `collab_samples_publish_blobs()` has no production caller and there
+      is no TUI/MCP opt-in, so user sounds cannot be shared yet).
 - [x] Companion asset allowlist (`/assets/<room>/`, unveil-style boundary):
       `companion.py` serves only plain allowlisted file types from a
       resolved per-room directory, refusing traversal, symlinks, hidden
@@ -1612,8 +1621,8 @@ green, docs updated. Milestones map to brief §19 phases.
 
 ### M6 — Web front end (later, brief Phase 5)
 
-- [ ] `web-collab/`: create-room, owner console, invite landing, join-with-code,
-      QR, CSP/SRI, assets embedded in the director. (doing: static
+- [x] `web-collab/`: create-room, owner console, invite landing, join-with-code,
+      QR, CSP/SRI, assets embedded in the director. (done: static
       `web-collab/` join landing with strict fragment parsing, non-secret
       consent summary, native tompouce:// hand-off, SRI manifest generated
       by `build.mjs`; create-room page with pinned libsodium-wrappers-sumo
@@ -1634,17 +1643,17 @@ green, docs updated. Milestones map to brief §19 phases.
       `GET /v1/owner-challenge`, `POST /v1/invites`, invite revoke and room
       lock, signed with Ed25519 over domain-separated messages; no owner
       seed is sent. `test_director_api` covers the signature contract and
-      the browser harness verifies all three calls. Remaining M6: the
-      tompouce:// handler).
-- [ ] Invite lifecycle (expiry, single/multi-use, revocation, epoch binding)
-      and join codes (`GET /v1/codes`, decoys, KDF limits). (doing: the
+      the browser harness verifies all three calls. No M6 work remains).
+- [x] Invite lifecycle (expiry, single/multi-use, revocation, epoch binding)
+      and join codes (`GET /v1/codes`, decoys, KDF limits). (done: the
       director-side `GET /v1/codes/<code>` endpoint, bounded in-memory code
       store, decoy response and KDF limits landed with `test_director_codes`
       store coverage and browser-harness unwrap coverage; owner-console
       wiring, expiry/use accounting and revocation handled by the
       authenticated API and existing WS redeem checks).
-- [ ] `tompouce://` handler: `--join`, installer/AUR/AppImage registration,
-      always-prompt rule; `/collab invite --qr`; `docs/collab.md` user guide. (doing: `--join` validates links and prompts
+- [x] `tompouce://` handler: `--join`, installer/AUR/AppImage registration,
+      always-prompt rule; `/collab invite --qr`; `docs/collab.md` user guide.
+      (done: `--join` validates links and prompts
       unless a host is explicitly allowlisted (`test_collab_link`/
        `collab_link_tui`); the installer, AUR and AppImage desktop entries
        now register `x-scheme-handler/tompouce` with `Exec=... --join %u`,
@@ -1653,9 +1662,9 @@ green, docs updated. Milestones map to brief §19 phases.
        through a pinned QR encoder on a private stdin pipe (no secret in
        argv or logs), with `qr_render` vectors and TUI argument coverage;
        `docs/collab.md` now has the Jam user guide).
-- [ ] Acceptance: browser-harness end-to-end join, server-blindness recording
+- [x] Acceptance: browser-harness end-to-end join, server-blindness recording
       proxy (no `K`/seeds/phrases/fragments in traffic or logs), CSP lint,
-      shared C/web test vectors. (doing: `web_collab` harness covers the
+      shared C/web test vectors. (done: `web_collab` harness covers the
       invite landing's CSP/SRI, fingerprint vector and no-fragment-traffic
       proof; shared C/web link vectors live in
       `tests/fixtures/collab-link-vectors.json` and are checked by both
@@ -1684,8 +1693,8 @@ green, docs updated. Milestones map to brief §19 phases.
       normalized `/24` or `/56` source prefix; new keys from it are
       refused while the owner key, current members and owner-used
       prefixes are exempt. Strike accounting resets after its 10 s window
-      and is unit-tested in `director_load`. Remaining: state/save
-      protections, complete consent UX and the rest of the M7 list.)
+      and is unit-tested in `director_load`. Remaining: complete consent UX
+      and the rest of the M7 list; T6 below covers state/save protections.)
 - [x] Public-instance controls: adaptive 16/18/20-bit PoW, `POST /v1/rooms`,
       `--trust-proxy` per-prefix buckets (30 PoW/min, 5 creations/day), the
       20-active-rooms-per-prefix cap, `/about` asset hashes, public `/about`
@@ -1709,8 +1718,8 @@ green, docs updated. Milestones map to brief §19 phases.
 - [x] Runtime transport limits: `max_connections` (1..4096) and
       `max_queued_bytes` (4096..64 MiB) in the config file, CLI and SIGHUP
       reload.
-- [ ] Remaining config/ops work: the rest of the planned keys, `rc.d` +
-      systemd units, container build.
+- [ ] Remaining config/ops work: the rest of the planned keys and a
+      container build. `rc.d`/systemd units and SIGHUP reload exist.
 - [x] Bounded director fuzz/load harness (`director_fuzz`): 64 sessions
       and 64 KiB per-connection queues under the test compile, 100k mutated
       control/binary frames by default, session/queue/RSS assertions, and
@@ -1739,9 +1748,9 @@ green, docs updated. Milestones map to brief §19 phases.
       `ws://` director (native links use `p=1`), `cl_parse_link` preserves
       the plaintext scheme, and `/collab invite editor --link` prints the
       link for `/collab join <link>`.
-- [ ] Finish LAN hosting: managed local director child, `/node servername`,
-      short join-code handshake, IPv6 mDNS and terminal rendering for the
-      scan picker.
+- [ ] Finish LAN hosting: `/node servername`, the LAN short join-code
+      handshake and a real terminal scan picker. Managed local director and
+      IPv6 mDNS are done.
 - [ ] Extend the §13.7 checks with dynamic-input XSS coverage (T31) and
       terminal rendering of duplicate-nick fingerprints (T35). Staging
       behind relayd still needs TLS/header/quota checks.
@@ -1778,10 +1787,10 @@ green, docs updated. Milestones map to brief §19 phases.
       and command-input keys, and the main editor key dispatch;
       `mcp.c` tool plus `music_track` action dispatch; `dsp.c` FM shape
       selection; `sampler.c` drum slots; `websamp.c` note names; `midi.c` ALSA
-      event dispatch. A contiguous-run audit now leaves only short
-      mixed-condition selections (no run of six or more `else if`), so the
-      remaining occurrences are local validation branches rather than
-      action dispatch chains.
+      event dispatch. A contiguous-run audit converted the main dispatch
+      chains; two local ladders remain in `src/collab_link.c` (fragment
+      parameter bits) and `src/js_audio.c` (LFO target selection), not
+      broad action dispatch.
 
 ## Terminal blockers awaiting upstream
 

@@ -52,7 +52,8 @@ default, local-equivalent `live` eval, recent-software floors).
 > handshake remain.
 >
 > **Revision note, 2026-12-06.** Clock synchronization, Bakery web guides and
-> the short join-code path are implemented. LAN scans flatten IPv4/IPv6 and
+> the web join-code path (`GET /v1/codes/<code>`) are implemented; the LAN
+> short join-code handshake remains. LAN scans flatten IPv4/IPv6 and
 > mDNS/UDP announcements sharing a fingerprint and port, preferring mDNS and
 > then IPv4. `/collab host` reconnects to the last director but rejects a
 > currently joined room before creating anything. `/collab host --local`
@@ -873,9 +874,9 @@ polish.
   keys and invite secrets never appear there. A VPN looks like a LAN to
   this machinery; LAN is not trusted and the remote profile (§13.2)
   applies exactly as on the internet.
-- **Remaining LAN work.** Managed local director child, `/node servername`,
-  `ws://` private invite links, short join-code handshake, IPv6 mDNS and
-  terminal rendering for the scan picker.
+- **Remaining LAN work.** `/node servername`, the short join-code handshake
+  and terminal rendering for the scan picker. Managed local director,
+  `ws://` private invite links and IPv6 mDNS are done.
 
 Tests: `tests/test_collab_lan.c` (name validation, malformed packets,
 mDNS/UDP announce/browse) and `tests/test_collab_lan_join.c` (real director,

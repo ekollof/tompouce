@@ -1222,10 +1222,11 @@ green, docs updated. Milestones map to brief §19 phases.
       atomic save, default deny, slot 0 exempt). Also fixed the shared
       `mkstemp` template (no `XXXXXX` suffix), which silently broke nick
       persistence too; the transport test now asserts the written file.
-- [ ] Client eval path over the network: auth with proof (done, this
-      slice), `join` + `profile` (done), `eval_req` send + eval receive
-      (done: decrypt, author check, per-slot seq gate, apply at the shared
-      instant, ack), the live-`eval` acceptance window (§8.7).
+- [x] Client eval path over the network: auth with proof, `join` +
+      `profile`, `eval_req` send + eval receive (decrypt, author check,
+      per-slot seq gate, apply at the shared instant, ack), and the
+      live-`eval` acceptance window (§8.7; stale/far-future drops in
+      `collab_handle_eval`, replay paths bypass, flow-covered).
 - [x] Client flow against the real director (`collab_join_room`,
       `collab_eval_send`, `collab_poll`): sealed nick profile, `joined`
       verify (e2e, epoch, opk) + per-slot `last_eval` replay with one

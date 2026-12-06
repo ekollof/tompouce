@@ -2968,7 +2968,10 @@ drift for real, the test hook `TOMPOUCE_COLLAB_CLOCK_SKEW="offset_s,ppm"`
 skews `m` inside `collab_clock` for one client (env-gated, dormant unless
 set; `test_collab_flow` covers +10 s at +200 ppm converging, aligning and
 staying trusted). The whole filter lives in the skewed-m domain, so `S(m)`,
-`m(S)` and `a(m)` stay mutually consistent.
+`m(S)` and `a(m)` stay mutually consistent. The live-eval window flow case
+uses `TOMPOUCE_COLLAB_TEST_EVAL_NOW=<cycles>` to override only the
+acceptance check's room-now, proving stale and far-future drops without
+waiting on wall time; production never sets it.
 
 ### 17.4 Fuzzing
 

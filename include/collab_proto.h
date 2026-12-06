@@ -82,6 +82,10 @@ int cp_get_double(const void *obj, const char *key, double *value);
    1,2,4,8,16,32,64 and the numerator an integer in [0, 2^53). */
 int cp_get_cycle(const void *obj, const char *key, uint64_t *num,
     unsigned *den);
+/* §8.7 live-eval acceptance window: at_cycle may not be behind room_now
+   and may not exceed room_now + (lead_ms/1000 + 2)*cps + quantum. */
+int cp_eval_window_ok(double at_cycle, double room_now, double cps,
+    double lead_ms, double quantum);
 /* Base64url without padding; decoded length must fit maxlen. */
 int cp_get_b64(const void *obj, const char *key, uint8_t *out,
     size_t maxlen, size_t *outlen);

@@ -24,6 +24,7 @@
 #include "../src/audio.c"
 #include "../src/scheduler.c"
 #include "collab.h"
+#include "common.h"
 #include "collab_crypto.h"
 #include "collab_doc.h"
 #include "collab_link.h"
@@ -81,6 +82,15 @@ static void check(int ok, const char *what, int line) {
     }
 }
 #define CHECK(ok, what) check(!!(ok), what, __LINE__)
+static int console_count_contains(const char *needle) {
+    char line[512];
+    int i, n=console_count_get(), count=0;
+    for (i=0;i<n;i++) {
+        snprintf(line,sizeof(line),"%s",console_line(i));
+        if (strstr(line,needle)) count++;
+    }
+    return count;
+}
 /* --- engine driver (Alice hears the room) --- */
 static void run_gen(double now) {
     pthread_mutex_lock(&tracks_lock);
@@ -1099,6 +1109,52 @@ int main(void) {
         }
         CHECK(found,"alice hears own eval");
     }
+    /* §8.7 live-eval acceptance window: stale and far-future cycles are
+       dropped before staging, while a valid eval still applies. The
+       test-only room-now override makes both sides deterministic. */
+    {
+        char window[64];
+        double room_now=0.0;
+        uint64_t before=collab_last_eval_seq();
+        int tries, warn_before=console_count_contains(
+            "outside the activation window");
+        for (tries=0;tries<50 && !collab_clock_have_fit();tries++)
+            CHECK(collab_poll(1000)>=0,"acceptance fit poll");
+        CHECK(collab_clock_have_fit(),"acceptance clock fit");
+        CHECK(collab_room_cycle_now(&room_now),"acceptance room now");
+        CHECK(snprintf(window,sizeof(window),"%.3f",room_now+1000.0)<
+            (int)sizeof(window),"stale window");
+        CHECK(setenv("TOMPOUCE_COLLAB_TEST_EVAL_NOW",window,1)==0,
+            "stale window set");
+        CHECK(collab_eval_send(0,"$: note(80).s('sine')",err,sizeof(err)),
+            "stale eval send");
+        for (tries=0;tries<50 && console_count_contains(
+                "outside the activation window")==warn_before;tries++)
+            CHECK(collab_poll(200)>=0,"stale eval poll");
+        CHECK(console_count_contains("outside the activation window")==
+            warn_before+1,"stale eval rejected");
+        CHECK(collab_last_eval_seq()==before,"stale eval not staged");
+        CHECK(snprintf(window,sizeof(window),"%.3f",room_now-1000.0)<
+            (int)sizeof(window),"future window");
+        CHECK(setenv("TOMPOUCE_COLLAB_TEST_EVAL_NOW",window,1)==0,
+            "future window set");
+        CHECK(collab_eval_send(0,"$: note(81).s('sine')",err,sizeof(err)),
+            "future eval send");
+        for (tries=0;tries<50 && console_count_contains(
+                "outside the activation window")==warn_before+1;tries++)
+            CHECK(collab_poll(200)>=0,"future eval poll");
+        CHECK(console_count_contains("outside the activation window")==
+            warn_before+2,"future eval rejected");
+        CHECK(collab_last_eval_seq()==before,"future eval not staged");
+        CHECK(unsetenv("TOMPOUCE_COLLAB_TEST_EVAL_NOW")==0,
+            "acceptance override cleared");
+        CHECK(collab_eval_send(0,
+            "$: note(62).s('sine').gain(slider(.5,0,1,.1))",err,
+            sizeof(err)),"valid acceptance eval send");
+        for (tries=0;tries<50 && collab_last_eval_seq()==before;tries++)
+            CHECK(collab_poll(2000)>=0,"valid acceptance eval poll");
+        CHECK(collab_last_eval_seq()!=before,"valid eval still applies");
+    }
     /* Bob: scripted handshake with a real proof and sealed profile. */
     assert(ccr_room_keypair(bob_master,TEST_ROOM,bob_pk,bob_sk));
     ccr_subkey(room_key,2,bob_sub);
@@ -1843,7 +1899,7 @@ int main(void) {
         const cJSON *enc=cJSON_GetObjectItemCaseSensitive(msg,"enc");
         CHECK(cJSON_IsNumber(seq),"bob eval seq");
         eval_seq=(uint64_t)seq->valuedouble;
-        CHECK(eval_seq==2,"bob eval_seq 2");
+        CHECK(eval_seq>1,"bob eval seq after acceptance probes");
         CHECK(cJSON_IsArray(at) && cJSON_GetArraySize(at)==2,"cycle pair");
         eval_cycle=(double)cJSON_GetArrayItem(at,0)->valuedouble/
             (double)cJSON_GetArrayItem(at,1)->valuedouble;

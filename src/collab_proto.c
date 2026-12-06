@@ -291,6 +291,18 @@ uint64_t cp_cycle_to_double_num(uint64_t num, unsigned den, double *value) {
     *value=(double)num/(double)den;
     return 1;
 }
+int cp_eval_window_ok(double at_cycle, double room_now, double cps,
+    double lead_ms, double quantum) {
+    double ahead;
+    if (!isfinite(at_cycle) || !isfinite(room_now) || !isfinite(cps) ||
+        !isfinite(lead_ms) || !isfinite(quantum) ||
+        at_cycle<0 || room_now<0 || !(cps>0) || lead_ms<0 || quantum<0)
+        return 0;
+    if (at_cycle<room_now) return 0;
+    ahead=(lead_ms/1000.0+2.0)*cps+quantum;
+    if (!isfinite(ahead) || ahead<0) return 0;
+    return at_cycle<=room_now+ahead;
+}
 static int b64_value(char c, unsigned *value) {
     if (c>='A' && c<='Z') *value=(unsigned)(c-'A');
     else if (c>='a' && c<='z') *value=(unsigned)(c-'a'+26);

@@ -257,6 +257,20 @@ static void test_binary(void) {
     assert(cp_parse_binary(frame,len,&hdr,&payload,&payload_len)==CP_E_NONE);
     assert(hdr.kind==2 && hdr.slot==CP_AWARENESS_SLOT);
 }
+static void test_eval_window(void) {
+    double room=10.0, edge=room+(0.35+2.0)*0.5+0.125;
+    assert(cp_eval_window_ok(room,room,0.5,350.0,0.125));
+    assert(cp_eval_window_ok(edge,room,0.5,350.0,0.125));
+    assert(!cp_eval_window_ok(room-0.001,room,0.5,350.0,0.125));
+    assert(!cp_eval_window_ok(edge+0.001,room,0.5,350.0,0.125));
+    assert(cp_eval_window_ok(room,room,0.5,0.0,0.125));
+    assert(!cp_eval_window_ok(NAN,room,0.5,350.0,0.125));
+    assert(!cp_eval_window_ok(room,NAN,0.5,350.0,0.125));
+    assert(!cp_eval_window_ok(room,room,0.0,350.0,0.125));
+    assert(!cp_eval_window_ok(room,room,0.5,-1.0,0.125));
+    assert(!cp_eval_window_ok(room,room,0.5,350.0,-0.1));
+    puts("eval acceptance window ok");
+}
 int main(void) {
     test_control_ok();
     test_control_reject();
@@ -264,6 +278,7 @@ int main(void) {
     test_upto();
     test_b64();
     test_binary();
+    test_eval_window();
     puts("collab wire codec validation ok");
     return 0;
 }

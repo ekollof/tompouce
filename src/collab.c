@@ -5188,6 +5188,42 @@ static int collab_handle_sealed_msg(const cJSON *obj) {
         return 1;
     }
 }
+/* Test-only room-now override for the acceptance window
+   (TOMPOUCE_COLLAB_TEST_EVAL_NOW, room cycles). Production never sets it. */
+static int collab_eval_test_now(double *now) {
+    const char *value=getenv("TOMPOUCE_COLLAB_TEST_EVAL_NOW");
+    char *end=NULL;
+    double parsed;
+    if (!value || !*value || !now) return 0;
+    parsed=strtod(value,&end);
+    if (end==value || *end || !isfinite(parsed)) return 0;
+    *now=parsed;
+    return 1;
+}
+/* §8.7 live-eval acceptance. Replay paths (last_eval in joined, stored-log
+   catch-up and reconnect) call collab_room_apply directly and never reach
+   this check. */
+static int collab_eval_accept(double at_cycle) {
+    double room_now, cps, q, lead_ms;
+    uint64_t qnum=0;
+    unsigned qden=1;
+    if (!isfinite(at_cycle) || at_cycle<0) return 0;
+    if (!collab_eval_test_now(&room_now)) {
+        if (!collab_room_cycle_now(&room_now) || !isfinite(room_now))
+            return 1; /* no fit yet: the director still owns the instant */
+    }
+    cps=collab_room_cps_now();
+    if (!(cps>0) || !isfinite(cps)) return 1;
+    if (!collab_room_quantum(&qnum,&qden) || !qden) { qnum=0; qden=1; }
+    if (!qnum) { qnum=1; qden=8; }
+    q=(double)qnum/qden;
+    lead_ms=collab_clock_max_delay_ms();
+    if (!(lead_ms>=0)) lead_ms=0.0;
+    lead_ms+=350.0;
+    if (lead_ms<250.0) lead_ms=250.0;
+    if (lead_ms>1000.0) lead_ms=1000.0;
+    return cp_eval_window_ok(at_cycle,room_now,cps,lead_ms,q);
+}
 static int collab_handle_eval(cJSON *obj) {
     const void *vo=obj;
     uint32_t slot32=0, author32=0;
@@ -5280,6 +5316,12 @@ static int collab_handle_eval(cJSON *obj) {
             return 1;
         }
         *seen=body_seq;
+    }
+    if (!collab_eval_accept(at_cycle)) {
+        log_console("Jam: eval #%llu from member %u outside the activation "
+            "window",(unsigned long long)seq,author32);
+        free(body);
+        return 1;
     }
     applied=collab_apply_eval_text(author32,slot,seq,at_cycle,body);
     free(body);

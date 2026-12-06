@@ -7,8 +7,11 @@ loopback only (`test_collab_clock` matrix, impaired `test_collab_loopback`,
 this procedure checks what loopback cannot: two independent audio clocks,
 two output backends, and the real network between them.
 
-Status: Jam mode is still work in progress and not close to working
-(see `docs/wiki/Collaborative-Jamming.md` for what exists today).
+Status: Jam mode is experimental, but room hosting, invites, shared editing,
+clock synchronization and LAN discovery are implemented and have been
+verified over both LAN and Bakery. The manual procedure below remains the
+alignment acceptance check; long-running soak and full acceptance work
+continues in `TODO.md`.
 This file currently holds the manual procedure plus a short user guide;
 the protocol reference remains in `docs/multiplayer.md`.
 
@@ -50,8 +53,9 @@ KDF limits are enforced in the browser and the unwrapping is local.
 
 **See collaborators.** Remote cursors in the focused slot are drawn as
 one-cell blocks in each member's director-assigned color; remote
-selections are tinted and the cursor line carries a short nick tag at its
-right edge.
+selections are tinted and cursor lines carry short nick tags at their
+right edge. Cursors published for another slot are not shown until that
+slot is focused.
 
 **Scan the LAN.** On a network with a Tompouce director, `/collab scan`
 lists nearby nodes with their name and fingerprint. `/collab scan <n>`
@@ -232,7 +236,16 @@ count.
 
 ## Results log
 
-Record each attempt (both machines, commit, link, numbers) here:
+Three-host smoke on 2026-12-06 (`1b9dbc4`, local + ceres + mercury):
+
+- LAN lobby and private room: epsilon 0.2–0.6 ms, drift within 5 ppm,
+  maximum delay 1.0 ms, zero re-anchors; owner and guest evaluations
+  applied on all three clients.
+- Bakery lobby and private room: epsilon 1.4–4.6 ms, drift within 19 ppm,
+  maximum delay 2–3 ms, zero re-anchors; owner and guest evaluations
+  applied on all three clients.
+
+Record each two-machine attempt (commit, link, numbers) here:
 
 | date | A (host) | B | commit | link | eps A/B | drift A/B | median offset | trim | pass |
 |------|----------|---|--------|------|---------|------------|---------------|------|------|

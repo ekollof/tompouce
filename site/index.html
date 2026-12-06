@@ -107,15 +107,16 @@ cd tompouce
     </section>
 
     <section class="points">
-      <h2>Jam together (work in progress)</h2>
+      <h2>Jam together (experimental)</h2>
       <ul>
-        <li>Several Tompouces can share a room. It is early and not for a live set.</li>
-        <li>Rooms, invites and shared editing exist. Clock sync and the web invitation pages are still being built. See the <a href="https://github.com/ekollof/tompouce#jam-together-work-in-progress">current build status</a>.</li>
-        <li>Rooms are end-to-end encrypted and account-free. Invite secrets stay in the URL fragment.</li>
+        <li>Several Tompouces can share a room on <a href="https://bakery.andrath.nl/">Bakery</a> or a LAN director, with invites, shared editing and synchronized evaluation.</li>
+        <li>Clock sync reports epsilon, drift and delay. Three-host smoke runs measured sub-millisecond LAN sync and a few milliseconds over Bakery with zero re-anchors.</li>
+        <li>LAN discovery uses mDNS with a UDP fallback and flattens IPv4/IPv6 announcements into one result per director.</li>
+        <li>Private rooms are end-to-end encrypted and account-free. Invite secrets stay in the URL fragment; public lobbies are plaintext.</li>
       </ul>
       <p class="links">
-        <a class="button ghost" href="https://github.com/ekollof/tompouce#jam-together-work-in-progress">Jam status</a>
-        <a class="button ghost" href="https://bakery.andrath.nl/guides/">Guides</a>
+        <a class="button ghost" href="https://github.com/ekollof/tompouce/wiki/Collaborative-Jamming">Jam guide</a>
+        <a class="button ghost" href="https://bakery.andrath.nl/guides/">Bakery guides</a>
       </p>
     </section>
   </main>

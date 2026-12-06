@@ -586,7 +586,9 @@ token for high-frequency runs.
 
 A LAN director advertises itself over mDNS (`_tompouce-collab._tcp.local`)
 and answers a bounded UDP broadcast fallback on port 5354. No public server,
-DNS or Avahi dependency is needed.
+DNS or Avahi dependency is needed. Dual-stack announcements sharing the
+director fingerprint and port are flattened to one scan result, preferring
+mDNS and then IPv4 for the room-list endpoint.
 
 ```sh
 tompouce-director --listen 0.0.0.0:7420 --insecure-lan \

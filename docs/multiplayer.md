@@ -7,14 +7,16 @@
 > their `collab` names, so this brief uses both: "Jam mode" for the
 > experience, `collab…` for the implementation.
 
-Status: **work in progress; Jam mode is not close to working.** The standalone
-director, room/eval flow, identity and role gates, persistence, rate limits and
-the shared-document host/wire path and editor integration, kind=2 awareness,
-snapshot-request compaction, native director TLS and invite/owner-link joins
-exist. The clock filter, the web front end and later milestones remain;
-`TODO.md` is the
-implementation tracker. This remains a design brief: nothing here exists
-unless it is cited as an existing file or function.
+Status: **experimental; Jam mode is not ready for a live set.** The standalone
+director, room/eval flow, identity and role gates, persistence, rate limits,
+shared-document host/wire path and editor integration, kind=2 awareness,
+snapshot-request compaction, native director TLS, invite/owner-link joins,
+clock synchronization and the Bakery web front door exist. LAN scanning is
+mDNS-first with a UDP fallback and flattens dual-stack announcements per
+director. Long-running soak/full acceptance, managed local hosting and the
+Flok bridge remain; `TODO.md` is the implementation tracker. This remains a
+design brief: nothing here exists unless it is cited as an existing file or
+function.
 Target repo: `github.com/ekollof/tompouce`. This brief was written against
 `master` at `090c3f3` ("Compressor structural latency…").
 Author: Pierre (Grok Bot) for Andrath, 2026-11-26. **Revision 2, 2026-11-26**
@@ -48,6 +50,15 @@ default, local-equivalent `live` eval, recent-software floors).
 > names/fingerprints, `GET /v1/rooms`, `/collab scan [node]` and public
 > lobby joins; managed hosting, `/node servername` and the short join-code
 > handshake remain.
+>
+> **Revision note, 2026-12-06.** Clock synchronization, Bakery web guides and
+> the short join-code path are implemented. LAN scans flatten IPv4/IPv6 and
+> mDNS/UDP announcements sharing a fingerprint and port, preferring mDNS and
+> then IPv4. `/collab host` reconnects to the last director but rejects a
+> currently joined room before creating anything. `--noconfirm` skips both
+> startup and interactive join consent for automated runs while retaining the
+> explicit host allowlist. Three-host LAN and Bakery smoke runs applied owner
+> and guest evaluations on every client with zero re-anchors.
 >
 > **Revision note, 2026-11-27 (ekollof), room roster (D12).** §12.5: F7
 > shows members with color, role, focused slot and activity state; F9

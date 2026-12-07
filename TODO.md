@@ -1773,7 +1773,14 @@ green, docs updated. Milestones map to brief §19 phases.
       director-provided lobby name literally with no elements or handlers,
       and `join_code_tui` opens F7 with two identical nicks and asserts two
       distinct rendered key fingerprints (T31/T35).
-- [ ] Staging behind relayd still needs TLS/header/quota checks.
+- [x] Relayd staging checks: `scripts/relayd-staging-check.py` verifies
+      TLS 1.2/1.3, HSTS, exactly one CSP and the jam/front-door headers,
+      `/healthz` and `/metrics`, the `/v1` WebSocket upgrade, and optional
+      per-prefix `/v1/pow` quota. Verified against `bakery.andrath.nl` for
+      TLS/headers/WebSocket and a local `--trust-proxy` director for 429s.
+- [ ] Run `scripts/relayd-staging-check.py --url https://<staging> --quota`
+      against the deployed relayd staging host. It needs the staging URL
+      and consumes one `/24` quota bucket for about a minute.
 
 ### M8 — Flok bridge (later, stretch, brief Phase 7)
 

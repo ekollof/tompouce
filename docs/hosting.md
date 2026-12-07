@@ -537,6 +537,37 @@ CSP (header plus the `<meta>` sync note there); the proxied paths never do.
    test join carrying a canary room id.
 5. Timeouts: an idle WebSocket survives past 120 s.
 
+### 8.0 Automated front-door check
+
+`scripts/relayd-staging-check.py` runs the TLS, header and quota checks
+against a deployed host. It never creates a room and never sends a
+fragment:
+
+```sh
+scripts/relayd-staging-check.py --url https://staging.example
+```
+
+It requires TLS 1.2 or 1.3 (reports 1.3 when offered), HSTS, exactly one
+CSP on every response with the jam directives on `/j/<room>` and
+`/o/<room>`, the front-door policy on `/`, `no-store` and the security
+headers on jam pages, aggregate-only `/healthz` and `/metrics` with CORS,
+the `/v1` WebSocket upgrade, and a 404 for a malformed `/j/` room. The
+run against `bakery.andrath.nl` passes with TLS 1.3, HSTS, one CSP, and a
+101 WebSocket.
+
+`--quota` additionally waits for a fresh `/v1/pow` bucket and expects a
+429 within 31 requests. Use it only on staging: it consumes one `/24`
+bucket for about a minute. The same path is exercised locally against a
+`--trust-proxy` director with:
+
+```sh
+scripts/relayd-staging-check.py --url http://127.0.0.1:7420 \
+    --allow-http --skip-front --no-ws --quota --client-ip 203.0.113.7
+```
+
+`--client-ip` is for that direct local check only; a deployed run must let
+relayd set `X-ClientIP`/`X-Forwarded-For`.
+
 ### 8.1 Live collab recovery smoke test
 
 `tests/test_collab_live.c` exercises the current client and director against

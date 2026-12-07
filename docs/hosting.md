@@ -93,15 +93,18 @@ HTTPS vhosts: they share the protocol and per-vhost log control does not
 exist. That tradeoff is deliberate (see §2) and affects only the
 operator's own domains.
 
-httpd needs a matching privacy change: it still logs complete request
-lines (`log style forwarded` in the default server and in
-`/etc/http.d/listen.conf`), so a port-80 `/j/<room>` request is written
-to `/var/www/logs/access.log` before the redirect. Use
-`log style connection` (OpenBSD httpd's per-connection summary, which
-omits the request line and `Referer`) or `no log` for the default server
-and the Jam-facing vhosts, then re-check the access log with a canary
-room id. The 2026-12-08 castor audit found this leak; relayd itself had
-no `match url log` or `Referer` header log. It keeps serving the
+httpd needs a matching privacy change. The 2026-12-08 castor audit
+found `log style forwarded` in the default server and
+`/etc/http.d/listen.conf`, so a port-80 `/j/<room>` request was written
+to `/var/www/logs/access.log` before the redirect. The live fix uses
+`no log` on the default redirect server and `log style connection` in
+`listen.conf`. Connection style drops `Referer` but still records
+request paths for the vhost it is attached to, so Jam paths must stay on
+the director; use `no log` there for strict isolation. After the change,
+port-80 and HTTPS canaries were absent from the access log and relayd
+syslog, with zero `Referer`; two pre-fix room-id entries remain in the
+current access log until it rotates. Relayd itself has no
+`match url log` or `Referer` header log. It keeps serving the
 front door on 127.0.0.1:8080 (the Hugo root itself is deployed
 separately). One header is owed on the static responses (Salt-side):
 the front page loads `/live.js` for the live-counts widget, so a strict
@@ -563,8 +566,10 @@ CSP (header plus the `<meta>` sync note there); the proxied paths never do.
 3. ACME still green (the challenge path is untouched by the jam rules).
 4. Logs: send a canary `/j/<room>` request over both HTTP (port 80) and
    HTTPS, then grep the relayd syslog and `/var/www/logs/access.log` for
-   the room id and `Referer`; both must be absent. `log style connection`
-   satisfies this for httpd; `forwarded` does not.
+   the room id and `Referer`; both must be absent. On castor the default
+   redirect server is `no log` and `listen.conf` uses
+   `log style connection`; pre-fix entries stay in the current log until
+   it rotates.
 5. Timeouts: an idle WebSocket survives past 120 s.
 
 ### 8.0 Automated front-door check

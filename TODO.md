@@ -1826,24 +1826,23 @@ green, docs updated. Milestones map to brief §19 phases.
 
 - [ ] Docs stay in sync with behavior: brief first, then `docs/`, wiki (mirror
       rule in `AGENTS.md`), GitHub Pages (`site/`), `README.md`.
-- [ ] Bakery ops go through Salt only (no hand edits on castor): relayd
+- [x] Bakery ops go through Salt only (no hand edits on castor): relayd
       `/about /j /o /v1` + WebSocket routing is Salt-applied and live-checked;
       URL/path log redaction and response headers (`Permissions-Policy`,
-      `frame-ancestors`) remain. The 2026-12-08 log audit found httpd's
-      `log style forwarded` still records port-80 room ids and `Referer`;
-      switch the default/Jam vhosts to `log style connection` or `no log`
-      in the Salt `relayd_httpd` state, then re-check. Reference spec in
-      §18.4 (verified against the live castor configs and the OpenBSD 8.0
-      man pages). Director-side headers already ship from `web_http.c`.
+      `frame-ancestors`) are checked. The 2026-12-08 audit found httpd's
+      `log style forwarded`; the Salt fix uses `no log` on the default
+      redirect server and `log style connection` in `listen.conf`, and the
+      post-fix canaries leave no room id or `Referer` in the logs. Reference
+      spec in §18.4 (verified against the live castor configs and the OpenBSD
+      8.0 man pages). Director-side headers already ship from `web_http.c`.
 - [ ] Remaining `VERIFY` items and the audio-comparison gates stay green;
       small committed JS bundles stay out of `git diff` whitespace checks
       per `AGENTS.md`. `docs/collab.md#verify-results` records every
       appendix-B item. All items are now recorded: V10 retired, V6 not
-      applicable (no yffi), and V14's front-door checks verified against
-      bakery.andrath.nl (TLS/headers/health/metrics/WebSocket plus a
-      `/v1/pow` 429 run). V14's log audit failed on httpd's `forwarded`
-      access log (port-80 room id and `Referer`); the Salt fix and re-check
-      are pending. V2 is
+      applicable (no yffi), and V14 verified after the Salt log fix: the
+      front door passes and post-fix HTTP/HTTPS canaries leave no room id or
+      `Referer` in the access log or relayd syslog. Two pre-fix room-id
+      entries remain in the current access log until rotation. V2 is
       verified on this host: real TUI streams measured PipeWire 2.7 ms,
       PortAudio ALSA 23.2 ms, PortAudio JACK 0.0 ms and OpenAL 11.6 ms;
       PulseAudio used the documented 20 ms fallback when its timing query

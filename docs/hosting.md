@@ -219,6 +219,8 @@ clear message when libwebsockets is too old or built against mbedTLS. For
 the public director, build libwebsockets with `-DLWS_WITH_HTTP2=OFF` and
 configure Tompouce with `-DTOMPOUCE_REQUIRE_LWS_NO_HTTP2=ON`; the packaged
 build may enable HTTP/2 (check `lws_config.h` or the configure warning).
+That configuration is verified here with libwebsockets 4.5.8 and
+`test_director_tls`.
 Node
 ≥ 22 is only needed when the web pages change (`npm --prefix web-collab
 run build` regenerates the committed `web-collab/dist/`).

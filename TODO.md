@@ -1821,13 +1821,14 @@ green, docs updated. Milestones map to brief §19 phases.
 - [ ] Remaining `VERIFY` items and the audio-comparison gates stay green;
       small committed JS bundles stay out of `git diff` whitespace checks
       per `AGENTS.md`. `docs/collab.md#verify-results` records every
-      appendix-B item; V2/V9/V10/V11/V12/V14/V16 and the V13 HTTP/2 build
-      flag are still partial or open (device-backed latency, distro/
-      container matrix, compile benchmark, libsodium/libwebsockets floor
-      and live relayd access). V13 certificate reload is implemented and
-      covered by `director_tls`; the installed libwebsockets 4.5.8 defines
-      `LWS_WITH_HTTP2`, so a no-HTTP/2 lws build is still required for the
-      public director. `-DTOMPOUCE_REQUIRE_LWS_NO_HTTP2=ON` enforces it.
+      appendix-B item; V2/V9/V10/V11/V12/V14/V16 are still partial or
+      open (device-backed latency, distro/container matrix, compile
+      benchmark, libsodium/libwebsockets floor and live relayd access).
+      V13 is verified with a source-built libwebsockets 4.5.8 configured
+      with `-DLWS_WITH_HTTP2=OFF`; the installed distro package defines
+      `LWS_WITH_HTTP2` and is rejected by the
+      `-DTOMPOUCE_REQUIRE_LWS_NO_HTTP2=ON` guard. Certificate reload is
+      covered by `director_tls`.
 
 ## Code quality
 

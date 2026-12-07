@@ -44,6 +44,9 @@ int main(void) {
         fprintf(stderr,"flok connect failed: %s\n",err);
         return 1;
     }
+    assert(!collab_flok_connect("wss://fixture@127.0.0.1:1",
+        "flok-bridge-test",err,sizeof(err)));
+    assert(strstr(err,"cannot contain credentials") && collab_flok_connected());
     for (i=0;i<300 && !(got_text && got_eval);i++) {
         n=collab_flok_poll(100,err,sizeof(err));
         if (n<0) {

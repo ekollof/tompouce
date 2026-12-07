@@ -47,6 +47,7 @@ void javascript_free(JsProgram *program);
 void javascript_retain(JsProgram *program);
 /* Diagnostics: 1 when this program's queries run in a separate worker. */
 int javascript_uses_query_worker(const JsProgram *program);
+int javascript_uses_remote_profile(const JsProgram *program);
 /* Name of the active JavaScript engine ("QuickJS", "V8 native" or "Node V8"). */
 const char *javascript_engine_name(void);
 /* Publish controls only after a successful program load. Failed compiles keep

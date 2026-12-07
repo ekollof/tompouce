@@ -59,6 +59,7 @@ def main():
         port = free_port()
         ready = Path(root) / 'ready'
         result = Path(root) / 'result'
+        remove = Path(root) / 'remove-docs'
         server = subprocess.Popen(
             [SERVER,'--host','127.0.0.1','--port',str(port)],
             cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
@@ -69,7 +70,8 @@ def main():
                 output = server.communicate(timeout=5)[0]
                 raise AssertionError(f'flok-server did not start: {output}')
             env = dict(os.environ,FLOK_PEER_LOCAL_IMPORT='1',
-                       FLOK_PEER_EVAL_DELAY_MS='8000')
+                       FLOK_PEER_EVAL_DELAY_MS='8000',
+                       FLOK_PEER_REMOVE_FILE=str(remove))
             peer = subprocess.Popen(
                 [NODE,str(PEER),f'ws://127.0.0.1:{port}',str(ready),
                  str(result)],
@@ -94,6 +96,11 @@ def main():
             term.wait('Flok: applied 2 doc(s)', 20)
             term.wait('Flok: remote profile denied local module', 10)
             term.wait('Flok: eval received for slot 1', 10)
+            remove.touch()
+            term.wait('Flok: applied 0 doc(s)', 10)
+            server.terminate()
+            server.wait(timeout=5)
+            term.wait('Flok: local editor restored', 10)
             term.send(b'\x11')
             deadline = time.monotonic() + 8
             while term.proc.poll() is None and time.monotonic() < deadline:

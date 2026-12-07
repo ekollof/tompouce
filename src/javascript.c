@@ -907,6 +907,55 @@ static JSValue host_triangle(JSContext *ctx, JSValueConst this_val, int argc, JS
 void javascript_activate_sliders(JsProgram *p) { if (p) slider_bank_activate(p->sliders); }
 const char *javascript_source(const JsProgram *p) { return p?p->source:NULL; }
 
+/* Cache only the embedded bundle's bytecode. Each evaluation still runs it
+   in its own context before any user code runs. */
+static pthread_mutex_t runtime_bundle_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t *runtime_bundle_code;
+static size_t runtime_bundle_size;
+
+static JSValue eval_runtime_bundle(JSContext *ctx) {
+    pthread_mutex_lock(&runtime_bundle_lock);
+    const uint8_t *cached = runtime_bundle_code;
+    size_t size = runtime_bundle_size;
+    pthread_mutex_unlock(&runtime_bundle_lock);
+
+    if (cached) {
+        JSValue compiled = JS_ReadObject(ctx, cached, size, JS_READ_OBJ_BYTECODE);
+        if (!JS_IsException(compiled)) return JS_EvalFunction(ctx, compiled);
+        JS_FreeValue(ctx, JS_GetException(ctx));
+    }
+
+    char *bundle = malloc((size_t)strudel_js_bundle_len + 1);
+    if (!bundle) return JS_ThrowOutOfMemory(ctx);
+    memcpy(bundle, strudel_js_bundle, strudel_js_bundle_len);
+    bundle[strudel_js_bundle_len] = 0;
+    JSValue compiled = JS_Eval(ctx, bundle, strudel_js_bundle_len,
+                               "strudel-runtime.js", JS_EVAL_TYPE_GLOBAL |
+                               JS_EVAL_FLAG_COMPILE_ONLY);
+    free(bundle);
+    if (JS_IsException(compiled)) return compiled;
+
+    if (!cached) {
+        uint8_t *encoded = JS_WriteObject(ctx, &size, compiled, JS_WRITE_OBJ_BYTECODE);
+        if (encoded) {
+            pthread_mutex_lock(&runtime_bundle_lock);
+            if (!runtime_bundle_code) {
+                uint8_t *copy = malloc(size);
+                if (copy) {
+                    memcpy(copy, encoded, size);
+                    runtime_bundle_code = copy;
+                    runtime_bundle_size = size;
+                }
+            }
+            pthread_mutex_unlock(&runtime_bundle_lock);
+            js_free(ctx, encoded);
+        } else {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+        }
+    }
+    return JS_EvalFunction(ctx, compiled);
+}
+
 static int initialize(JsProgram *p, char *error, int n) {
     p->runtime = JS_NewRuntime();
     if (!p->runtime) return 0;
@@ -940,12 +989,7 @@ static int initialize(JsProgram *p, char *error, int n) {
     JSValue value = JS_Eval(ctx, prelude, strlen(prelude), "host.js", JS_EVAL_TYPE_GLOBAL);
     if (!JS_IsException(value)) {
         JS_FreeValue(ctx, value);
-        char *bundle = malloc((size_t)strudel_js_bundle_len + 1);
-        if (!bundle) return 0;
-        memcpy(bundle, strudel_js_bundle, strudel_js_bundle_len);
-        bundle[strudel_js_bundle_len] = 0;
-        value = JS_Eval(ctx, bundle, strudel_js_bundle_len, "strudel-runtime.js", JS_EVAL_TYPE_GLOBAL);
-        free(bundle);
+        value = eval_runtime_bundle(ctx);
     }
     if (JS_IsException(value)) {
         JSValue exception = JS_GetException(ctx);
@@ -1018,6 +1062,9 @@ JsProfile js_profile_local(void) {
 JsProfile js_profile_remote(void) {
     JsProfile profile={0,0,0,0,0,0,1};
     return profile;
+}
+int javascript_uses_remote_profile(const JsProgram *program) {
+    return program && !program->profile.allow_local_modules;
 }
 /* Runs the named compile entry with the given args (ownership of fn and
    args transfers here), pumps the promise, parses metadata and binds the

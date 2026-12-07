@@ -249,13 +249,16 @@ The director accepts a strict key=value file with `--config PATH`;
 command-line flags override it. The currently implemented keys are:
 
 ```
-room_creation = open-pow       # open-pow | invite-only | closed
-store_total_bytes = 0          # 0 disables; bytes across all room files
-max_connections = 4096         # 1..4096 simultaneous transports
-max_queued_bytes = 67108864    # per-connection TX cap, 4096..64 MiB
-creation_tokens_file = /etc/tompouce/jam-tokens   # invite-only only
+room_creation = open-pow
+store_total_bytes = 0
+max_connections = 4096
+max_queued_bytes = 67108864
+# Set an absolute path for room_creation = invite-only:
+# creation_tokens_file = /etc/tompouce/jam-tokens
 ```
 
+`store_total_bytes = 0` disables the global store cap. `max_connections`
+accepts 1–4096 and `max_queued_bytes` accepts 4096 bytes–64 MiB.
 `room_creation = closed` refuses both `/v1/pow` and `/v1/rooms`.
 `room_creation = invite-only` still issues PoW challenges, but
 `POST /v1/rooms` additionally requires a `token` field matching one line
@@ -313,7 +316,7 @@ Keep it on loopback and put a proxy from §5–§7 in front for TLS, or pass
 `--cert`/`--key` for native TLS. The director refuses a non-loopback bind
 without TLS unless `--insecure-lan` is given.
 
-### Debian / Ubuntu (trixie or newer, per D4)
+### Debian / Ubuntu
 
 ```
 sudo apt install build-essential cmake ninja-build pkg-config xxd \
@@ -366,8 +369,7 @@ doas pkg_add cmake pkg-config libsodium cjson libwebsockets
 Caveat, verified just now: OpenBSD 8.0 ports ship libwebsockets 4.3.2,
 below the 4.5.8 floor, so the configure step will refuse. Build
 libwebsockets from a ≥ 4.5.8 release tarball with
-`-DLWS_WITH_HTTP2=OFF` into `/usr/local` (the §18.2 container note
-blesses the same fallback), then configure as above with
+`-DLWS_WITH_HTTP2=OFF` into `/usr/local`, then configure as above with
 `-DTOMPOUCE_REQUIRE_LWS_NO_HTTP2=ON`. Service supervision is the `rc.d` script specified in §18.1 of
 `multiplayer.md` (ships alongside; dedicated `_tompouce-director` user,
 state dir `/var/tompouce-director` mode 0700, `login.conf` caps instead
@@ -387,7 +389,7 @@ Reference-grade (no live FreeBSD host validated yet): adapt the OpenBSD
 `rcvar` (`tompouce_director_enable`), then `sysrc
 tompouce_director_enable=YES` and `service tompouce_director start`.
 
-## 5. Caddy (self-host / container reference)
+## 5. Caddy (self-hosted reference)
 
 Single proxy: the director serves the front door, the API and the
 WebSocket on one port, so one `reverse_proxy` covers everything.
@@ -563,8 +565,9 @@ CSP on every response with the jam directives on `/j/<room>` and
 `/o/<room>`, the front-door policy on `/`, `no-store` and the security
 headers on jam pages, aggregate-only `/healthz` and `/metrics` with CORS,
 the `/v1` WebSocket upgrade, and a 404 for a malformed `/j/` room. The
-run against `bakery.andrath.nl` passes with TLS 1.3, HSTS, one CSP, and a
-101 WebSocket.
+2026-12-07 run against `bakery.andrath.nl` passed with TLS 1.3, HSTS,
+one CSP, a 101 WebSocket, and the optional PoW quota check. Proxy log
+redaction still requires operator access to the logs.
 
 `--quota` additionally waits for a fresh `/v1/pow` bucket and expects a
 429 within 31 requests. Use it only on staging: it consumes one `/24`

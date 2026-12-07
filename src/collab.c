@@ -656,9 +656,6 @@ done:
 int collab_connect(const CollabConfig *cfg, char *err, size_t errlen) {
     CollabTransport *ct;
     char fail[256]="";
-    /* A Tompouce room owns collab_room and the remote profile; a Flok
-       bridge cannot coexist with it. */
-    collab_flok_disconnect();
     if (!cfg || !cfg->url[0] ||
         strnlen(cfg->url,sizeof(cfg->url))==sizeof(cfg->url) ||
         strnlen(cfg->nick_override,sizeof(cfg->nick_override))==
@@ -671,6 +668,8 @@ int collab_connect(const CollabConfig *cfg, char *err, size_t errlen) {
         if (err && errlen>0) snprintf(err,errlen,"collab: bad config");
         return 0;
     }
+    /* A Tompouce room owns collab_room; a Flok bridge cannot coexist with it. */
+    collab_flok_disconnect();
     /* Persisted grants must be in place before room code reaches a gate;
        the gate paths themselves never touch the filesystem. */
     if (!collab_consent_loaded) collab_consent_load();
@@ -714,9 +713,10 @@ int collab_connect(const CollabConfig *cfg, char *err, size_t errlen) {
        offset/drift and audio fits so the new room maps against the new
        server time. Same-director reconnects keep their converged fits
        (room switches must not reconverge: see collab_doc_session_reset). */
-    if (collab_url[0] && strcmp(collab_url,cfg->url))
+    if (collab_have_last_config && strcmp(collab_last_config.url,cfg->url))
         collab_clock_reset();
-    snprintf(collab_url,sizeof(collab_url),"%s",cfg->url);    snprintf(collab_tls_ca,sizeof(collab_tls_ca),"%s",cfg->ca_file);
+    snprintf(collab_url,sizeof(collab_url),"%s",cfg->url);
+    snprintf(collab_tls_ca,sizeof(collab_tls_ca),"%s",cfg->ca_file);
     snprintf(collab_tls_client_cert,sizeof(collab_tls_client_cert),"%s",
         cfg->client_cert);
     snprintf(collab_tls_client_key,sizeof(collab_tls_client_key),"%s",
@@ -1545,7 +1545,7 @@ static int collab_room_n=0;
    room table changes. */
 static atomic_int collab_remote_active=0;
 int collab_remote_code(void) {
-    return atomic_load(&collab_remote_active);
+    return atomic_load(&collab_remote_active) || track_remote_program_active();
 }
 static void collab_remote_refresh(void) {
     int i;
@@ -1959,7 +1959,7 @@ int collab_room_apply(double at_cycle, unsigned eval_seq, char *err,
         return 0;
     }
     const cJSON *samples=cJSON_GetObjectItemCaseSensitive(metadata,"samples");
-    char *catalog_request=websamp_catalog_request(samples);
+    char *catalog_request=collab_joined()?websamp_catalog_request(samples):NULL;
     if (catalog_request) javascript_retain(program);
     if (!track_stage_program(program,metadata,at_cycle,eval_seq)) {
         if (catalog_request) javascript_free(program);

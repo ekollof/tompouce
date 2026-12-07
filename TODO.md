@@ -1739,8 +1739,10 @@ green, docs updated. Milestones map to brief §19 phases.
 - [x] Runtime transport limits: `max_connections` (1..4096) and
       `max_queued_bytes` (4096..64 MiB) in the config file, CLI and SIGHUP
       reload.
-- [ ] Finish the planned director configuration keys. `rc.d`/systemd units
-      and SIGHUP reload exist.
+- [ ] Extend director file configuration beyond the five supported keys.
+      Deployment settings such as listen address, state directory and blob
+      storage are CLI flags today. Room limits, eval timing and invite caps
+      still use protocol or server defaults.
 - [x] Bounded director fuzz/load harness (`director_fuzz`): 64 sessions
       and 64 KiB per-connection queues under the test compile, 100k mutated
       control/binary frames by default, session/queue/RSS assertions, and
@@ -1787,14 +1789,11 @@ green, docs updated. Milestones map to brief §19 phases.
       director-provided lobby name literally with no elements or handlers,
       and `join_code_tui` opens F7 with two identical nicks and asserts two
       distinct rendered key fingerprints (T31/T35).
-- [x] Relayd staging checks: `scripts/relayd-staging-check.py` verifies
-      TLS 1.2/1.3, HSTS, exactly one CSP and the jam/front-door headers,
-      `/healthz` and `/metrics`, the `/v1` WebSocket upgrade, and optional
-      per-prefix `/v1/pow` quota. Verified against `bakery.andrath.nl` for
-      TLS/headers/WebSocket and a local `--trust-proxy` director for 429s.
-- [ ] Run `scripts/relayd-staging-check.py --url https://<staging> --quota`
-      against the deployed relayd staging host. It needs the staging URL
-      and consumes one `/24` quota bucket for about a minute.
+- [x] Relayd front-door checks: `scripts/relayd-staging-check.py --quota`
+      passed against `bakery.andrath.nl` on 2026-12-07. It covered TLS 1.3,
+      rejection of TLS 1.2, HSTS/CSP, aggregate health/metrics, the `/v1`
+      WebSocket upgrade and a per-prefix `/v1/pow` 429. Proxy log redaction
+      still needs operator-side verification (below).
 
 ### M8 — Flok bridge (later, stretch, brief Phase 7)
 
@@ -1829,8 +1828,9 @@ green, docs updated. Milestones map to brief §19 phases.
       small committed JS bundles stay out of `git diff` whitespace checks
       per `AGENTS.md`. `docs/collab.md#verify-results` records every
       appendix-B item. All items are now recorded: V10 retired, V6 not
-      applicable (no yffi), and V14 verified against bakery.andrath.nl
-      (TLS/headers/health/metrics/WebSocket plus a `/v1/pow` 429 run). V2 is
+      applicable (no yffi), and V14's front-door checks verified against
+      bakery.andrath.nl (TLS/headers/health/metrics/WebSocket plus a
+      `/v1/pow` 429 run). Proxy log redaction is still open. V2 is
       verified on this host: real TUI streams measured PipeWire 2.7 ms,
       PortAudio ALSA 23.2 ms, PortAudio JACK 0.0 ms and OpenAL 11.6 ms;
       PulseAudio used the documented 20 ms fallback when its timing query

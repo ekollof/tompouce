@@ -44,6 +44,8 @@ int track_apply_sample_catalogs(const JsProgram *program, const cJSON *calls,
     const cJSON *catalogs);
 /* Drop any staged program without activating it. */
 void track_clear_pending(void);
+/* The active program can outlive the room or bridge that compiled it. */
+int track_remote_program_active(void);
 
 /* arrays */
 extern Track tracks[MAX_TRACKS];

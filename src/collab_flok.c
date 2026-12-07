@@ -115,6 +115,10 @@ static int cf_base_url(const char *in, char *out, size_t cap, char *err,
         return 0;
     }
     n=strlen(rest);
+    if (strchr(rest,'@')) {
+        cf_fail(err,errlen,"flok: server url cannot contain credentials");
+        return 0;
+    }
     if (!n || strchr(rest,'/') || strchr(rest,'?') || strchr(rest,'#')) {
         cf_fail(err,errlen,"flok: server url must not contain a path");
         return 0;
@@ -301,7 +305,6 @@ int collab_flok_connect(const char *server_url, const char *session,
     uint8_t *step=NULL;
     size_t step_len=0;
     if (err && errlen) err[0]=0;
-    collab_flok_disconnect();
     if (!cf_session_ok(session)) {
         cf_fail(err,errlen,"flok: invalid session name");
         return 0;
@@ -314,6 +317,7 @@ int collab_flok_connect(const char *server_url, const char *session,
         cf_fail(err,errlen,"flok: server url too long");
         return 0;
     }
+    collab_flok_disconnect();
     if (!cd_open(err,errlen)) return 0;
     if (!cd_flok_open(session,err,errlen)) return 0;
     snprintf(cf_session,sizeof(cf_session),"%s",session);

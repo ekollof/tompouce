@@ -236,6 +236,25 @@ static void test_remote_plugins(void) {
     pthread_mutex_unlock(&tracks_lock);
     assert(remote>0);
     event_queue_clear();
+    collab_disconnect();
+    assert(!track_load_from_code("$: note("));
+    assert(collab_remote_code());
+    assert(!websamp_fetch_permitted("https://example.com/kick.wav"));
+    assert(!collab_capability_allowed(0,COLLAB_CAP_OSC,"127.0.0.1:57120"));
+    assert(!collab_capability_allowed(0,COLLAB_CAP_MIDI_OUT,"hw:1,0"));
+    JsAudioClock clock={.anchor_cycle=0,.anchor_time=110,.seconds=2};
+    assert(js_audio_schedule_clock(tracks[0].javascript,&clock,0,1,112,
+        event_queue_generation()));
+    pthread_mutex_lock(&tracks_lock);
+    assert(qhead);
+    for (node=qhead;node;node=node->next) {
+        assert(!node->ev.carla_project[0]);
+        assert(node->ev.out_target==0);
+    }
+    pthread_mutex_unlock(&tracks_lock);
+    reset("silence");
+    assert(!collab_remote_code());
+    assert(websamp_fetch_permitted("https://example.com/kick.wav"));
     printf("remote plugin gate ok (%d events)\n",n);
 }
 static void test_room_apply(void) {

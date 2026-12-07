@@ -95,6 +95,22 @@ int main(void) {
     assert(err[0]!=0);
 
     {
+        static const char binary[]="# prefix\n\0room_creation = closed\n";
+        char bad[]="/tmp/tompouce-cfg-XXXXXX";
+        int fd=mkstemp(bad);
+        assert(fd>=0);
+        assert(write(fd,binary,sizeof(binary)-1)==(ssize_t)(sizeof(binary)-1));
+        assert(close(fd)==0);
+        assert(!director_settings_parse(bad,&settings,err,sizeof(err)));
+        assert(strstr(err,"embedded NUL"));
+        assert(unlink(bad)==0);
+        assert(mkfifo(bad,0600)==0);
+        assert(!director_settings_parse(bad,&settings,err,sizeof(err)));
+        assert(strstr(err,"regular file"));
+        assert(unlink(bad)==0);
+    }
+
+    {
         char big[CONFIG_MAX+2];
         memset(big,'#',sizeof(big)-1);
         big[sizeof(big)-1]=0;

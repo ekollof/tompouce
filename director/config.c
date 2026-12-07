@@ -79,7 +79,7 @@ int director_settings_parse(const char *path, DirectorSettings *settings,
         return config_error(err,errlen,path?path:"(config)",0,
             "invalid configuration path");
     director_settings_default(settings);
-    fd=open(path,O_RDONLY
+    fd=open(path,O_RDONLY|O_NONBLOCK
 #ifdef O_CLOEXEC
         |O_CLOEXEC
 #endif
@@ -117,6 +117,10 @@ int director_settings_parse(const char *path, DirectorSettings *settings,
     if (got!=length) {
         free(text);
         return config_error(err,errlen,path,0,"short configuration read");
+    }
+    if (memchr(text,0,length)) {
+        free(text);
+        return config_error(err,errlen,path,0,"embedded NUL in configuration");
     }
     line=text;
     while (line && *line) {

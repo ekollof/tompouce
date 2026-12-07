@@ -5,12 +5,18 @@
 #include "slider.h"
 #include <ctype.h>
 #include <limits.h>
+#include <stdatomic.h>
 
 Track tracks[MAX_TRACKS];
 int track_count = 0;
 pthread_mutex_t tracks_lock = PTHREAD_MUTEX_INITIALIZER;
 static char current_code_empty[] = "";
 char *current_code = current_code_empty;
+static atomic_int track_remote_program;
+
+int track_remote_program_active(void) {
+    return atomic_load(&track_remote_program);
+}
 
 int current_code_set(const char *s) {
     if (!s) s = "";
@@ -125,6 +131,7 @@ void track_activate_locked(JsProgram *program, cJSON *metadata,
     memset(t,0,sizeof(*t));
     t->slider_revision=slider_revision();
     t->javascript = program;
+    atomic_store(&track_remote_program,javascript_uses_remote_profile(program));
     const cJSON *visuals = cJSON_GetObjectItemCaseSensitive(metadata,"visuals");
     t->visual_requests = cJSON_IsNumber(visuals) ? visuals->valueint & 3 : 0;
     t->compile_generation = event_queue_generation();

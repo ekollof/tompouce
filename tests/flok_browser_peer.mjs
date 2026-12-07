@@ -20,6 +20,7 @@ if (!base || !readyFile || !resultFile) {
 const session = 'flok-bridge-test';
 const topic = `session:${session}:target:strudel:eval`;
 const evalDelay = Number(process.env.FLOK_PEER_EVAL_DELAY_MS ?? 2500);
+const removeFile = process.env.FLOK_PEER_REMOVE_FILE;
 const doc = new Y.Doc();
 const docSocket = new WebSocket(`${base}/doc/${session}`);
 docSocket.binaryType = 'arraybuffer';
@@ -31,6 +32,15 @@ let gotEval = false;
 let finished = false;
 let publishTimer;
 const deadline = setTimeout(() => finish('timeout'), 25_000);
+
+if (removeFile) {
+  const timer = setInterval(() => {
+    if (!docSeeded || !fs.existsSync(removeFile)) return;
+    clearInterval(timer);
+    doc.getMap('targets').clear();
+  }, 50);
+  timer.unref();
+}
 
 function finish(status) {
   if (finished) return;

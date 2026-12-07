@@ -1,7 +1,8 @@
 # Jam mode §13.7 security review
 
-Scope: commit `d714985`, the public hosted director plus the client and web
-landing pages. The threat numbering and residual risks are from
+The initial review of the public hosted director, client and web landing
+pages used commit `d714985`. This table tracks later evidence for those paths.
+The threat numbering and residual risks are from
 `docs/multiplayer.md` §13.7.
 
 Status meanings:
@@ -37,7 +38,7 @@ Status meanings:
 | T21 | Link interception or leakage | `test_collab_link` strict parsing/no-fragment and plaintext `http://`/`p=1` round-trip, `test_collab_loopback` expiry/single-use/revocation/rekey. | Covered for protocol; LAN invite links carry secrets in the fragment and must travel through a private channel; shoulder-surfing/clipboard leakage remains social. |
 | T22 | Forwarded multi-use link | `test_collab_loopback` max-use invite and listener default. | Covered. Social forwarding remains. |
 | T23 | Passphrase brute force | `web_collab` redeems a valid join code and verifies browser refusal of the wrong KDF algorithm, out-of-range memory and iteration limits, and fractional iteration counts. | Covered for the parameter checks. A code and passphrase disclosed together still grant access. |
-| T24 | Join-code enumeration | `director_codes` bounded store/validation and decoys; `test_director_quota` live checks five decoy responses, the sixth `429` and an independent bucket for another `/24`; `director/codes.c` applies the bucket under `--trust-proxy`. `scripts/relayd-staging-check.py --quota` exercises the same 429 through a local trusted-proxy director. | Covered. No practical residual beyond code-space guessing. |
+| T24 | Join-code enumeration | `director_codes` bounds the store and emits stable v2 decoys. `test_director_quota` checks direct-peer throttling and separate trusted-proxy prefix buckets. The deployed `/v1/pow` probe instead checks PoW quotas (T25). | Covered for v2. Live legacy v1 responses retain their original shape and expose the room id to a code holder. |
 | T25 | Room spam and quota exhaustion | `director_quota` PoW/quota/prefix caps; `director_config` closed/invite modes; store backstop in `director_admin`. | Covered for single-source abuse. A botnet paying PoW remains residual. |
 | T26 | Abuse content on a hosted, E2E system | `director_admin` room delete; `docs/hosting.md` abuse-contact/ToS policy. | Partial. The operator cannot judge ciphertext; takedown is by room id. |
 | T27 | Kicked member keeps reading | `test_collab_flow` kick, rekey, old-epoch grace; `test_collab_loopback` pending rotation. | Covered. Past content and the grace window remain non-forward-secret. |

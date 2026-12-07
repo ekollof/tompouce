@@ -3584,21 +3584,18 @@ int main(void) {
            when jitter is milliseconds (unimpaired coverage already
            gates it); the impaired soak below gates the steady state. */
         if (!getenv("TOMPOUCE_NETEM")) {
-            double off, drift, eps, drift_tol;
+            double off, drift, eps;
+            const double drift_tol=20e-6;
             CHECK(setenv("TOMPOUCE_COLLAB_CLOCK_SKEW","10,200",1)==0,
                 "skew set");
             collab_clock_reset();
             collab_clock_audio_reset();
-            /* Poll until the drift estimate converges on the skew. The
-               join burst plus a full window of pong rounds is needed;
-               under impairment the early fits are noisy, so wait for
-               closeness to the known skew rather than mere non-zero,
-               and allow a wider final band. */
-            drift_tol=getenv("TOMPOUCE_NETEM")?150e-6:20e-6;
+            /* Early fits can be noisy. Keep sampling until the fit
+               meets the tolerance checked below. */
             {
                 int j;
                 for (j=0;j<16 &&
-                        fabs(collab_clock_drift()+200e-6)>100e-6;j++)
+                        fabs(collab_clock_drift()+200e-6)>=drift_tol;j++)
                     run_ticks_realtime(5);
             }
             CHECK(collab_clock_have_fit(),"skewed fit");
@@ -4868,6 +4865,14 @@ int main(void) {
     CHECK(collab_room_delete(err,sizeof(err)),err);
     CHECK(!collab_joined(),"room delete ends the joined session");
     CHECK(collab_clock_max_delay_ms()<0.0,"leaving clears director delay");
+    CHECK(collab_clock_have_fit(),"converged clock before reconnect");
+    memset(&cfg,0,sizeof(cfg));
+    snprintf(cfg.url,sizeof(cfg.url),"%s",url);
+    CHECK(collab_connect(&cfg,err,sizeof(err)),err);
+    CHECK(collab_clock_have_fit(),"same endpoint retains clock fit");
+    snprintf(cfg.url,sizeof(cfg.url),"ws://localhost%s",url+strlen("ws://127.0.0.1"));
+    CHECK(collab_connect(&cfg,err,sizeof(err)),err);
+    CHECK(!collab_clock_have_fit(),"new endpoint clears the old clock fit");
     curl_easy_cleanup(bob.handle);
     collab_disconnect();
     sodium_memzero(bob_sk,sizeof(bob_sk));

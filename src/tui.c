@@ -4611,6 +4611,7 @@ static char collab_consent_target[256];
 static char collab_consent_detail[512];
 static int collab_flok_prompt_active;
 static int collab_flok_active;
+static int collab_flok_had_docs;
 static int collab_flok_dirty;
 static char collab_flok_url[512];
 static char collab_flok_session[129];
@@ -6098,6 +6099,7 @@ static void collab_flok_stop(int restore) {
     }
     collab_flok_disconnect();
     collab_flok_active=0;
+    collab_flok_had_docs=0;
     collab_flok_dirty=0;
     collab_flok_url[0]=0;
     collab_flok_session[0]=0;
@@ -6122,6 +6124,10 @@ static void collab_flok_prompt_start(const char *url, const char *session) {
         !session || !session[0] ||
         strlen(session)>=sizeof(collab_flok_session)) {
         log_console("usage: /collab flok <ws-url> <session>|off");
+        return;
+    }
+    if (strchr(url,'@')) {
+        log_console("Flok: server URL cannot contain credentials");
         return;
     }
     snprintf(collab_flok_url,sizeof(collab_flok_url),"%s",url);
@@ -6150,6 +6156,7 @@ static void collab_flok_answer(int connect) {
         return;
     }
     collab_flok_active=1;
+    collab_flok_had_docs=0;
     collab_flok_dirty=1;
     log_console("Flok: connected to %s/%s",collab_flok_url,
         collab_flok_session);
@@ -6163,29 +6170,32 @@ static void collab_flok_poll_ui(void) {
     /* A Tompouce room join disconnects the bridge; never touch the room
        slot table in that transition. */
     if (!collab_flok_connected()) {
-        collab_flok_active=0;
-        collab_flok_dirty=0;
-        log_console("Flok: bridge disconnected");
+        if (collab_joined()) {
+            collab_flok_active=0;
+            collab_flok_had_docs=0;
+            collab_flok_dirty=0;
+            log_console("Flok: bridge disconnected");
+        } else {
+            collab_flok_stop(1);
+        }
         return;
     }
     n=collab_flok_poll(0,err,sizeof(err));
     if (n<0) {
         log_console("Flok: %s",err[0]?err:"transport failed");
-        collab_flok_disconnect();
-        collab_flok_active=0;
-        collab_flok_dirty=0;
+        collab_flok_stop(1);
         return;
     }
-    if (n>0) collab_flok_dirty=1;
     if (!collab_flok_dirty) return;
     n=collab_flok_docs(docs,COLLAB_FLOK_SLOTS);
-    if (n<=0) return; /* wait for the first synced strudel doc */
+    if (n<=0 && !collab_flok_had_docs) return;
     collab_flok_dirty=0;
     if (!collab_flok_engine_apply(err,sizeof(err))) {
         log_console("Flok: apply failed: %s",err[0]?err:"no reason");
         snprintf(status_msg,sizeof(status_msg),"Flok: apply failed");
         return;
     }
+    collab_flok_had_docs=n>0;
     log_console("Flok: applied %d doc(s) under the remote profile",n);
     snprintf(status_msg,sizeof(status_msg),
         "Flok: applied %d doc(s) (remote profile)",n);

@@ -2798,14 +2798,10 @@ implementing.
   default catalogs come from the same dough-samples repo pinned in
   `banks.lock.json`, so names mostly line up. Exact content may differ
   between the pinned commit and Flok's `main` branch.
-- **Security in bridge mode:** Flok has no auth or ACL, so *every* Flok doc is
-  untrusted. The remote profile always applies. **Flok has no E2E**, so
-  anything bridged is visible to the Flok server and to everyone with the
-  session name. The bridge shows a warning when connecting (`Flok sessions
-  are public to anyone with the name`), and refuses to bridge an E2E Tompouce
-  room unless the user confirms that its content will be disclosed to Flok.
-  The bridge runs inside a client that already holds the room key, so it
-  needs no plaintext mode.
+- **Security in bridge mode:** Flok has no auth, ACL or E2E, so every Flok
+  doc uses the remote profile. The bridge shows a public-session warning
+  before connecting. Leave the Tompouce room before opening a Flok session;
+  the two sessions are separate.
 - **Optional server-side shim (not recommended):** a director mode that
   terminates y-websocket and pubsub so Flok browsers could join Tompouce
   rooms. That needs a server-side Y.Doc (yrs or Node), which stays
@@ -2830,6 +2826,9 @@ the public-session warning (`Flok sessions are public to anyone with the
 name`), then stages every mapped doc through `collab_room_apply()` with
 `remote=1` slots, so the always-on remote profile and capability gates
 apply. `/collab flok off` disconnects and re-evaluates the local editor.
+The TUI receives edits and evals from browser peers. The bridge's C API
+also publishes local edits and evals, as exercised by the interoperability
+tests above.
 `tests/test_collab_flok_tui.py` drives this path against a real
 `flok-server`, including a denied `local:` import. Flok still has no shared
 clock; each side keeps its own. The bridge CTest uses the test-only `ws`
@@ -3252,58 +3251,27 @@ Environment variables (NEW):
 - `TOMPOUCE_COLLAB_PLAINTEXT=1` lets the client join a plaintext debug room
   (§14.10). Never needed with the public instance.
 
-**Director: `/etc/tompouce/director.conf`** (NEW, key=value). Command-line
-flags override it. Defaults shown are for a **self-hosted** director.
-`director.public.conf.example` (§18.4) holds the public-instance profile.
-
-The current binary implements `room_creation = open-pow|invite-only|closed`,
-`store_total_bytes = BYTES`, `max_connections = N` and
-`max_queued_bytes = BYTES`; the other keys below remain the design
-target. `invite-only` uses operator-issued creation tokens.
+**Director: `/etc/tompouce/director.conf`** (key=value). Command-line
+flags override it. Supported keys and defaults are:
 
 ```
-# Self-hosted defaults below. The public instance overrides room_creation,
-# quotas and the store caps; see the §18.4 table (500 rooms max, 256 KiB /
-# 512 KiB store caps, 256 MiB global backstop) and TODO (config system,
-# store accounting).
-
-listen = 127.0.0.1:7420
-state_dir = /var/lib/tompouce-director
-public_url = https://bakery.andrath.nl     # used in links and the web pages
-web = true                               # serve the web front end (§6.4); false = API only
-web_root =                               # empty = embedded assets; a path = serve from disk (dev)
-max_rooms = 256
+room_creation = open-pow
+store_total_bytes = 0
 max_connections = 4096
 max_queued_bytes = 67108864
-max_members_per_room = 16
-eval_lead_min_ms = 250
-eval_compile_allowance_ms = 350
-store_slot_bytes = 1048576
-store_room_bytes = 16777216
-room_creation = admin-token              # admin-token | token | open-pow | invite-only | closed | open
-                                             # open-pow: anyone may create after PoW (public default)
-                                             # invite-only / closed: the registration kill-switch (§13.6)
-                                             # admin-token / token / open: self-hosted and LAN use
-allow_plaintext = false                  # debug opt-out of E2E (§14.10); never on the public instance
-blob_store = off                         # off | on (user-sound ciphertext blobs, §11.2)
-invite_max_ttl_days = 7
-invites_per_room = 64
-codes_per_room = 16
-room_idle_days = 30
-source_url = https://github.com/ekollof/tompouce
-abuse_contact =
+# Set an absolute path for room_creation = invite-only:
+# creation_tokens_file = /etc/tompouce/jam-tokens
 ```
 
 Room creation policy (`POST /v1/rooms`):
 
-- `admin-token` (self-hosted default): only holders of
-  `TOMPOUCE_DIRECTOR_ADMIN_TOKEN`, a 64-char hex token in the environment, can
-  create rooms. This mirrors the `TOMPOUCE_MCP_TOKEN` style.
-- `token`: an operator-issued creation token (HTTP header) is required.
-  For a club or school that wants closed creation on a hosted director.
-- `open-pow` (**public-instance default**): anyone may create a room after
+- `open-pow` (default): anyone may create a room after
   solving the proof-of-work (§18.4), within the per-IP and global quotas.
-- `open`: no proof-of-work. LAN parties only.
+- `invite-only`: also requires a single-use token from `creation_tokens_file`.
+- `closed`: disables new room creation.
+
+Use service flags for listen address, state directory, TLS and blob storage.
+See `docs/hosting.md` for the supported flags and reload behavior.
 
 ### 18.4 Public hosted instance (decision D1)
 
@@ -3356,7 +3324,7 @@ Notes that stay here because they constrain the deployment:
   Director event lines redact labeled secrets, long tokens, URLs,
   fragments and IP literals. IP-based moderation remains open.
 
-**Quotas and abuse controls** (`director.public.conf.example`, public
+**Quotas and abuse controls** (public
 overrides of the §18.3 self-hosted defaults above):
 
 | Control | Public default | Why |

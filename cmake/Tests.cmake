@@ -60,6 +60,22 @@ if(WITH_COLLAB)
     tompouce_test(collab_flow)
     tompouce_test(collab_lan)
     set_tests_properties(collab_lan PROPERTIES RUN_SERIAL TRUE TIMEOUT 30)
+    add_executable(test_collab_flok tests/test_collab_flok.c)
+    set_target_properties(test_collab_flok PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+    target_compile_options(test_collab_flok PRIVATE -UNDEBUG)
+    target_link_libraries(test_collab_flok PRIVATE tompouce_core)
+    add_test(NAME collab_flok COMMAND "${Python3_EXECUTABLE}"
+        tests/test_collab_flok.py)
+    set_tests_properties(collab_flok PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 60
+        ENVIRONMENT "TOMPOUCE_FLOK_BINARY=$<TARGET_FILE:test_collab_flok>")
+    add_test(NAME collab_flok_real COMMAND "${Python3_EXECUTABLE}"
+        tests/test_collab_flok_real.py)
+    set_tests_properties(collab_flok_real PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 60
+        SKIP_RETURN_CODE 77
+        ENVIRONMENT "TOMPOUCE_FLOK_BINARY=$<TARGET_FILE:test_collab_flok>")
     add_test(NAME collab_lan_tmux_qa_script COMMAND "${Python3_EXECUTABLE}"
         tests/test_collab_lan_tmux_qa.py)
     set_tests_properties(collab_lan_tmux_qa_script PROPERTIES

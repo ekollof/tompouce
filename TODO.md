@@ -1786,14 +1786,15 @@ green, docs updated. Milestones map to brief §19 phases.
 
 - [ ] Client-side Flok bridge (§16.2) with the always-on remote profile and
       the public-session warning; docs state phase is not aligned with
-      browser peers. Acceptance: co-edit + cross-triggered evals against a
-      local `flok-server`. (started: `js/collab.mjs` now carries a bounded
-      Flok adapter—one Y.Doc per session, y-protocols sync step 1/2/update,
-      targets/text mapping, local edits, snapshots, /pubsub subscribe/
-      publish framing and strict eval-message validation.
-      `js/test-collab-flok.mjs` covers the protocol.
-      Remaining: `src/collab_flok.c` WebSocket transport, slot mapping,
-      public-session warning and the local `flok-server` acceptance run.)
+      browser peers. (started: `js/collab.mjs` carries the bounded Yjs/
+      pubsub adapter, `src/collab_flok.c` opens `/doc/<session>` and
+      `/pubsub`, drives sync, maps `strudel` docs to slots 1..15, publishes
+      edits/evals and reports text/eval callbacks. `js/test-collab-flok.mjs`
+      covers the protocol; `tests/test_collab_flok.py` covers the bridge
+      against a minimal Flok-compatible server; `tests/test_collab_flok_real.py`
+      passes against the published `flok-server` 1.3.0 plus a browser-side
+      peer. Remaining: the TUI command/engine wiring, the public-session
+      warning and the always-on remote-profile switch.)
 
 ### Cross-cutting (ongoing)
 

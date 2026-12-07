@@ -87,7 +87,7 @@ const FLOK_SESSION_MAX = 128;
 const FLOK_DOC_MAX = 128;
 const FLOK_TARGET_MAX = 32;
 const FLOK_TEXT_MAX = 256 * 1024;
-const FLOK_MESSAGE_MAX = 64 * 1024;
+const FLOK_MESSAGE_MAX = 300 * 1024;
 const FLOK_SYNC_MAX = 1024 * 1024;
 const FLOK_TARGETS_MAX = 64;
 const FLOK_TOPIC_RE =
@@ -131,7 +131,9 @@ function flokTextFor(session, docId) {
   const entry = flokDocFor(session, true);
   if (!flokDocIdOK(docId)) throw new Error('flok doc id');
   const text = entry.doc.getText(`text:${docId}`);
-  if (utf8.encode(text.toString()).length > FLOK_TEXT_MAX)
+  const value = text.toString();
+  if (value.includes('\0')) throw new Error('flok text');
+  if (utf8.encode(value).length > FLOK_TEXT_MAX)
     throw new Error('flok text limit');
   return text;
 }
@@ -217,7 +219,8 @@ function flokEvalMessage(session, target, docId, body, user, from, to,
     mode = 'web') {
   if (!flokSessionOK(session) || !flokTargetOK(target) ||
       !flokDocIdOK(docId) || typeof body !== 'string' ||
-      utf8.encode(body).length > FLOK_TEXT_MAX || !flokUserOK(user) ||
+      body.includes('\0') || utf8.encode(body).length > FLOK_TEXT_MAX ||
+      !flokUserOK(user) ||
       !flokIndexOrNull(from) || !flokIndexOrNull(to) ||
       !['default', 'web', 'webLocal'].includes(mode))
     return null;

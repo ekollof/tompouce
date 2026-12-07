@@ -77,4 +77,22 @@ int cd_awareness_reset(char *err, size_t errlen);
 int cd_awareness_states(int slot, char **json_out, char *err,
     size_t errlen);
 uint32_t cd_awareness_client(int slot);
+/* Flok bridge protocol (docs/multiplayer.md §16.2). One Y.Doc per Flok
+   session; the C bridge owns the /doc and /pubsub WebSockets. The JS
+   layer validates session/doc/topic bounds before touching Yjs. */
+int cd_flok_open(const char *session, char *err, size_t errlen);
+int cd_flok_drop(const char *session);
+int cd_flok_sync_step1(const char *session, uint8_t **out, size_t *len_out,
+    char *err, size_t errlen);
+int cd_flok_read_sync(const char *session, const uint8_t *data, size_t len,
+    uint8_t **reply_out, size_t *reply_len_out, char *err, size_t errlen);
+int cd_flok_snapshot(const char *session, uint8_t **out, size_t *len_out,
+    char *err, size_t errlen);
+int cd_flok_targets_json(const char *session, char **json_out, char *err,
+    size_t errlen);
+int cd_flok_text(const char *session, const char *doc_id, char **text_out,
+    char *err, size_t errlen);
+int cd_flok_apply_local(const char *session, const char *doc_id,
+    size_t a_byte, size_t b_byte, const char *text_utf8, uint8_t **out,
+    size_t *len_out, char *err, size_t errlen);
 #endif

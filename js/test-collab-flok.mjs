@@ -127,7 +127,7 @@ assert.equal(flokParseServerMessage(JSON.stringify({
 assert.equal(flokParseServerMessage(JSON.stringify({
   type: 'publish',
   payload: { topic,
-    message: { docId: 'doc-1', body: 'x'.repeat(65 * 1024) },
+    message: { docId: 'doc-1', body: 'x'.repeat(300 * 1024 + 1) },
     publisher: 'peer-1', fromMe: false },
 })), null);
 

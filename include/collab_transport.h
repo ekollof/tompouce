@@ -16,7 +16,9 @@ int ctr_websocket_supported(char *err, size_t errlen);
 int ctr_ws_policy_ok(const char *url, int *insecure_used, char *err,
     size_t errlen);
 /* Opens a ws:// or wss:// URL offering subprotocol (for example
-   CP_SUBPROTOCOL). Returns NULL with err set on failure. */
+   CP_SUBPROTOCOL). An empty/NULL subprotocol omits the header for servers
+   such as Flok that do not negotiate one. Returns NULL with err set on
+   failure. */
 CollabTransport *ctr_open(const char *url, const char *subprotocol,
     char *err, size_t errlen);
 /* As ctr_open, with optional private CA and client certificate/key for TLS.

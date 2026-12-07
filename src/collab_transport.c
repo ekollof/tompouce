@@ -111,8 +111,8 @@ CollabTransport *ctr_open_tls(const char *url, const char *subprotocol,
     CURLcode code;
     curl_socket_t sock=CURL_SOCKET_BAD;
     struct timeval timeout;
-    if (!url || !url[0] || !subprotocol || !subprotocol[0]) {
-        ctr_fail(err,errlen,"empty url or subprotocol");
+    if (!url || !url[0]) {
+        ctr_fail(err,errlen,"empty url");
         return NULL;
     }
     if (strncmp(url,"ws://",5)!=0 && strncmp(url,"wss://",6)!=0) {
@@ -139,7 +139,7 @@ CollabTransport *ctr_open_tls(const char *url, const char *subprotocol,
         if (insecure_used)
             fprintf(stderr,"collab: warning: plaintext ws:// to a non-loopback host (TOMPOUCE_COLLAB_INSECURE=1)\n");
     }
-    if (strlen(subprotocol)>64) {
+    if (subprotocol && strnlen(subprotocol,65)>64) {
         ctr_fail(err,errlen,"subprotocol too long");
         return NULL;
     }
@@ -149,12 +149,15 @@ CollabTransport *ctr_open_tls(const char *url, const char *subprotocol,
         ctr_fail(err,errlen,"curl init failed");
         return NULL;
     }
-    snprintf(header,sizeof(header),"Sec-WebSocket-Protocol: %s",subprotocol);
-    headers=curl_slist_append(headers,header);
-    if (!headers) {
-        curl_easy_cleanup(handle);
-        ctr_fail(err,errlen,"header build failed");
-        return NULL;
+    if (subprotocol && subprotocol[0]) {
+        snprintf(header,sizeof(header),"Sec-WebSocket-Protocol: %s",
+            subprotocol);
+        headers=curl_slist_append(headers,header);
+        if (!headers) {
+            curl_easy_cleanup(handle);
+            ctr_fail(err,errlen,"header build failed");
+            return NULL;
+        }
     }
     ct=calloc(1,sizeof(*ct));
     if (!ct) {

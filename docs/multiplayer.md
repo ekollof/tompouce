@@ -2827,8 +2827,24 @@ Implementation status: the bounded Yjs/pubsub adapter is in `js/collab.mjs`
 (one Y.Doc per session, `y-protocols/sync` step 1/2/update, `targets` and
 `text:<docId>` mapping, local edits/snapshots, `/pubsub` framing and strict
 eval-message validation against the session topic) and is covered by
-`js/test-collab-flok.mjs`. The C `/doc` and `/pubsub` WebSocket transport,
-slot mapping and the `flok-server` acceptance run remain.
+`js/test-collab-flok.mjs`. `src/collab_flok.c` opens both WebSockets,
+drives sync, maps each `strudel` doc to slots 1..15 and publishes local
+edits/evals; `tests/test_collab_flok.py` and
+`tests/test_collab_flok_real.py` cover it against a minimal server and the
+published `flok-server` 1.3.0 plus a browser-side peer. The TUI entry
+point, engine wiring, public-session warning and always-on remote profile
+remain.
+
+The bridge CTest uses the test-only `ws` package (`npm ci
+--ignore-scripts` under `js/`). The real-server check skips unless
+`flok-server` is available:
+
+```sh
+npm install --prefix /tmp/flok flok-server@1.3.0
+TOMPOUCE_FLOK_SERVER=/tmp/flok/node_modules/.bin/flok-server \
+    TOMPOUCE_FLOK_BINARY=build/tests/test_collab_flok \
+    python3 tests/test_collab_flok_real.py
+```
 
 ## 17. Testing strategy
 

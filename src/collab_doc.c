@@ -1022,3 +1022,234 @@ uint32_t cd_awareness_client(int slot) {
     JS_FreeValue(cd_context,result);
     return id;
 }
+/* ---- Flok bridge protocol (docs/multiplayer.md §16.2) ---- */
+static int cd_flok_name_ok(const char *name) {
+    size_t n;
+    if (!name || !name[0]) return 0;
+    n=strnlen(name,129);
+    return n<=128;
+}
+int cd_flok_open(const char *session, char *err, size_t errlen) {
+    JSValue arg,result;
+    int failed=0;
+    if (!cd_flok_name_ok(session)) return 0;
+    if (!cd_require_open(err,errlen)) return 0;
+    cd_active_slot=-1;
+    cd_deadline=now_seconds()+cd_budget;
+    arg=JS_NewString(cd_context,session);
+    if (JS_IsException(arg)) {
+        cd_fail(err,errlen,"collab doc: bad flok session");
+        return 0;
+    }
+    result=cd_call("flokOpen",1,(JSValueConst *)&arg,err,errlen,&failed);
+    JS_FreeValue(cd_context,arg);
+    JS_FreeValue(cd_context,result);
+    return !failed;
+}
+int cd_flok_drop(const char *session) {
+    JSValue arg,result;
+    int failed=0;
+    char dummy[1];
+    if (!cd_flok_name_ok(session) || !cd_runtime || !cd_context) return 0;
+    cd_active_slot=-1;
+    cd_deadline=now_seconds()+cd_budget;
+    arg=JS_NewString(cd_context,session);
+    if (JS_IsException(arg)) return 0;
+    result=cd_call("flokDrop",1,(JSValueConst *)&arg,dummy,0,&failed);
+    JS_FreeValue(cd_context,arg);
+    JS_FreeValue(cd_context,result);
+    return !failed;
+}
+int cd_flok_sync_step1(const char *session, uint8_t **out,
+    size_t *len_out, char *err, size_t errlen) {
+    JSValue arg,result;
+    int failed=0, ok;
+    if (out) *out=NULL;
+    if (len_out) *len_out=0;
+    if (!cd_flok_name_ok(session) || !cd_require_open(err,errlen))
+        return 0;
+    cd_active_slot=-1;
+    cd_deadline=now_seconds()+cd_budget;
+    arg=JS_NewString(cd_context,session);
+    if (JS_IsException(arg)) {
+        cd_fail(err,errlen,"collab doc: bad flok session");
+        return 0;
+    }
+    result=cd_call("flokSyncStep1",1,(JSValueConst *)&arg,err,errlen,
+        &failed);
+    JS_FreeValue(cd_context,arg);
+    if (failed) {
+        JS_FreeValue(cd_context,result);
+        return 0;
+    }
+    ok=cd_take_bytes(cd_context,result,out,len_out);
+    JS_FreeValue(cd_context,result);
+    if (!ok) cd_fail(err,errlen,"collab doc: bad flok sync step");
+    return ok;
+}
+int cd_flok_read_sync(const char *session, const uint8_t *data, size_t len,
+    uint8_t **reply_out, size_t *reply_len_out, char *err,
+    size_t errlen) {
+    JSValue args[2],result;
+    int failed=0, ok;
+    if (reply_out) *reply_out=NULL;
+    if (reply_len_out) *reply_len_out=0;
+    if (!cd_flok_name_ok(session) || !data || !len) return 0;
+    if (!cd_require_open(err,errlen)) return 0;
+    cd_active_slot=-1;
+    cd_deadline=now_seconds()+cd_budget;
+    args[0]=JS_NewString(cd_context,session);
+    args[1]=cd_bytes_arg(cd_context,data,len);
+    if (JS_IsException(args[0]) || JS_IsException(args[1]) ||
+        JS_IsNull(args[1]) || JS_IsUndefined(args[1])) {
+        JS_FreeValue(cd_context,args[0]);
+        JS_FreeValue(cd_context,args[1]);
+        cd_fail(err,errlen,"collab doc: bad flok sync input");
+        return 0;
+    }
+    result=cd_call("flokReadSync",2,(JSValueConst *)args,err,errlen,
+        &failed);
+    JS_FreeValue(cd_context,args[0]);
+    JS_FreeValue(cd_context,args[1]);
+    if (failed) {
+        JS_FreeValue(cd_context,result);
+        return 0;
+    }
+    if (JS_IsNull(result) || JS_IsUndefined(result)) {
+        JS_FreeValue(cd_context,result);
+        return 1;
+    }
+    ok=cd_take_bytes(cd_context,result,reply_out,reply_len_out);
+    JS_FreeValue(cd_context,result);
+    if (!ok) cd_fail(err,errlen,"collab doc: bad flok sync reply");
+    return ok;
+}
+int cd_flok_snapshot(const char *session, uint8_t **out, size_t *len_out,
+    char *err, size_t errlen) {
+    JSValue arg,result;
+    int failed=0, ok;
+    if (out) *out=NULL;
+    if (len_out) *len_out=0;
+    if (!cd_flok_name_ok(session) || !cd_require_open(err,errlen))
+        return 0;
+    cd_active_slot=-1;
+    cd_deadline=now_seconds()+cd_budget;
+    arg=JS_NewString(cd_context,session);
+    if (JS_IsException(arg)) {
+        cd_fail(err,errlen,"collab doc: bad flok session");
+        return 0;
+    }
+    result=cd_call("flokSnapshot",1,(JSValueConst *)&arg,err,errlen,
+        &failed);
+    JS_FreeValue(cd_context,arg);
+    if (failed) {
+        JS_FreeValue(cd_context,result);
+        return 0;
+    }
+    ok=cd_take_bytes(cd_context,result,out,len_out);
+    JS_FreeValue(cd_context,result);
+    if (!ok) cd_fail(err,errlen,"collab doc: bad flok snapshot");
+    return ok;
+}
+int cd_flok_targets_json(const char *session, char **json_out, char *err,
+    size_t errlen) {
+    JSValue arg;
+    char *json;
+    if (json_out) *json_out=NULL;
+    if (!cd_flok_name_ok(session) || !cd_require_open(err,errlen))
+        return 0;
+    cd_active_slot=-1;
+    cd_deadline=now_seconds()+cd_budget;
+    arg=JS_NewString(cd_context,session);
+    if (JS_IsException(arg)) {
+        cd_fail(err,errlen,"collab doc: bad flok session");
+        return 0;
+    }
+    json=cd_call_json("flokTargets",1,(JSValueConst *)&arg,err,errlen);
+    JS_FreeValue(cd_context,arg);
+    if (!json) return 0;
+    if (json_out) *json_out=json;
+    else free(json);
+    return 1;
+}
+int cd_flok_text(const char *session, const char *doc_id, char **text_out,
+    char *err, size_t errlen) {
+    JSValue args[2],result;
+    int failed=0;
+    char *text;
+    if (text_out) *text_out=NULL;
+    if (!cd_flok_name_ok(session) || !cd_flok_name_ok(doc_id) ||
+        !cd_require_open(err,errlen)) return 0;
+    cd_active_slot=-1;
+    cd_deadline=now_seconds()+cd_budget;
+    args[0]=JS_NewString(cd_context,session);
+    args[1]=JS_NewString(cd_context,doc_id);
+    if (JS_IsException(args[0]) || JS_IsException(args[1])) {
+        JS_FreeValue(cd_context,args[0]);
+        JS_FreeValue(cd_context,args[1]);
+        cd_fail(err,errlen,"collab doc: bad flok doc");
+        return 0;
+    }
+    result=cd_call("flokText",2,(JSValueConst *)args,err,errlen,&failed);
+    JS_FreeValue(cd_context,args[0]);
+    JS_FreeValue(cd_context,args[1]);
+    if (failed) {
+        JS_FreeValue(cd_context,result);
+        return 0;
+    }
+    text=cd_take_string(cd_context,result);
+    JS_FreeValue(cd_context,result);
+    if (!text) {
+        cd_fail(err,errlen,"collab doc: oom");
+        return 0;
+    }
+    if (text_out) *text_out=text;
+    else free(text);
+    return 1;
+}
+int cd_flok_apply_local(const char *session, const char *doc_id,
+    size_t a_byte, size_t b_byte, const char *text_utf8, uint8_t **out,
+    size_t *len_out, char *err, size_t errlen) {
+    JSValue args[5],result;
+    char *current=NULL;
+    size_t current_len=0, a_unit, b_unit;
+    int failed=0, ok;
+    if (out) *out=NULL;
+    if (len_out) *len_out=0;
+    if (!text_utf8) text_utf8="";
+    if (!cd_flok_name_ok(session) || !cd_flok_name_ok(doc_id))
+        return 0;
+    if (!cd_flok_text(session,doc_id,&current,err,errlen)) return 0;
+    current_len=strlen(current);
+    a_byte=cd_snap_boundary(current,current_len,a_byte);
+    b_byte=cd_snap_boundary(current,current_len,b_byte);
+    if (b_byte<a_byte) b_byte=a_byte;
+    a_unit=cd_utf8_units(current,a_byte);
+    b_unit=cd_utf8_units(current,b_byte);
+    free(current);
+    cd_active_slot=-1;
+    cd_deadline=now_seconds()+cd_budget;
+    args[0]=JS_NewString(cd_context,session);
+    args[1]=JS_NewString(cd_context,doc_id);
+    args[2]=JS_NewInt32(cd_context,(int32_t)a_unit);
+    args[3]=JS_NewInt32(cd_context,(int32_t)b_unit);
+    args[4]=JS_NewString(cd_context,text_utf8);
+    if (JS_IsException(args[0]) || JS_IsException(args[1]) ||
+        JS_IsException(args[2]) || JS_IsException(args[3]) ||
+        JS_IsException(args[4])) {
+        for (int i=0;i<5;i++) JS_FreeValue(cd_context,args[i]);
+        cd_fail(err,errlen,"collab doc: bad flok edit");
+        return 0;
+    }
+    result=cd_call("flokApplyLocal",5,(JSValueConst *)args,err,errlen,
+        &failed);
+    for (int i=0;i<5;i++) JS_FreeValue(cd_context,args[i]);
+    if (failed) {
+        JS_FreeValue(cd_context,result);
+        return 0;
+    }
+    ok=cd_take_bytes(cd_context,result,out,len_out);
+    JS_FreeValue(cd_context,result);
+    if (!ok) cd_fail(err,errlen,"collab doc: bad flok update");
+    return ok;
+}

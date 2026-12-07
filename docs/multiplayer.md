@@ -2823,6 +2823,13 @@ implementing.
   extension to Flok, using this protocol's epoch model (§8) — on Flok's
   timeline, with the client-side bridge above working either way.
 
+Implementation status: the bounded Yjs/pubsub adapter is in `js/collab.mjs`
+(one Y.Doc per session, `y-protocols/sync` step 1/2/update, `targets` and
+`text:<docId>` mapping, local edits/snapshots, `/pubsub` framing and strict
+eval-message validation against the session topic) and is covered by
+`js/test-collab-flok.mjs`. The C `/doc` and `/pubsub` WebSocket transport,
+slot mapping and the `flok-server` acceptance run remain.
+
 ## 17. Testing strategy
 
 Follow the existing harness conventions:

@@ -16,7 +16,9 @@
  */
 import * as Y from 'yjs';
 import * as awareness from 'y-protocols/awareness';
+import * as syncProtocol from 'y-protocols/sync';
 import * as decoding from 'lib0/decoding';
+import * as encoding from 'lib0/encoding';
 import { TextEncoder } from './text-encoding.mjs';
 
 const TEXT_KEY = 't';
@@ -74,6 +76,202 @@ function boundedJSON(value) {
     for (const child of children) stack.push({ value: child, depth: item.depth + 1 });
   }
   return true;
+}
+
+/* --- Flok bridge protocol (docs/multiplayer.md §16.2) -----------------
+ * Flok keeps one Y.Doc per session: Y.Map("targets") maps docId to a
+ * target name and Y.Text("text:<docId>") holds each document. This layer
+ * only validates and maps bytes/JSON; the C bridge owns the WebSockets,
+ * the remote-profile switch and the local slot mapping. */
+const FLOK_SESSION_MAX = 128;
+const FLOK_DOC_MAX = 128;
+const FLOK_TARGET_MAX = 32;
+const FLOK_TEXT_MAX = 256 * 1024;
+const FLOK_MESSAGE_MAX = 64 * 1024;
+const FLOK_SYNC_MAX = 1024 * 1024;
+const FLOK_TARGETS_MAX = 64;
+const FLOK_TOPIC_RE =
+  /^session:([A-Za-z0-9][A-Za-z0-9._-]{0,127}):target:([A-Za-z0-9_-]{1,32}):eval$/;
+const flokDocs = new Map();
+
+function flokSessionOK(session) {
+  return typeof session === 'string' && session.length > 0 &&
+    session.length <= FLOK_SESSION_MAX &&
+    /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(session);
+}
+
+function flokDocIdOK(docId) {
+  return typeof docId === 'string' && docId.length > 0 &&
+    docId.length <= FLOK_DOC_MAX &&
+    /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(docId);
+}
+
+function flokTargetOK(target) {
+  return typeof target === 'string' && target.length > 0 &&
+    target.length <= FLOK_TARGET_MAX && /^[A-Za-z0-9_-]+$/.test(target);
+}
+
+function flokDocFor(session, create) {
+  if (!flokSessionOK(session)) throw new Error('flok session');
+  let entry = flokDocs.get(session);
+  if (!entry && create) {
+    entry = { doc: new Y.Doc() };
+    flokDocs.set(session, entry);
+  }
+  return entry || null;
+}
+
+function flokEvalTopic(session, target) {
+  if (!flokSessionOK(session) || !flokTargetOK(target))
+    throw new Error('flok topic');
+  return `session:${session}:target:${target}:eval`;
+}
+
+function flokTextFor(session, docId) {
+  const entry = flokDocFor(session, true);
+  if (!flokDocIdOK(docId)) throw new Error('flok doc id');
+  const text = entry.doc.getText(`text:${docId}`);
+  if (utf8.encode(text.toString()).length > FLOK_TEXT_MAX)
+    throw new Error('flok text limit');
+  return text;
+}
+
+function flokSyncStep1(session) {
+  const entry = flokDocFor(session, true);
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, 0);
+  syncProtocol.writeSyncStep1(encoder, entry.doc);
+  return encoding.toUint8Array(encoder);
+}
+
+function flokReadSync(session, message) {
+  const entry = flokDocFor(session, true);
+  const bytes = message instanceof Uint8Array ? message : new Uint8Array(message);
+  if (bytes.length > FLOK_SYNC_MAX) throw new Error('flok sync limit');
+  let type;
+  try {
+    type = decoding.readVarUint(decoding.createDecoder(bytes));
+  } catch {
+    throw new Error('flok sync');
+  }
+  if (type !== 0) return null;
+  const decoder = decoding.createDecoder(bytes);
+  decoding.readVarUint(decoder);
+  const encoder = encoding.createEncoder();
+  encoding.writeVarUint(encoder, 0);
+  try {
+    syncProtocol.readSyncMessage(decoder, encoder, entry.doc, 'flok');
+  } catch {
+    throw new Error('flok sync');
+  }
+  if (decoder.pos !== bytes.length) throw new Error('flok sync');
+  if (encoding.length(encoder) <= 1) return null;
+  return encoding.toUint8Array(encoder);
+}
+
+function flokApplyLocalText(session, docId, a, b, text) {
+  const ytext = flokTextFor(session, docId);
+  const body = text === undefined || text === null ? '' : String(text);
+  if (utf8.encode(body).length > FLOK_TEXT_MAX) throw new Error('flok text limit');
+  a = Math.max(0, Math.min(a | 0, ytext.length));
+  b = Math.max(a, Math.min(b | 0, ytext.length));
+  const before = Y.encodeStateVector(ytext.doc);
+  ytext.doc.transact(() => {
+    if (b > a) ytext.delete(a, b - a);
+    if (body) ytext.insert(a, body);
+  });
+  const update = Y.encodeStateAsUpdate(ytext.doc, before);
+  if (update.length > FLOK_SYNC_MAX) throw new Error('flok sync limit');
+  return update;
+}
+
+function flokTargetMap(session) {
+  const entry = flokDocFor(session, true);
+  const targets = entry.doc.getMap('targets');
+  const out = {};
+  if (targets.size > FLOK_TARGETS_MAX) return out;
+  targets.forEach((target, docId) => {
+    if (flokDocIdOK(docId) && flokTargetOK(target)) out[docId] = target;
+  });
+  return out;
+}
+
+function flokUserOK(user) {
+  if (typeof user !== 'string') return false;
+  const bytes = utf8.encode(user);
+  return bytes.length > 0 && bytes.length <= 64 &&
+    !/[\u0000-\u001f\u007f-\u009f]/.test(user);
+}
+
+function flokPeerOK(peer) {
+  return typeof peer === 'string' &&
+    /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(peer);
+}
+
+function flokIndexOrNull(value) {
+  return value === null || (Number.isInteger(value) && value >= 0 &&
+    value <= 0x7fffffff);
+}
+
+function flokEvalMessage(session, target, docId, body, user, from, to,
+    mode = 'web') {
+  if (!flokSessionOK(session) || !flokTargetOK(target) ||
+      !flokDocIdOK(docId) || typeof body !== 'string' ||
+      utf8.encode(body).length > FLOK_TEXT_MAX || !flokUserOK(user) ||
+      !flokIndexOrNull(from) || !flokIndexOrNull(to) ||
+      !['default', 'web', 'webLocal'].includes(mode))
+    return null;
+  return { docId, body, user, mode, from, to };
+}
+
+function flokParseEval(session, topic, message) {
+  const match = typeof topic === 'string' ? FLOK_TOPIC_RE.exec(topic) : null;
+  if (!match || match[1] !== session || !message ||
+      typeof message !== 'object' || Array.isArray(message)) return null;
+  const msg = flokEvalMessage(session, match[2], message.docId, message.body,
+    message.user, message.from, message.to, message.mode);
+  return msg ? { target: match[2], ...msg } : null;
+}
+
+function flokSubscribe(session, target) {
+  return JSON.stringify({ type: 'subscribe',
+    payload: { topic: flokEvalTopic(session, target) } });
+}
+
+function flokPublishEval(session, target, docId, body, user, from, to,
+    mode = 'web') {
+  const msg = flokEvalMessage(session, target, docId, body, user, from, to,
+    mode);
+  if (!msg) throw new Error('flok eval');
+  return JSON.stringify({ type: 'publish',
+    payload: { topic: flokEvalTopic(session, target), msg } });
+}
+
+function flokParseServerMessage(text) {
+  if (typeof text !== 'string' ||
+      utf8.encode(text).length > FLOK_MESSAGE_MAX) return null;
+  let data;
+  try { data = JSON.parse(text); }
+  catch { return null; }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  if (data.type === 'id') {
+    const id = data.payload && data.payload.id;
+    return flokPeerOK(id) ? { type: 'id', id } : null;
+  }
+  if (data.type !== 'publish') return null;
+  const payload = data.payload;
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+    return null;
+  const { topic, message, publisher, fromMe } = payload;
+  if (typeof topic !== 'string' || !FLOK_TOPIC_RE.test(topic)) return null;
+  if (!message || typeof message !== 'object' || Array.isArray(message) ||
+      !boundedJSON(message)) return null;
+  if (!flokPeerOK(publisher) || typeof fromMe !== 'boolean') return null;
+  let encoded;
+  try { encoded = JSON.stringify(message); }
+  catch { return null; }
+  if (utf8.encode(encoded).length > FLOK_MESSAGE_MAX) return null;
+  return { type: 'publish', topic, message, publisher, fromMe };
 }
 
 function nickOK(value) {
@@ -345,7 +543,59 @@ globalThis.__collab = {
     const entry = docFor(id, true);
     return entry.doc.clientID;
   },
+  /* Flok bridge (docs/multiplayer.md §16.2): one Y.Doc per session. The
+     C side owns the /doc and /pubsub WebSockets and the remote profile. */
+  flokOpen(session) {
+    flokDocFor(session, true);
+    return true;
+  },
+  flokDrop(session) {
+    const entry = flokDocs.get(session);
+    if (entry) {
+      entry.doc.destroy();
+      flokDocs.delete(session);
+    }
+    return true;
+  },
+  flokSyncStep1(session) {
+    return flokSyncStep1(session);
+  },
+  flokReadSync(session, message) {
+    return flokReadSync(session, message);
+  },
+  flokSnapshot(session) {
+    const snapshot = Y.encodeStateAsUpdate(flokDocFor(session, true).doc);
+    if (snapshot.length > FLOK_SYNC_MAX) throw new Error('flok sync limit');
+    return snapshot;
+  },
+  flokTargets(session) {
+    return flokTargetMap(session);
+  },
+  flokText(session, docId) {
+    return flokTextFor(session, docId).toString();
+  },
+  flokApplyLocal(session, docId, a, b, text) {
+    return flokApplyLocalText(session, docId, a, b, text);
+  },
+  flokEvalTopic(session, target) {
+    return flokEvalTopic(session, target);
+  },
+  flokSubscribe(session, target) {
+    return flokSubscribe(session, target);
+  },
+  flokPublishEval(session, target, docId, body, user, from, to, mode) {
+    return flokPublishEval(session, target, docId, body, user, from, to, mode);
+  },
+  flokParseEval(session, topic, message) {
+    return flokParseEval(session, topic, message);
+  },
+  flokParseServerMessage(text) {
+    return flokParseServerMessage(text);
+  },
   toJSON,
 };
 
+export { flokSessionOK, flokDocIdOK, flokTargetOK, flokEvalTopic,
+  flokEvalMessage, flokParseEval, flokSubscribe, flokPublishEval,
+  flokParseServerMessage };
 export default globalThis.__collab;

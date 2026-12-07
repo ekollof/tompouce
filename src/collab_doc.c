@@ -340,8 +340,21 @@ int cd_open(char *err, size_t errlen) {
         return 0;
     }
     cd_deadline=now_seconds()+CD_OPEN_BUDGET_SECONDS;
-    result=JS_Eval(cd_context,(const char *)collab_js_bundle,
-        collab_js_bundle_len,"collab.js",JS_EVAL_TYPE_GLOBAL);
+    /* QuickJS's lexer reads one byte past the supplied length. The
+       generated array is not NUL-terminated and its neighbour in the
+       binary can be any byte, so evaluate a padded copy. */
+    {
+        char *source=calloc((size_t)collab_js_bundle_len+4,1);
+        if (!source) {
+            cd_fail(err,errlen,"collab doc: oom");
+            cd_close();
+            return 0;
+        }
+        memcpy(source,collab_js_bundle,collab_js_bundle_len);
+        result=JS_Eval(cd_context,source,collab_js_bundle_len,"collab.js",
+            JS_EVAL_TYPE_GLOBAL);
+        free(source);
+    }
     if (JS_IsException(result)) {
         cd_take_exception(cd_context,result,err,errlen);
         cd_close();

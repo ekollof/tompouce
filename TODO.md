@@ -1787,7 +1787,13 @@ green, docs updated. Milestones map to brief §19 phases.
 - [ ] Client-side Flok bridge (§16.2) with the always-on remote profile and
       the public-session warning; docs state phase is not aligned with
       browser peers. Acceptance: co-edit + cross-triggered evals against a
-      local `flok-server`.
+      local `flok-server`. (started: `js/collab.mjs` now carries a bounded
+      Flok adapter—one Y.Doc per session, y-protocols sync step 1/2/update,
+      targets/text mapping, local edits, snapshots, /pubsub subscribe/
+      publish framing and strict eval-message validation.
+      `js/test-collab-flok.mjs` covers the protocol.
+      Remaining: `src/collab_flok.c` WebSocket transport, slot mapping,
+      public-session warning and the local `flok-server` acceptance run.)
 
 ### Cross-cutting (ongoing)
 

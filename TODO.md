@@ -1769,9 +1769,11 @@ green, docs updated. Milestones map to brief §19 phases.
       (`--code`/`/collab join-code`, client wrap/unwrap, director code-store
       linkage) and IPv6 mDNS are done. `tests/test_scan_picker_tui.py`
       covers selection through the PTY.
-- [ ] Extend the §13.7 checks with dynamic-input XSS coverage (T31) and
-      terminal rendering of duplicate-nick fingerprints (T35). Staging
-      behind relayd still needs TLS/header/quota checks.
+- [x] §13.7 dynamic-input checks: `web_collab` renders a hostile
+      director-provided lobby name literally with no elements or handlers,
+      and `join_code_tui` opens F7 with two identical nicks and asserts two
+      distinct rendered key fingerprints (T31/T35).
+- [ ] Staging behind relayd still needs TLS/header/quota checks.
 
 ### M8 — Flok bridge (later, stretch, brief Phase 7)
 

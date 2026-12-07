@@ -165,6 +165,26 @@ def main():
             guest.wait('collab: eval #2 live', 10)
             guest.drain(0.5)
             assert 'Allow for this room?' not in guest.text(), guest.text()
+
+            # T35: duplicate nicks stay distinguishable in the terminal
+            # roster, which renders a key-derived fingerprint for each.
+            owner.send(b'\x1bOQ/nick dup-nick\r')
+            guest.send(b'\x1bOQ/nick dup-nick\r')
+            owner.wait('nick dup-nick', 10)
+            guest.wait('nick dup-nick', 10)
+            owner.send(b'\x1b[18~')
+            owner.wait('occupants', 10)
+            deadline = time.monotonic() + 15
+            fingerprints = []
+            while time.monotonic() < deadline:
+                owner.drain(0.05)
+                found = set(re.findall(r'dup-nick\s+\[([a-z2-7]{8})\]',
+                                       owner.text()))
+                if len(found) >= 2:
+                    fingerprints = sorted(found)
+                    break
+            assert len(fingerprints) == 2, owner.text()
+            assert fingerprints[0] != fingerprints[1]
             guest.send(b'\x11')
             deadline = time.monotonic() + 8
             while guest.proc.poll() is None and time.monotonic() < deadline:

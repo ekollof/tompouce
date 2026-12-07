@@ -43,6 +43,10 @@ const manifest = JSON.parse(await fs.readFile(path.join(dist, 'manifest.json'),
   'utf8'));
 const requests = [];
 const joinCode = 'K7QF-92XM-PD4T';
+/* T31 dynamic input: a director-controlled lobby name that would create
+   an element and run an event handler if it reached innerHTML. */
+const lobbyXss =
+  '<img src=x onerror="window.__xss=1"><script>window.__xss=2</script>';
 let kdfOverride = {};
 let legacyCode = false;
 const passphrase = 'TW3K9HDPQMXA7R2E';
@@ -127,6 +131,11 @@ function json(response, code, value) {
 }
 const server = http.createServer(async (request, response) => {
   requests.push({ url: request.url, headers: request.headers, method: request.method });
+  if (request.url === '/v1/lobbies') {
+    json(response,200,{lobbies:[{room,name:lobbyXss,members:1,
+      max_members:16}]});
+    return;
+  }
   if (request.url === `/v1/codes/${joinCode}`) {
     json(response,200,{...(legacyCode?{w:b64(legacyWrapped),room}:{w:b64(wrapped)}),
       kdf:{alg:'argon2id13',salt:b64(kdfSalt),
@@ -279,6 +288,24 @@ try {
   await browser.page(`${base}/j/${room}#v=2&o=${b64(opk)}`);
   await browser.until(`document.getElementById('status').textContent.startsWith('Refused:')`);
   assert.equal(await browser.evaluate('typeof window.__join'), 'undefined');
+  // T31 dynamic input: the lobby name comes from the director. It must be
+  // rendered with textContent, never parsed into elements or handlers.
+  await browser.page(`${base}/j/${room}`);
+  await browser.until('Boolean(window.__joinLobby)');
+  const lobby = await browser.evaluate(`({
+    name: window.__joinLobby.name,
+    text: document.getElementById('details').textContent,
+    images: document.querySelectorAll('#details img').length,
+    scripts: document.querySelectorAll('#details script').length,
+    xss: typeof window.__xss,
+    status: document.getElementById('status').textContent
+  })`);
+  assert.equal(lobby.name, lobbyXss);
+  assert.ok(lobby.text.includes(lobbyXss), 'lobby name must stay literal text');
+  assert.equal(lobby.images, 0, 'lobby name created an image element');
+  assert.equal(lobby.scripts, 0, 'lobby name created a script element');
+  assert.equal(lobby.xss, 'undefined', 'lobby name executed script');
+  assert.ok(lobby.status.startsWith('Public lobby'), lobby.status);
   assert.deepEqual(browser.exceptions, []);
   for (const request of requests) {
     assert.ok(!request.url.includes(fragment), 'fragment sent to server');

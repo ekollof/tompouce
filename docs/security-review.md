@@ -44,16 +44,14 @@ Status meanings:
 | T28 | Downgrade to plaintext | `test_collab_crypto`/`test_collab_flow` E2E-required and plaintext-flag rejection, lobby exception; `test_collab_link` parses `http://`/`p=1` links, which `ctr_ws_policy_ok` restricts to loopback/private LAN addresses unless `TOMPOUCE_COLLAB_INSECURE=1`. | Covered on an unmodified client. A public host still requires TLS. |
 | T29 | `tompouce://` link abuse | `test_collab_link` strict grammar/caps and `test_collab_link_tui` confirmation prompt. | Covered. A user who confirms the prompt remains the residual. |
 | T30 | Owner key loss or theft | `test_collab_room` per-room owner file mode 0600 and key persistence; `test_collab_crypto` key generation. | Covered. No recovery by design; create a new room. |
-| T31 | XSS in the web front end | `web-collab/*.mjs` uses `textContent`. `web_collab` tests inline-script refusal under the director's CSP. | Partial. Dynamic-input DOM coverage and vendor-library bugs remain. |
+| T31 | XSS in the web front end | `web-collab/*.mjs` uses `textContent`. `web_collab` tests inline-script refusal under the director's CSP and renders a hostile director-provided lobby name literally, with no elements or handlers created. | Partial. Dynamic lobby-name input is covered; vendor-library bugs remain. |
 | T32 | Metadata exposure | `test_director_log`; opaque ids in `docs/hosting.md`; no analytics. LAN discovery exposes node names, fingerprints and public lobby ids; private room ids are omitted from `GET /v1/rooms`. | Partial. Metadata is inherent and documented; proxy logs are operator-controlled, and LAN presence is visible by design. |
 | T33 | PoW/rate-limit bypass behind shared NAT | `director_quota` `/24` and `/56` buckets, burst/refill and prefix-normalization tests. | Covered. Large-NAT corner cases remain. |
 | T34 | Weak randomness | libsodium `randombytes_buf` throughout; `test_collab_crypto` key/IV uniqueness and `test_collab_loopback` nonce generation. Browser code refuses missing `crypto.getRandomValues`. | Covered for the C paths; browser primitive depends on the platform. |
-| T35 | Nick spoofing | `test_collab_flow` checks signed renames and verifies that matching roster names select fingerprints derived from each member's key. `test_director_lobby_nicks` checks lobby nick visibility. | Covered for the roster label behavior. Names remain cosmetic. |
+| T35 | Nick spoofing | `test_collab_flow` checks signed renames and verifies that matching roster names select fingerprints derived from each member's key. `join_code_tui` opens the F7 roster with two identical nicks and asserts two distinct rendered fingerprints. `test_director_lobby_nicks` checks lobby nick visibility. | Covered for the roster label behavior. Names remain cosmetic. |
 
 ## Remaining review work
 
 - Add a director build under ASan/UBSan and run the frame-level harness.
-- Add dynamic-input browser checks for T31 and a terminal rendering check
-  for duplicate-nick labels (T35).
 - T4/T16/T26/T32 remain partially dependent on operator policy,
   long-running tests or inherent metadata exposure.

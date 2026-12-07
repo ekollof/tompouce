@@ -1818,9 +1818,12 @@ green, docs updated. Milestones map to brief §19 phases.
       `frame-ancestors`) remain. Reference spec in
       §18.4 (verified against the live castor configs and the OpenBSD 8.0
       man pages). Director-side headers already ship from `web_http.c`.
-- [ ] Remaining `VERIFY` items (brief appendix B) and the audio-comparison
-      gates stay green; small committed JS bundles stay out of `git diff`
-      whitespace checks per `AGENTS.md`.
+- [ ] Remaining `VERIFY` items and the audio-comparison gates stay green;
+      small committed JS bundles stay out of `git diff` whitespace checks
+      per `AGENTS.md`. `docs/collab.md#verify-results` records every
+      appendix-B item; V2/V9/V10/V11/V12/V13/V14/V16 are still partial or
+      open (device-backed latency, distro/container matrix, compile
+      benchmark, libsodium/libwebsockets floor and live relayd access).
 
 ## Code quality
 

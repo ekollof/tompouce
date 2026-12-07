@@ -290,6 +290,32 @@ Three-host smoke on 2026-12-06 (`1b9dbc4`, local + ceres + mercury):
   maximum delay 2–3 ms, zero re-anchors; owner and guest evaluations
   applied on all three clients.
 
+## VERIFY results
+
+Recorded 2026-12-07 against the current tree and the local dependency set.
+The source list is Appendix B of `docs/multiplayer.md`.
+
+| Item | Result | Evidence |
+|---|---|---|
+| V1 Ctrl+G / Ctrl+K / vi `gs` unbound | verified by source audit | No `case 7`/`case 11` handlers in `src/tui.c`; `vi.prefix=='g'` accepts only `gg`/`gj`/`gk` (`src/tui_vi.h`). |
+| V2 backend latency APIs | partial | `audio_output_latency_seconds()` implements PipeWire, Pulse, PortAudio and OpenAL; it compiles and links. Numeric parity still needs each device backend. |
+| V3 Strudel `rand`/`perlin` determinism | verified, wording corrected | `.reference/strudel/packages/core/signal.mjs`: `rand` is `signal(getRandsAtTime(t,…))` and `perlin` is `signal(_perlin(t,…))`; both are deterministic functions of time, not a hidden cycle seed. |
+| V4 lib0 QuickJS globals | verified | `js/node_modules/lib0/random.js` uses `crypto.getRandomValues`; `string.js` uses `TextEncoder`/`TextDecoder`. `js/collab.mjs` supplies the shim and `js/text-encoding.mjs`; `collab_doc` loads the bundle in QuickJS. |
+| V5 Yjs state-vector/merge APIs | verified | Installed Yjs 13.6.33 exports `encodeStateVectorFromUpdate` and `mergeUpdates`; `js/collab.mjs` uses them and the document tests pass. |
+| V6 yffi panic boundary | not revisited | §9.1 uses Yjs in QuickJS, not yffi/y-crdt. |
+| V7 Flok protocol details | verified | `.reference/flok` at `b60608d`; the published `flok-server` 1.3.0 plus browser peer passes `tests/test_collab_flok_real.py` and the TUI acceptance. |
+| V8 installer lock files | verified | `scripts/install.py` `RUNTIME_FILES` includes `scripts/banks.lock.json` and `scripts/gm-webaudiofont.lock.json`. |
+| V9 libcurl WebSocket distro floor | partial | Local libcurl 8.23.0; the Arch/Debian/Fedora matrix has not been run here. |
+| V10 Debian container package names | open | Container image not built in this tree. |
+| V11 composite compile benchmark | open | `eval_compile_allowance_ms` remains the planned 350 ms; no benchmark recorded. |
+| V12 libsodium 1.0.20 floor | partial | Local libsodium is 1.0.22 and every used symbol compiles; the exact 1.0.20 boundary still needs a matrix build. |
+| V13 libwebsockets / cert reload | partial | libwebsockets 4.5.8 is installed and links; no HTTP/2 define was found locally. TLS certificate reload without dropping connections is not implemented. |
+| V14 relayd staging logs/headers/quota | open | `scripts/relayd-staging-check.py` is ready; the deployed staging `--quota` run still needs the staging URL/access. |
+| V15 QR licence/pinning | verified | `web-collab/package.json` pins `qrcode-generator` 2.0.4 (MIT); the committed `web-collab/dist/licenses.txt` carries the notice. |
+| V16 exact distro libcurl versions | partial | Local 8.23.0 only; distro matrix not run. |
+| V17 `x-scheme-handler/tompouce` | verified | `scripts/install.py`, `scripts/build-appimage.sh` and `packaging/aur/tompouce/tompouce.desktop` all register the scheme. |
+| V18 `web/build.mjs` reuse | verified | `web-collab/build.mjs` uses esbuild, a committed `dist/`, and the generated license file. |
+
 Record each two-machine attempt (commit, link, numbers) here:
 
 | date | A (host) | B | commit | link | eps A/B | drift A/B | median offset | trim | pass |

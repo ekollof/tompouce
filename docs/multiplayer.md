@@ -3872,6 +3872,8 @@ decided 2026-11-27 unless noted.
 
 ## Appendix B: VERIFY list (collected)
 
+Resolution status and evidence are recorded under `docs/collab.md#verify-results`.
+
 | # | Item | Where |
 |---|---|---|
 | V1 | Ctrl+G, Ctrl+K and vi `gs` are unbound | `src/tui.c`, `src/tui_vi.h` |

@@ -1474,7 +1474,7 @@ green, docs updated. Milestones map to brief §19 phases.
 - [x] Acceptance: brief §19 Phase 2 list (listener cannot write, ghost member
       detected, single-use invites, kick → rekey, 10-minute fuzz clean).
 
-### M4 — Clock sync and latency (later, brief Phase 3)
+### M4 — Clock sync and latency (done, brief Phase 3)
 
 - [x] `collab_clock.c`: offset/drift estimation, audio↔monotonic↔room-cycle
       mapping, correction policy; epoch tempo changes; `L_out` + `L_user`.
@@ -1555,7 +1555,7 @@ green, docs updated. Milestones map to brief §19 phases.
       broadband 3.6 ms, long 3.9 ms, asymmetric bias ≈15.5 ms
       documented, burst six stalls with zero re-anchors.
 
-### M5 — Samples and sharing (later, brief Phase 4)
+### M5 — Samples and sharing (done, brief Phase 4)
 
 - [x] Bank-set digest, sealed manifest exchange, SHA-256 verification,
       `websamp_prefetch()`, mismatch warnings. (done: `cs_bank_digest()`
@@ -1631,7 +1631,7 @@ green, docs updated. Milestones map to brief §19 phases.
       logs/store (sealed records, opaque blob ids; transport and store
       tests cover the reject paths).
 
-### M6 — Web front end (later, brief Phase 5)
+### M6 — Web front end (done, brief Phase 5)
 
 - [x] `web-collab/`: create-room, owner console, invite landing, join-with-code,
       QR, CSP/SRI, assets embedded in the director. (done: static
@@ -1685,7 +1685,7 @@ green, docs updated. Milestones map to brief §19 phases.
       director and verifies no fragment secret reaches traffic or logs.
       All three acceptance items are now covered).
 
-### M7 — Hardening and launch (later, brief Phase 6)
+### M7 — Hardening and launch (doing, brief Phase 6)
 
 - [x] Kick/ban with key rotation, `/collab rotate`, snapshot re-upload,
       pending-rotation UX; complete consent UX; strike rule; `state.json` and
@@ -1798,7 +1798,7 @@ green, docs updated. Milestones map to brief §19 phases.
       WebSocket upgrade and a per-prefix `/v1/pow` 429. Proxy log redaction
       still needs operator-side verification (below).
 
-### M8 — Flok bridge (later, stretch, brief Phase 7)
+### M8 — Flok bridge (done, stretch, brief Phase 7)
 
 - [x] Client-side Flok bridge (§16.2) with the always-on remote profile and
       the public-session warning; docs state phase is not aligned with

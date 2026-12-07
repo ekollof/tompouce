@@ -1737,7 +1737,9 @@ green, docs updated. Milestones map to brief §19 phases.
 - [x] Bounded director fuzz/load harness (`director_fuzz`): 64 sessions
       and 64 KiB per-connection queues under the test compile, 100k mutated
       control/binary frames by default, session/queue/RSS assertions, and
-      `TOMPOUCE_FUZZ_SECONDS` for a longer soak.
+      `TOMPOUCE_FUZZ_SECONDS` for a longer soak. The
+      `test-director-fuzz-sanitize` target runs the same harness under
+      ASan/UBSan; a 30 s run handled 28.9M frames with a 488 KiB RSS delta.
 - [x] §13.7 review: `docs/security-review.md` maps T1–T35 to tests or
       written rationale, with the remaining partial/open rows called out.
 - [x] 30-minute director soak: 2,250,180,166 frames (1.25M frames/s),

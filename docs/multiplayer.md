@@ -3062,6 +3062,9 @@ waiting on wall time; production never sets it.
   `test_collab_doc` to `test-security` and `test-security-sanitize`.
 - Build the director with `-fsanitize=address,undefined` for
   `test_collab.py` in the sanitize CI variant.
+- `test-director-fuzz-sanitize` builds the frame-level director harness
+  with ASan/UBSan and runs it with a small quarantine so the production
+  RSS bound stays meaningful. A 30 s run covers ~29M frames.
 - Add `test-collab` (NEW) as a focused custom target, like `test-tui` and
   `test-security`, and list it in `AGENTS.md`'s "Useful focused checks".
 

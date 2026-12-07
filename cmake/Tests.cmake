@@ -233,6 +233,34 @@ if(WITH_COLLAB AND TARGET tompouce-director)
     add_test(NAME director_fuzz COMMAND test_director_fuzz)
     set_tests_properties(director_fuzz PROPERTIES
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120)
+    # §13.7 review: parse/dispatch the same frame harness under ASan/UBSan.
+    # Kept out of the default suite because sanitizer builds are slower; run
+    # with `cmake --build build --target test-director-fuzz-sanitize`.
+    add_executable(test_director_fuzz_sanitize EXCLUDE_FROM_ALL
+        tests/test_director_fuzz.c
+        director/load.c director/room.c director/rate_limits.c
+        director/blob_store.c director/store.c director/codes.c
+        director/client_limit.c
+        src/collab_proto.c src/collab_crypto.c)
+    set_target_properties(test_director_fuzz_sanitize PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+    target_compile_options(test_director_fuzz_sanitize PRIVATE
+        -UNDEBUG -O1 -g -fsanitize=address,undefined
+        -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
+    target_link_options(test_director_fuzz_sanitize PRIVATE
+        -fsanitize=address,undefined)
+    target_include_directories(test_director_fuzz_sanitize PRIVATE
+        director include)
+    target_link_libraries(test_director_fuzz_sanitize PRIVATE
+        PkgConfig::LIBWEBSOCKETS PkgConfig::LIBSODIUM_COLLAB
+        PkgConfig::LIBCJSON m)
+    add_custom_target(test-director-fuzz-sanitize
+        COMMAND "${CMAKE_COMMAND}" -E env
+            "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:quarantine_size_mb=1"
+            "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1"
+            $<TARGET_FILE:test_director_fuzz_sanitize>
+        DEPENDS test_director_fuzz_sanitize
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 endif()
 # Lobby nick exchange: two concurrent bare-link clients must see each
 # other's nicks (needs openssl for the throwaway TLS fixture).

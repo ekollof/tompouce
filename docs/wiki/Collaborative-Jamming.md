@@ -122,10 +122,10 @@ public lobbies and LAN control traffic are plaintext, while private-room
 content remains end-to-end encrypted.
 
 For a repeatable three-host timing and synchronization run, use
-[`scripts/collab-lan-tmux-qa.py`](../../scripts/collab-lan-tmux-qa.py).
+[`scripts/collab-lan-tmux-qa.py`](https://github.com/ekollof/tompouce/blob/master/scripts/collab-lan-tmux-qa.py).
 It creates isolated worktrees and tmux sessions, runs `/collab host --local`,
 joins two guests, checks clock/eval synchronization and verifies cleanup. See
-[the LAN testing guide](../collab-lan-testing.md).
+[the LAN testing guide](https://github.com/ekollof/tompouce/blob/master/docs/collab-lan-testing.md).
 
 ## Clock and collaborators
 

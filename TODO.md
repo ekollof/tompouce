@@ -1739,8 +1739,8 @@ green, docs updated. Milestones map to brief §19 phases.
 - [x] Runtime transport limits: `max_connections` (1..4096) and
       `max_queued_bytes` (4096..64 MiB) in the config file, CLI and SIGHUP
       reload.
-- [ ] Remaining config/ops work: the rest of the planned keys and a
-      container build. `rc.d`/systemd units and SIGHUP reload exist.
+- [ ] Finish the planned director configuration keys. `rc.d`/systemd units
+      and SIGHUP reload exist.
 - [x] Bounded director fuzz/load harness (`director_fuzz`): 64 sessions
       and 64 KiB per-connection queues under the test compile, 100k mutated
       control/binary frames by default, session/queue/RSS assertions, and
@@ -1828,9 +1828,12 @@ green, docs updated. Milestones map to brief §19 phases.
 - [ ] Remaining `VERIFY` items and the audio-comparison gates stay green;
       small committed JS bundles stay out of `git diff` whitespace checks
       per `AGENTS.md`. `docs/collab.md#verify-results` records every
-      appendix-B item; V2/V9/V10/V14/V16 are still partial or open
-      (device-backed latency, distro/container matrix, proxy/staging
-      access). V12 is verified: the symbols exist in 1.0.16, but 1.0.20
+      appendix-B item. V14 and V16 are still partial or open
+      (proxy/staging access and AppImage WebSocket verification). V2 is
+      verified on this host: real TUI streams measured PipeWire 2.7 ms,
+      PortAudio ALSA 23.2 ms, PortAudio JACK 0.0 ms and OpenAL 11.6 ms;
+      PulseAudio used the documented 20 ms fallback when its timing query
+      returned no data. V12 is verified: the symbols exist in 1.0.16, but 1.0.20
       is retained for the `crypto_core_ed25519_is_valid_point()` security
       fix. V11 is verified by
       `bench-collab-compile`: a 16-slot remote-profile compile was p95

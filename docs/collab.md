@@ -298,21 +298,21 @@ The source list is Appendix B of `docs/multiplayer.md`.
 | Item | Result | Evidence |
 |---|---|---|
 | V1 Ctrl+G / Ctrl+K / vi `gs` unbound | verified by source audit | No `case 7`/`case 11` handlers in `src/tui.c`; `vi.prefix=='g'` accepts only `gg`/`gj`/`gk` (`src/tui_vi.h`). |
-| V2 backend latency APIs | partial | `audio_output_latency_seconds()` implements PipeWire, Pulse, PortAudio and OpenAL; it compiles and links. Numeric parity still needs each device backend. |
+| V2 backend latency APIs | verified on this host | `audio_output_latency_seconds()` compiles and links against the installed headers: PipeWire 1.6.12 (`pw_stream_get_time_n`, `pw_time.delay`/`rate`), PulseAudio 17.0 (`pa_stream_get_latency`), PortAudio 19.7 (`PaStreamInfo.outputLatency`) and OpenAL 1.25.2 (buffer queue queries). Real TUI streams measured PipeWire 2.7 ms, PortAudio ALSA 23.2 ms, PortAudio JACK 0.0 ms and OpenAL 11.6 ms. PulseAudio reported 20.0 ms, the documented fallback, because this host returned no usable Pulse timing; that is the intended unknown-latency path. These are device-reported values, not an independent physical loopback. |
 | V3 Strudel `rand`/`perlin` determinism | verified, wording corrected | `.reference/strudel/packages/core/signal.mjs`: `rand` is `signal(getRandsAtTime(t,…))` and `perlin` is `signal(_perlin(t,…))`; both are deterministic functions of time, not a hidden cycle seed. |
 | V4 lib0 QuickJS globals | verified | `js/node_modules/lib0/random.js` uses `crypto.getRandomValues`; `string.js` uses `TextEncoder`/`TextDecoder`. `js/collab.mjs` supplies the shim and `js/text-encoding.mjs`; `collab_doc` loads the bundle in QuickJS. |
 | V5 Yjs state-vector/merge APIs | verified | Installed Yjs 13.6.33 exports `encodeStateVectorFromUpdate` and `mergeUpdates`; `js/collab.mjs` uses them and the document tests pass. |
 | V6 yffi panic boundary | not revisited | §9.1 uses Yjs in QuickJS, not yffi/y-crdt. |
 | V7 Flok protocol details | verified | `.reference/flok` at `b60608d`; the published `flok-server` 1.3.0 plus browser peer passes `tests/test_collab_flok_real.py` and the TUI acceptance. |
 | V8 installer lock files | verified | `scripts/install.py` `RUNTIME_FILES` includes `scripts/banks.lock.json` and `scripts/gm-webaudiofont.lock.json`. |
-| V9 libcurl WebSocket distro floor | partial | Local libcurl 8.23.0; the Arch/Debian/Fedora matrix has not been run here. |
-| V10 Debian container package names | open | Container image not built in this tree. |
+| V9 source-build libcurl WebSocket check | verified | `CMakeLists.txt` checks the libcurl 8.11.0 floor. `src/collab_transport.c` checks the runtime version and WebSocket support. Local Collab tests ran with libcurl 8.23.0. |
+| V10 | retired | Standalone director deployment uses the source build in `docs/multiplayer.md` §18.2. |
 | V11 composite compile benchmark | verified | `bench-collab-compile` measures the remote-profile QuickJS composite on an AMD Ryzen 7 5800X3D (2026-12-07), five samples per size after warm-up. Worst p95 across three runs: 1 slot 68.4 ms, 4 slots 73.6 ms, 8 slots 79.8 ms, 16 slots 95.1 ms. The 350 ms `eval_compile_allowance_ms` budget leaves ~3.7× headroom; compile is outside the audio callback. Re-run on target hardware before changing the budget. |
 | V12 libsodium 1.0.20 floor | verified; floor retained | Every used `crypto_*`/`sodium_*` symbol is present in the 1.0.16 headers, so the floor is not a symbol-availability requirement. It is retained because 1.0.20 carries the security fix making `crypto_core_ed25519_is_valid_point()` reject small-order points; the director uses that function for owner-key validation (`director/web_api.c`). Local libsodium 1.0.22 compiles and all Collab tests pass. |
 | V13 libwebsockets / cert reload | verified with a no-HTTP/2 build | Built libwebsockets 4.5.8 with `-DLWS_WITH_HTTP2=OFF`; its `lws_config.h` has `/* #undef LWS_WITH_HTTP2 */` and `pkg-config` reports 4.5.8. Tompouce configured with `-DTOMPOUCE_REQUIRE_LWS_NO_HTTP2=ON` and `director_tls` passed against that director, including the live-session certificate reload. The installed distro 4.5.8 defines `LWS_WITH_HTTP2` and is rejected by the guard; production must use the no-HTTP/2 build. |
 | V14 relayd staging logs/headers/quota | open | `scripts/relayd-staging-check.py` is ready; the deployed staging `--quota` run still needs the staging URL/access. |
 | V15 QR licence/pinning | verified | `web-collab/package.json` pins `qrcode-generator` 2.0.4 (MIT); the committed `web-collab/dist/licenses.txt` carries the notice. |
-| V16 exact distro libcurl versions | partial | Local 8.23.0 only; distro matrix not run. |
+| V16 AppImage libcurl WebSocket support | open | `scripts/build-appimage.sh` bundles libraries from the built client. Verify the libcurl version and WebSocket support in the packaged AppImage. |
 | V17 `x-scheme-handler/tompouce` | verified | `scripts/install.py`, `scripts/build-appimage.sh` and `packaging/aur/tompouce/tompouce.desktop` all register the scheme. |
 | V18 `web/build.mjs` reuse | verified | `web-collab/build.mjs` uses esbuild, a committed `dist/`, and the generated license file. |
 

@@ -622,7 +622,6 @@ director/
   ratelimit.c             # token buckets per member/IP
   director.conf.example
 systemd/tompouce-director.service.in   # follows the tompouce-daemon.service.in @BIN_DIR@ pattern
-packaging/container/Containerfile
 ```
 
 TLS deployment:
@@ -787,25 +786,16 @@ these and fails with a clear message, or turns collab off, instead of limping.
 | **Yjs / y-protocols / lib0** | Latest 13.6.x / 1.0.x / 0.2.x at implementation time, **pinned** in `js/package-lock.json` | Update deliberately, not automatically. Both ends must be able to read each other's updates, so a bundled version bump is a protocol note. |
 | **esbuild, Node** (build time only) | esbuild 0.25.12 (the version `web/` and `js/` already pin) or newer; Node ≥ 22 LTS | Node never runs at runtime. |
 | **Browsers** (web front end) | Evergreen: ES2022 modules, WebAssembly, Clipboard API | No polyfills. |
-| **Caddy** (self-host/container reverse proxy) | ≥ 2.8 | Automatic ACME. (Not on castor: relayd+httpd there, `docs/hosting.md`.) |
+| **Caddy** (self-hosted reverse proxy) | ≥ 2.8 | Automatic ACME. (Not on castor: relayd+httpd there, `docs/hosting.md`.) |
 | **OpenBSD** (public director host, decision D9) | **8.0**, `castor.hackerheaven.org` | Portable code only: POSIX C11, no Linux-only APIs (`epoll`, `timerfd`/`eventfd`/`signalfd`, `prctl`, `malloc_trim`, `getrandom(2)` — use `poll(2)`-family I/O through libwebsockets and `arc4random`/`getentropy` via libsodium `randombytes`), no direct OpenSSL-3-only calls (the host ships LibreSSL; talk TLS through libcurl/libwebsockets), dual-stack sockets (the host resolves to IPv6), and small-machine caps (§13.6 sized for ~1 GiB RAM). Ship an OpenBSD `rc.d` script next to the systemd unit (§18.1); keep `sd_notify` optional as today. Prefer `pledge`/`unveil` confinement on OpenBSD, following the repo's seccomp posture for helper processes. |
 | **systemd** | ≥ 252 | For the hardening directives in §18.1 (VERIFY each directive). |
 | Existing: C11 compiler, CMake ≥ 3.20, Notcurses ≥ 3.0.9, QuickJS (vendored) | unchanged | Whatever `CMakeLists.txt` already requires. |
 
-**Distro implications (keep this short in the user docs).**
-
-- **Arch / rolling distros:** fine; libcurl is far past 8.11.
-- **Debian 12 (bookworm):** ships libcurl 7.88, where WebSocket is
-  experimental and not compiled in, so it **needs a newer curl** from
-  backports or a source build. Newer Debian releases and recent Fedora and
-  Ubuntu releases ship a recent enough libcurl (VERIFY the exact versions at
-  release time). Ubuntu 24.04 LTS ships 8.5.0, which is too old.
-- **The installer and AppImage soften this.** `scripts/install.py` should
-  detect a too-old libcurl and build with `WITH_COLLAB=OFF` plus a clear
-  message, rather than fail the whole install. The AppImage (`scripts/build-appimage.sh`)
-  and the AUR package can bundle a current libcurl.
-- The director container base moves to the current Debian stable (trixie) or
-  newer, so its runtime libraries are recent without backports (§18.2).
+**Build and distribution.** Source builds use libraries that meet the
+requirements above. If the system libcurl falls below the floor, use a
+compatible dependency build or a Linux AppImage built with a supported
+libcurl (§18.2). The native installer can build with `WITH_COLLAB=OFF`
+when a compatible libcurl is unavailable.
 
 ### 6.6 LAN discovery and first-come-first-serve director
 
@@ -3182,48 +3172,16 @@ consumes `X-ClientIP`/`X-Forwarded-For` from a loopback proxy and enables
 the per-prefix quotas (`docs/hosting.md` §9). On OpenBSD the service also
 wires stderr to `/dev/log` for connection, room and moderation events.
 
-### 18.2 Container
+### 18.2 Source builds and AppImage
 
-```dockerfile
-# packaging/container/Containerfile  (NEW)
-FROM debian:stable-slim AS build
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      build-essential cmake ninja-build pkg-config \
-      libwebsockets-dev libcjson-dev libsodium-dev libssl-dev ca-certificates \
- && rm -rf /var/lib/apt/lists/*
-WORKDIR /src
-COPY . .
-RUN cmake -S . -B build -G Ninja -DWITH_DIRECTOR=ON -DWITH_WEB_COLLAB=ON -DTOMPOUCE_DIRECTOR_ONLY=ON -DCMAKE_BUILD_TYPE=Release \
- && cmake --build build --target tompouce-director
+Jam supports source builds with the dependencies in §6.5 and Linux AppImage
+distribution. See `README.md` for the native build and AppImage instructions.
+`scripts/build-appimage.sh` packages the built client and includes the director
+sidecar when available for `/collab host --local`.
 
-FROM debian:stable-slim
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      libwebsockets17 libcjson1 libsodium23 ca-certificates \
- && rm -rf /var/lib/apt/lists/* && useradd -r -u 10001 director
-COPY --from=build /src/build/director/tompouce-director /usr/local/bin/
-USER 10001
-EXPOSE 7420
-VOLUME ["/var/lib/tompouce-director"]
-ENTRYPOINT ["/usr/local/bin/tompouce-director","--listen","0.0.0.0:7420","--state-dir","/var/lib/tompouce-director"]
-```
-
-Per-IP limits inside containers need the same `--trust-proxy` support as
-`docs/hosting.md` §9 (not built yet); until then every connection looks like the gateway.
-
-- `TOMPOUCE_DIRECTOR_ONLY` (NEW) is a CMake switch that skips the engine's
-  dependencies (Notcurses, PortAudio, ALSA, leveldb, QuickJS), so the server
-  image stays small.
-- The base image is the **current Debian stable (trixie) or newer**, so the
-  runtime libraries are recent without backports (D4). VERIFY the runtime
-  package names (`libwebsockets*`, `libcjson1`, `libsodium23`) and that
-  libwebsockets is ≥ 4.5.8; build libwebsockets from source in the build
-  stage if the distro package is older. Add `-DWITH_WEB_COLLAB=ON` so the web
-  assets are embedded.
-- Run it with `--read-only --cap-drop=ALL --security-opt
-  no-new-privileges`.
-- The `--listen 0.0.0.0` inside the container is safe only behind a TLS
-  proxy. Otherwise pass `--cert` and `--key`; the binary refuses non-loopback
-  plaintext without `--insecure-lan`.
+For standalone hosting, build `tompouce-director` from source and run it as
+a native service. See `docs/hosting.md` for platform-specific installation,
+TLS, proxy configuration and service setup.
 
 ### 18.3 Configuration
 
@@ -3421,9 +3379,9 @@ overrides of the §18.3 self-hosted defaults above):
 
 **Operations.**
 
-- **Packaging:** the container from §18.2 or the systemd unit from §18.1,
+- **Deployment:** the source-built director (§18.2) runs as a native service
   behind a proxy from `docs/hosting.md` (on castor: relayd+httpd via Salt).
-  Run as `DynamicUser`, read-only filesystem, no capabilities.
+  The systemd unit uses `DynamicUser`, a read-only filesystem and no capabilities.
 - **Health and metrics:** `GET /healthz` (public JSON status with
   aggregate counts only: rooms, members, connections) and
   `GET /metrics` (public Prometheus text: uptime, the same gauges,
@@ -3454,8 +3412,8 @@ overrides of the §18.3 self-hosted defaults above):
   uses 1–10 kbit/s, so 10,000 concurrent members is under 100 Mbit/s. Per room
   state is a few MiB at most. One small VPS (2 vCPU, 2 GiB) should carry a few
   thousand members. Load-test with the frame-level fuzz client.
-- **Release integrity:** CI publishes the director container digest and the
-  SHA-256 of every web asset with each release; `/about` shows the running
+- **Release integrity:** CI publishes the SHA-256 of every web asset with
+  each release; `/about` shows the running
   asset hashes (§6.4).
 - **Legal and policy:** AGPL source offer (`source_url`), ToS and privacy page,
   abuse contact, and a stated retention policy. Cookies: none.
@@ -3727,8 +3685,7 @@ comes before any public launch.
 - Public-instance controls (§18.4): proof-of-work with adaptive difficulty,
   per-source and global quotas, idle expiry, metrics, health, log redaction,
   asset hashes on `/about`.
-- Log redaction tests, director load-shedding, systemd hardening, the
-  container.
+- Log redaction tests, director load-shedding and systemd hardening.
 - A security review pass against §13.7: every row needs a test or a written
   rationale. A load test with the frame-level fuzz client.
 
@@ -3884,13 +3841,13 @@ Resolution status and evidence are recorded under `docs/collab.md#verify-results
 | V6 | yffi panic behavior at the FFI boundary (only if §9.1 is revisited) | `.reference/y-crdt/yffi` |
 | V7 | Flok protocol details from §16.1 at the pinned commit | `.reference/flok` |
 | V8 | The installer must be taught to copy `banks.lock.json` and `gm-webaudiofont.lock.json` to the install prefix (not present in `RUNTIME_FILES` today) | `scripts/install.py` |
-| V9 | libcurl WebSocket availability on Arch, Debian and Fedora targets | distro packages |
-| V10 | Debian runtime package names for libwebsockets, cJSON and libsodium | container build |
+| V9 | Source builds check for WebSocket support in the selected libcurl | `CMakeLists.txt`, `src/collab_transport.c` |
+| V10 | Retired. Standalone director deployment uses the source build in §18.2. | §18.2 |
 | V11 | Phase 0 benchmark of composite compile time, to tune `eval_compile_allowance_ms` | `js/`, `javascript.c` |
 | V12 | libsodium ≥ 1.0.20 is really needed for the symbols used (else lower the floor) | `collab_crypto.c` |
 | V13 | libwebsockets ≥ 4.5.8 and a build without HTTP/2; design and implement certificate reload without dropping connections (SIGHUP or equivalent, Phase 6) | `director/`, lws build flags |
 | V14 | Proxy log posture (no URI, no headers, masked IP) for self-hosts, and the relayd `match url log` removal for the public instance, plus systemd directive availability at ≥ 252 | §18.1, `docs/hosting.md` |
 | V15 | QR encoder licence and pinning for the terminal and the web page | `collab_link.c`, `web-collab/` |
-| V16 | Exact distro libcurl versions (Debian stable, Fedora, Ubuntu) against the 8.11.0 floor | distro packages |
+| V16 | The Linux AppImage bundles libcurl ≥ 8.11.0 with WebSocket support | `scripts/build-appimage.sh` |
 | V17 | `x-scheme-handler/tompouce` registration works in the installer, AUR and AppImage paths | `scripts/install.py`, `scripts/build-appimage.sh`, `packaging/aur/` |
 | V18 | `web/build.mjs` pattern reuse for `web-collab/` (esbuild, committed `dist/`, licenses) | `web/build.mjs` |

@@ -635,6 +635,16 @@ add_custom_target(test-tui
 
 # These tests include audio_output.c with stubs, or deliberately disable native
 # servers. Keep the PortAudio probe's feature flags separate from the core.
+add_executable(bench_collab_compile EXCLUDE_FROM_ALL
+    tests/bench_collab_compile.c)
+set_target_properties(bench_collab_compile PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+target_link_libraries(bench_collab_compile PRIVATE tompouce_core)
+add_custom_target(bench-collab-compile
+    COMMAND $<TARGET_FILE:bench_collab_compile>
+    DEPENDS bench_collab_compile
+    WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" USES_TERMINAL VERBATIM)
+
 add_executable(probe_audio_output EXCLUDE_FROM_ALL tests/probe_audio_output.c)
 target_link_libraries(probe_audio_output PRIVATE tompouce_core)
 add_executable(probe_audio_portaudio EXCLUDE_FROM_ALL tests/probe_audio_output.c src/audio_output.c)

@@ -1335,9 +1335,10 @@ at_cycle = ceil64(c(T_act))               # round UP to a 1/64-cycle grid
   (~350–450 ms). The director broadcasts the capped maximum as
   `clock.max_delay_ms`, so every client still computes the *same* `lead`
   without a separate per-member channel. The 350 ms
-  term is the compile-and-stage allowance (the first compile can take
-  longer; the compile time for typical programs is not measured yet, so
-  Phase 0 must benchmark it and tune this constant). The floor is 250 ms,
+  term is the compile-and-stage allowance. `bench-collab-compile` measured
+  a 16-slot remote-profile composite at p95 95.1 ms on a Ryzen 7 5800X3D
+  (2026-12-07), leaving headroom in the 350 ms budget; re-benchmark on
+  target hardware before tuning it. The floor is 250 ms,
   which matches the scheduler's 200 ms look-ahead plus one 50 ms window
   (`scheduler.c :: schedule_live_javascript`).
 - A member that is slower than `lead` activates **late**, at the next scheduler

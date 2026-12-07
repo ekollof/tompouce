@@ -112,15 +112,20 @@ static void reload_config(void) {
     director_session_set_limits((unsigned)max_conn,(size_t)max_queue);
     director_room_set_max_rooms((unsigned)next.max_rooms);
     director_room_set_idle_us(next.room_idle_days*86400ULL*1000000ULL);
+    director_room_set_default_members((unsigned)next.max_members_per_room);
+    director_room_set_invite_limit((unsigned)next.invites_per_room);
     fprintf(stderr,"tompouce-director: config reloaded "
         "room_creation=%s store_total_bytes=%llu tokens=%u "
         "max_connections=%llu max_queued_bytes=%llu "
-        "max_rooms=%llu room_idle_days=%llu\n",
+        "max_rooms=%llu room_idle_days=%llu "
+        "max_members_per_room=%llu invites_per_room=%llu\n",
         director_room_creation_name(mode),(unsigned long long)limit,
         director_creation_tokens_remaining(),(unsigned long long)max_conn,
         (unsigned long long)max_queue,
         (unsigned long long)director_room_max_rooms(),
-        (unsigned long long)(director_room_idle_us()/86400000000ULL));
+        (unsigned long long)(director_room_idle_us()/86400000000ULL),
+        (unsigned long long)director_room_default_members(),
+        (unsigned long long)director_room_invite_limit());
 }
 /* Periodic housekeeping (section 18.5 sweeps, hello timeouts, scheduled
    tempo activation, state-dir flush). Runs on the event-loop thread via
@@ -352,6 +357,8 @@ static void usage(const char *program) {
         "                      max_queued_bytes=4096..67108864,\n"
         "                      max_rooms=16..512,\n"
         "                      room_idle_days=1..365,\n"
+        "                      max_members_per_room=1..16,\n"
+        "                      invites_per_room=1..64,\n"
         "                      creation_tokens_file=PATH\n"
         "                      SIGHUP re-reads it; an invalid reload is\n"
         "                      rejected and the current settings stay\n"
@@ -591,6 +598,8 @@ int main(int argc, char **argv) {
     max_queued_bytes=settings.max_queued_bytes;
     director_room_set_max_rooms((unsigned)settings.max_rooms);
     director_room_set_idle_us(settings.room_idle_days*86400ULL*1000000ULL);
+    director_room_set_default_members((unsigned)settings.max_members_per_room);
+    director_room_set_invite_limit((unsigned)settings.invites_per_room);
     if (settings.creation_tokens_file[0])
         creation_tokens_file=settings.creation_tokens_file;
     for (i=1;i<argc;i++) {

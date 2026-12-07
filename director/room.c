@@ -10,6 +10,8 @@
 static DirectorRoom rooms[DIRECTOR_ROOMS_MAX];
 static unsigned room_max=DIRECTOR_ROOMS_MAX;
 static uint64_t room_idle_us=DIRECTOR_ROOM_IDLE_US;
+static unsigned default_max_members=DIRECTOR_MEMBERS_MAX;
+static unsigned invite_limit=DIRECTOR_INVITES_MAX;
 static unsigned room_used_count(void) {
     unsigned i, n=0;
     for (i=0;i<DIRECTOR_ROOMS_MAX;i++)
@@ -25,6 +27,26 @@ void director_room_set_idle_us(uint64_t idle_us) {
     room_idle_us=idle_us?idle_us:DIRECTOR_ROOM_IDLE_US;
 }
 uint64_t director_room_idle_us(void) { return room_idle_us; }
+void director_room_set_default_members(unsigned max) {
+    if (!max) max=DIRECTOR_MEMBERS_MAX;
+    default_max_members=max>DIRECTOR_MEMBERS_MAX?DIRECTOR_MEMBERS_MAX:max;
+}
+unsigned director_room_default_members(void) { return default_max_members; }
+void director_room_set_invite_limit(unsigned max) {
+    if (!max) max=DIRECTOR_INVITES_MAX;
+    invite_limit=max>DIRECTOR_INVITES_MAX?DIRECTOR_INVITES_MAX:max;
+}
+unsigned director_room_invite_limit(void) { return invite_limit; }
+unsigned director_room_invite_count(const DirectorRoom *room) {
+    unsigned i, n=0;
+    if (!room) return 0;
+    for (i=0;i<DIRECTOR_INVITES_MAX;i++)
+        n+=(unsigned)(room->invites[i].used?1:0);
+    return n;
+}
+int director_room_invite_available(const DirectorRoom *room) {
+    return room && director_room_invite_count(room)<invite_limit;
+}
 uint64_t director_now_us(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC,&now);
@@ -135,7 +157,7 @@ DirectorRoom *director_room_create(const char *id, const uint8_t *opk,
     room->quantum_num=0;
     room->quantum_den=1;
     room->locked=0;
-    room->max_members=DIRECTOR_MEMBERS_MAX;
+    room->max_members=default_max_members;
     room->created_us=now_us;
     room->dirty=1;
     return room;
@@ -212,7 +234,7 @@ void director_room_reset_lobby(DirectorRoom *room, uint64_t now_us) {
     room->created_us=now_us;
     room->quantum_num=0;
     room->quantum_den=1;
-    room->max_members=DIRECTOR_MEMBERS_MAX;
+    room->max_members=default_max_members;
     room->dirty=1;
     /* Ciphertext blobs die with the reset: post-reset history starts clean. */
     director_blob_drop_room(id);

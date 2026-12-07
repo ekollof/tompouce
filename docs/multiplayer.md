@@ -3261,6 +3261,8 @@ max_connections = 4096
 max_queued_bytes = 67108864
 max_rooms = 512
 room_idle_days = 14
+max_members_per_room = 16
+invites_per_room = 64
 # Set an absolute path for room_creation = invite-only:
 # creation_tokens_file = /etc/tompouce/jam-tokens
 ```
@@ -3273,7 +3275,11 @@ Room creation policy (`POST /v1/rooms`):
 - `closed`: disables new room creation.
 
 Use service flags for listen address, state directory, TLS and blob storage.
-See `docs/hosting.md` for the supported flags and reload behavior.
+See `docs/hosting.md` for the supported flags and reload behavior. Eval lead
+and compile allowance are client-side scheduler policy, and invite TTL is
+clamped by the minting client; neither is a director setting. Per-slot and
+per-room store byte caps are not enforced yet, so they are not exposed as
+config keys.
 
 ### 18.4 Public hosted instance (decision D1)
 
@@ -3336,7 +3342,8 @@ overrides of the §18.3 self-hosted defaults above):
 | Rooms per source | 5 creations per day and 20 active rooms per /24 (IPv4) or /56 (IPv6) | Stops one source from filling the instance. |
 | Global cap | Set `max_rooms = 500` (config key, 16–512; default 512) | Fits a 1 GiB box together with the store cap below. The static rooms table holds 512 (`DIRECTOR_ROOMS_MAX`). |
 | Room lifetime | `room_idle_days = 14` (config key, 1–365; default 14) without a connection deletes the room with all invites and codes. The owner reconnecting resets the clock. | Self-cleaning, no accounts needed. |
-| Members and slots | 16 members, 16 slots (the §7.1 limits) | |
+| Members and slots | `max_members_per_room = 16` (config key, 1–16), 16 slots (the §7.1 limits) | |
+| Invites and codes | `invites_per_room = 64` (config key, 1–64); the code store is a global 256-entry table, TTL ≤ 7 days | |
 | Store | `store_slot_bytes = 262144`, `store_room_bytes = 524288` (512 KiB) | Ciphertext is not compressible. Worst case is bounded: 500 rooms × 512 KiB = 256 MiB. Tune after Phase 6 measurements. |
 | Store total | `store_total_bytes = 268435456` (256 MiB; enabled with `--config`/`--store-total-bytes`, enforced across all room files; a save that would exceed it fails and leaves the previous file) | The global backstop so many small rooms cannot add up past the box. The default is `0` (disabled) for compatibility; set 256 MiB on the public instance. The static room table remains the other bound. |
 | Invites and codes | 64 invites and 16 active codes per room, TTL ≤ 7 days | |

@@ -744,6 +744,22 @@ static void check_room_limits(void) {
     director_room_destroy(room);
     director_room_set_idle_us(DIRECTOR_ROOM_IDLE_US);
     assert(director_room_idle_us()==DIRECTOR_ROOM_IDLE_US);
+
+    director_room_set_default_members(4);
+    director_room_set_invite_limit(2);
+    room=director_room_create(R1,NULL,1000);
+    assert(room && room->max_members==4);
+    assert(director_room_invite_count(room)==0);
+    assert(director_room_invite_available(room));
+    room->invites[0].used=1;
+    room->invites[1].used=1;
+    assert(director_room_invite_count(room)==2);
+    assert(!director_room_invite_available(room));
+    director_room_destroy(room);
+    director_room_set_default_members(DIRECTOR_MEMBERS_MAX);
+    director_room_set_invite_limit(DIRECTOR_INVITES_MAX);
+    assert(director_room_default_members()==DIRECTOR_MEMBERS_MAX);
+    assert(director_room_invite_limit()==DIRECTOR_INVITES_MAX);
     printf("room limits      ok\n");
 }
 int main(void) {

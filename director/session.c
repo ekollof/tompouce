@@ -2187,7 +2187,8 @@ static void handle_invite_create(DirectorSession *s, const CpMsg *msg) {
             if (slot>=DIRECTOR_INVITES_MAX && !s->room->invites[i].used)
                 slot=i;
         }
-        if (slot>=DIRECTOR_INVITES_MAX) {
+        if (slot>=DIRECTOR_INVITES_MAX ||
+            !director_room_invite_available(s->room)) {
             send_error(s,CP_E_QUOTA,"too many invites",msg->has_id,msg->id);
             return;
         }

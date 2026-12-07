@@ -14,6 +14,8 @@ typedef struct {
     uint64_t max_queued_bytes;
     uint64_t max_rooms;
     uint64_t room_idle_days;
+    uint64_t max_members_per_room;
+    uint64_t invites_per_room;
     char creation_tokens_file[1024];
 } DirectorSettings;
 void director_settings_default(DirectorSettings *settings);

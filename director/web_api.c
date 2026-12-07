@@ -407,6 +407,7 @@ static int handle_invite_create(struct lws *wsi, const cJSON *body) {
         if (room->invites[i].used &&
             !strcmp(room->invites[i].id,id_item->valuestring))
             return refuse(wsi);
+    if (!director_room_invite_available(room)) return refuse(wsi);
     for (i=0;i<DIRECTOR_INVITES_MAX;i++)
         if (!room->invites[i].used) {
             at=i;

@@ -133,7 +133,7 @@ typedef struct {
 } DirectorSlot;
 /* Owner-managed invites (§14.2): the director verifies osig at create
    time and both osig and msig at redeem time. isk never reaches it. */
-#define DIRECTOR_INVITES_MAX 16
+#define DIRECTOR_INVITES_MAX 64
 typedef struct {
     int used;
     char id[27]; /* base32 invite id */
@@ -244,6 +244,12 @@ void director_room_set_max_rooms(unsigned max);
 unsigned director_room_max_rooms(void);
 void director_room_set_idle_us(uint64_t idle_us);
 uint64_t director_room_idle_us(void);
+void director_room_set_default_members(unsigned max);
+unsigned director_room_default_members(void);
+void director_room_set_invite_limit(unsigned max);
+unsigned director_room_invite_limit(void);
+unsigned director_room_invite_count(const DirectorRoom *room);
+int director_room_invite_available(const DirectorRoom *room);
 DirectorRoom *director_room_claim(const char *id);
 /* Table access for resume scans and sweeps. */
 DirectorRoom *director_room_at(unsigned index);

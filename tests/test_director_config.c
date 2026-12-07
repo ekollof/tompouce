@@ -35,7 +35,9 @@ int main(void) {
         "max_connections = 32\n"
         "max_queued_bytes = 131072\n"
         "max_rooms = 64\n"
-        "room_idle_days = 30\n");
+        "room_idle_days = 30\n"
+        "max_members_per_room = 8\n"
+        "invites_per_room = 32\n");
     assert(director_settings_parse(path,&settings,err,sizeof(err)));
     assert(settings.room_creation==DIRECTOR_ROOM_CREATION_CLOSED);
     assert(settings.store_total_bytes==1048576);
@@ -43,6 +45,8 @@ int main(void) {
     assert(settings.max_queued_bytes==131072);
     assert(settings.max_rooms==64);
     assert(settings.room_idle_days==30);
+    assert(settings.max_members_per_room==8);
+    assert(settings.invites_per_room==32);
     assert(!strcmp(director_room_creation_name(settings.room_creation),
         "closed"));
     assert(unlink(path)==0);
@@ -87,6 +91,8 @@ int main(void) {
     assert(settings.max_queued_bytes==DIRECTOR_SESSION_TX_MAX);
     assert(settings.max_rooms==DIRECTOR_ROOMS_MAX);
     assert(settings.room_idle_days==14);
+    assert(settings.max_members_per_room==DIRECTOR_MEMBERS_MAX);
+    assert(settings.invites_per_room==DIRECTOR_INVITES_MAX);
     assert(settings.creation_tokens_file[0]==0);
     assert(unlink(path)==0);
 
@@ -113,10 +119,18 @@ int main(void) {
     expect_bad("room_idle_days = 0\n");
     expect_bad("room_idle_days = 366\n");
     expect_bad("room_idle_days = nope\n");
+    expect_bad("max_members_per_room = 0\n");
+    expect_bad("max_members_per_room = 17\n");
+    expect_bad("max_members_per_room = nope\n");
+    expect_bad("invites_per_room = 0\n");
+    expect_bad("invites_per_room = 65\n");
+    expect_bad("invites_per_room = nope\n");
     expect_bad("max_connections = 8\nmax_connections = 9\n");
     expect_bad("max_queued_bytes = 65536\nmax_queued_bytes = 131072\n");
     expect_bad("max_rooms = 32\nmax_rooms = 33\n");
     expect_bad("room_idle_days = 7\nroom_idle_days = 8\n");
+    expect_bad("max_members_per_room = 8\nmax_members_per_room = 9\n");
+    expect_bad("invites_per_room = 32\ninvites_per_room = 33\n");
     expect_bad("room_creation\n");
     expect_bad("room_creation = closed\nroom_creation\n");
 

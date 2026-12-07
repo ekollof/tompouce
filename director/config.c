@@ -19,6 +19,8 @@ void director_settings_default(DirectorSettings *settings) {
     settings->max_queued_bytes=DIRECTOR_SESSION_TX_MAX;
     settings->max_rooms=DIRECTOR_ROOMS_MAX;
     settings->room_idle_days=14;
+    settings->max_members_per_room=DIRECTOR_MEMBERS_MAX;
+    settings->invites_per_room=DIRECTOR_INVITES_MAX;
     settings->creation_tokens_file[0]=0;
 }
 int director_room_creation_parse(const char *value, int *out) {
@@ -75,7 +77,7 @@ int director_settings_parse(const char *path, DirectorSettings *settings,
     size_t got=0, length;
     unsigned lineno=0;
     int seen_room=0, seen_store=0, seen_tokens=0, seen_conn=0, seen_queue=0;
-    int seen_max_rooms=0, seen_idle=0;
+    int seen_max_rooms=0, seen_idle=0, seen_members=0, seen_invites=0;
     int ok=0;
     if (err && errlen>0) err[0]=0;
     if (!path || !*path || !settings)
@@ -219,6 +221,32 @@ int director_settings_parse(const char *path, DirectorSettings *settings,
                     settings->room_idle_days>365) {
                     config_error(err,errlen,path,lineno,
                         "room_idle_days must be 1..365");
+                    goto done;
+                }
+            } else if (!strcmp(key,"max_members_per_room")) {
+                if (seen_members++) {
+                    config_error(err,errlen,path,lineno,
+                        "duplicate max_members_per_room");
+                    goto done;
+                }
+                if (!parse_u64(value,&settings->max_members_per_room) ||
+                    settings->max_members_per_room<1 ||
+                    settings->max_members_per_room>DIRECTOR_MEMBERS_MAX) {
+                    config_error(err,errlen,path,lineno,
+                        "max_members_per_room must be 1..16");
+                    goto done;
+                }
+            } else if (!strcmp(key,"invites_per_room")) {
+                if (seen_invites++) {
+                    config_error(err,errlen,path,lineno,
+                        "duplicate invites_per_room");
+                    goto done;
+                }
+                if (!parse_u64(value,&settings->invites_per_room) ||
+                    settings->invites_per_room<1 ||
+                    settings->invites_per_room>DIRECTOR_INVITES_MAX) {
+                    config_error(err,errlen,path,lineno,
+                        "invites_per_room must be 1..64");
                     goto done;
                 }
             } else if (!strcmp(key,"creation_tokens_file")) {

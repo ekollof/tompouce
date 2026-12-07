@@ -642,7 +642,8 @@ static int handle_room_list(struct lws *wsi) {
             cJSON_AddBoolToObject(entry,"invite",1);
         cJSON_AddNumberToObject(entry,"members",
             (double)room_list_members(room));
-        cJSON_AddNumberToObject(entry,"max",(double)room->max_members);
+        cJSON_AddNumberToObject(entry,"max",
+            (double)director_room_member_limit(room));
         if (room->is_lobby)
             cJSON_InsertItemInArray(rooms,0,entry);
         else

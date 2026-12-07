@@ -264,7 +264,8 @@ invites_per_room = 64
 `store_total_bytes = 0` disables the global store cap. `max_connections`
 accepts 1–4096, `max_queued_bytes` accepts 4096 bytes–64 MiB, `max_rooms`
 accepts 16–512, `room_idle_days` accepts 1–365,
-`max_members_per_room` accepts 1–16 and `invites_per_room` accepts 1–64.
+`max_members_per_room` accepts 1–16 and caps new rooms as well as owner
+`room_update`; `invites_per_room` accepts 1–64.
 `room_creation = closed` refuses both `/v1/pow` and `/v1/rooms`.
 `room_creation = invite-only` still issues PoW challenges, but
 `POST /v1/rooms` additionally requires a `token` field matching one line

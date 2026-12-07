@@ -749,6 +749,11 @@ static void check_room_limits(void) {
     director_room_set_invite_limit(2);
     room=director_room_create(R1,NULL,1000);
     assert(room && room->max_members==4);
+    assert(director_room_member_limit(room)==4);
+    room->max_members=16;
+    assert(director_room_member_limit(room)==4);
+    room->max_members=2;
+    assert(director_room_member_limit(room)==2);
     assert(director_room_invite_count(room)==0);
     assert(director_room_invite_available(room));
     room->invites[0].used=1;

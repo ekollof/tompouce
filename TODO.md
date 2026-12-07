@@ -1742,10 +1742,11 @@ green, docs updated. Milestones map to brief §19 phases.
 - [x] Configurable room limits: `max_rooms` (16..512),
       `room_idle_days` (1..365), `max_members_per_room` (1..16) and
       `invites_per_room` (1..64) in the config file, applied at startup and
-      on SIGHUP. `director_config` covers parsing/bounds and
-      `director_admin` covers the runtime cap, idle override, new-room member
-      default and invite cap.
-- [ ] Remaining director configuration is explicitly scoped out: listen
+      on SIGHUP. `max_members_per_room` is a hard ceiling at join time and
+      for owner `room_update`, not just a new-room default. `director_config`
+      covers parsing/bounds and `director_admin` covers the runtime cap, idle
+      override, member ceiling and invite cap.
+- [x] Remaining director configuration is explicitly scoped out: listen
       address, state directory, TLS and blob storage stay service flags;
       eval lead/compile allowance and invite TTL are client-side policy;
       per-slot/per-room store byte caps are not enforced yet, so they are

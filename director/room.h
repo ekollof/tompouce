@@ -246,6 +246,7 @@ void director_room_set_idle_us(uint64_t idle_us);
 uint64_t director_room_idle_us(void);
 void director_room_set_default_members(unsigned max);
 unsigned director_room_default_members(void);
+unsigned director_room_member_limit(const DirectorRoom *room);
 void director_room_set_invite_limit(unsigned max);
 unsigned director_room_invite_limit(void);
 unsigned director_room_invite_count(const DirectorRoom *room);

@@ -564,7 +564,7 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
         if (!member) {
             for (i=0;i<DIRECTOR_MEMBERS_MAX;i++)
                 if (room->members[i].used) count++;
-            if (count>=room->max_members) {
+            if (count>=director_room_member_limit(room)) {
                 send_error(s,CP_E_ROOM_FULL,"room is full",
                     msg->has_id,msg->id);
                 return;
@@ -792,7 +792,7 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
                 unsigned count=0;
                 for (i=0;i<DIRECTOR_MEMBERS_MAX;i++)
                     if (room->members[i].used) count++;
-                if (count>=room->max_members) {
+                if (count>=director_room_member_limit(room)) {
                     send_error(s,CP_E_ROOM_FULL,"room is full",
                         msg->has_id,msg->id);
                     return;
@@ -852,7 +852,7 @@ static void handle_auth(DirectorSession *s, const CpMsg *msg,
             unsigned count=0, i;
             for (i=0;i<DIRECTOR_MEMBERS_MAX;i++)
                 if (room->members[i].used) count++;
-            if (count>=room->max_members) {
+            if (count>=director_room_member_limit(room)) {
                 send_error(s,CP_E_ROOM_FULL,"room is full",msg->has_id,
                     msg->id);
                 return;
@@ -1057,7 +1057,7 @@ static void handle_join(DirectorSession *s, const CpMsg *msg) {
         (double)(s->member->id%8));
     cJSON_AddItemToObject(out,"you",you);
     cJSON_AddNumberToObject(robj,"max_members",
-        (double)room->max_members);
+        (double)director_room_member_limit(room));
     for (i=0;i<DIRECTOR_MEMBERS_MAX;i++) {
         DirectorMember *m=&room->members[i];
         cJSON *entry;
@@ -1947,7 +1947,8 @@ static void handle_room_update(DirectorSession *s, const CpMsg *msg) {
         if (cJSON_GetObjectItemCaseSensitive((const cJSON *)obj,
             "max_members")) {
             if (!cp_get_u32(obj,"max_members",&max_members) ||
-                max_members==0 || max_members>DIRECTOR_MEMBERS_MAX) {
+                max_members==0 ||
+                max_members>director_room_default_members()) {
                 send_error(s,CP_E_SCHEMA,"max_members out of range",
                     msg->has_id,msg->id);
                 return;

@@ -32,6 +32,11 @@ void director_room_set_default_members(unsigned max) {
     default_max_members=max>DIRECTOR_MEMBERS_MAX?DIRECTOR_MEMBERS_MAX:max;
 }
 unsigned director_room_default_members(void) { return default_max_members; }
+unsigned director_room_member_limit(const DirectorRoom *room) {
+    unsigned max=room && room->max_members?room->max_members:
+        default_max_members;
+    return max>default_max_members?default_max_members:max;
+}
 void director_room_set_invite_limit(unsigned max) {
     if (!max) max=DIRECTOR_INVITES_MAX;
     invite_limit=max>DIRECTOR_INVITES_MAX?DIRECTOR_INVITES_MAX:max;

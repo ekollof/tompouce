@@ -6,7 +6,7 @@ static void check_input_readiness(void) {
     while (terminal_poll(0)) (void)terminal_get();
     ncinput events[3]={{.id=NCKEY_RESIZE},{.id='z',.evtype=NCTYPE_RELEASE},
                       {.id='x',.evtype=NCTYPE_PRESS}};
-    assert(write(terminal_event_pipe[1],events,sizeof(events))==(ssize_t)sizeof(events));
+    for (int i=0;i<3;i++) assert(terminal_event_enqueue(&events[i])==0);
     /* Non-text events preceding queued text must not cancel a paste. */
     assert(terminal_poll(0));
     assert(terminal_get()=='x');

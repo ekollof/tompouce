@@ -746,8 +746,11 @@ static JSValue host_csound(JSContext *ctx, JSValueConst self, int argc, JSValueC
     csound_ok=p->profile.allow_csound;
 #ifdef HAVE_COLLAB
     /* The !HAVE_COLLAB stub reports every capability allowed, which would
-       skip this deny. The grant is slot 1: slot 0 is never gated. */
-    if (!csound_ok)
+       skip this deny. A room grant may override the remote profile only
+       while a remote body is actually part of the composite; outside a
+       room the profile stays authoritative. The grant is slot 1: slot 0
+       is never gated. */
+    if (!csound_ok && collab_remote_code())
         csound_ok=collab_capability_allowed(1,COLLAB_CAP_CSOUND,"csound");
 #endif
     if (!csound_ok) {

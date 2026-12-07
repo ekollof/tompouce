@@ -306,19 +306,16 @@ static void test_engine_resolution(void) {
         frames,energy,(unsigned long long)hash);
 }
 
-/* Remote authorship is the hap id. Slot 0 keeps Carla, LV2 and named
-   outputs. A remote slot loses all three, and preparation must not start
-   a worker for an LV2 sound the local slot can load. */
+/* Remote authorship is the hap id, but the capability gate arms only once
+   a remote body is part of the composite. Before that the program is local
+   code and keeps Carla, LV2 and named outputs. With a remote body present
+   the whole composite is gated, including shared slot 0; a remote slot
+   loses all three and preparation must not start a worker for an LV2 sound
+   the local slot can load. */
 static void test_remote_plugins(void) {
     cJSON *hap, *value;
     AudioEvent event, remote, local;
     assert(setenv("TOMPOUCE_OUTPUT_NAMES","speakers",1)==0);
-    hap=cJSON_Parse("{\"begin\":0,\"end\":1,\"value\":{\"id\":\"4/h\",\"note\":60,"
-        "\"s\":\"sawtooth\",\"carlaProject\":\"patch.carxp\",\"carlaTarget\":\"probe\","
-        "\"_out\":\"speakers\"}}");
-    assert(hap && js_audio_event(hap,0,1,&event));
-    assert(event.slot==4 && !event.carla_project[0] && event.out_target==0);
-    cJSON_Delete(hap);
     hap=cJSON_Parse("{\"begin\":0,\"end\":1,\"value\":{\"note\":60,\"s\":\"sawtooth\","
         "\"carlaProject\":\"patch.carxp\",\"carlaTarget\":\"probe\",\"_out\":\"speakers\"}}");
     assert(hap && js_audio_event(hap,0,1,&event));
@@ -328,6 +325,25 @@ static void test_remote_plugins(void) {
     value=cJSON_CreateObject();
     cJSON_AddStringToObject(value,"s","lv2:urn:tompouce:test:midi-synth");
     cJSON_AddNumberToObject(value,"gain",1);
+    memset(&local,0,sizeof(local));
+    dsp_params_init(&local.dsp); local.dsp.enabled=1;
+    local.freq=220; local.duration=.2; local.smp=-1; local.wt=-1; local.smp_speed=1;
+    if (js_audio_resolve_sample(&local,value))
+        assert(local.live_lv2>0);
+
+    /* One remote body arms the composite-wide gate. */
+    assert(collab_room_set_slot(1,"REMOTE1",7,1));
+    hap=cJSON_Parse("{\"begin\":0,\"end\":1,\"value\":{\"id\":\"4/h\",\"note\":60,"
+        "\"s\":\"sawtooth\",\"carlaProject\":\"patch.carxp\",\"carlaTarget\":\"probe\","
+        "\"_out\":\"speakers\"}}");
+    assert(hap && js_audio_event(hap,0,1,&event));
+    assert(event.slot==4 && !event.carla_project[0] && event.out_target==0);
+    cJSON_Delete(hap);
+    hap=cJSON_Parse("{\"begin\":0,\"end\":1,\"value\":{\"note\":60,\"s\":\"sawtooth\","
+        "\"carlaProject\":\"patch.carxp\",\"carlaTarget\":\"probe\",\"_out\":\"speakers\"}}");
+    assert(hap && js_audio_event(hap,0,1,&event));
+    assert(event.slot==0 && !event.carla_project[0] && event.out_target==0);
+    cJSON_Delete(hap);
     memset(&remote,0,sizeof(remote));
     dsp_params_init(&remote.dsp); remote.dsp.enabled=1;
     remote.slot=1; remote.freq=220; remote.duration=.2;
@@ -337,11 +353,10 @@ static void test_remote_plugins(void) {
     memset(&local,0,sizeof(local));
     dsp_params_init(&local.dsp); local.dsp.enabled=1;
     local.freq=220; local.duration=.2; local.smp=-1; local.wt=-1; local.smp_speed=1;
-    if (js_audio_resolve_sample(&local,value)) {
-        assert(local.live_lv2>0);
-        assert(remote.live_lv2==0);
-    }
+    assert(!js_audio_resolve_sample(&local,value));
+    assert(local.live_lv2==0 && local.smp<0);
     cJSON_Delete(value);
+    collab_room_reset();
     puts("remote LV2 and Carla stay unloaded");
 }
 

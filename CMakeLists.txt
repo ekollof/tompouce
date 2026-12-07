@@ -67,6 +67,8 @@ add_custom_target(embedded_web_assets DEPENDS ${web_asset_incs})
 # must not link the engine. Shares only the protocol codec sources.
 if(WITH_DIRECTOR)
     pkg_check_modules(LIBWEBSOCKETS REQUIRED IMPORTED_TARGET libwebsockets>=4.5.8)
+    option(TOMPOUCE_REQUIRE_LWS_NO_HTTP2
+        "Fail configure when libwebsockets was built with HTTP/2" OFF)
     include(CheckCSourceCompiles)
     # Use the full pkg-config flags, not just the imported target: outside
     # the default linker path (for example /usr/local/lib on OpenBSD) the
@@ -80,8 +82,26 @@ if(WITH_DIRECTOR)
         #endif
         int main(void) { return 0; }
     ]=] LIBWEBSOCKETS_NATIVE_TLS)
+    check_c_source_compiles([=[
+        #include <libwebsockets.h>
+        #ifdef LWS_WITH_HTTP2
+        #error public director builds must disable libwebsockets HTTP/2
+        #endif
+        int main(void) { return 0; }
+    ]=] LIBWEBSOCKETS_NO_HTTP2)
     unset(CMAKE_REQUIRED_INCLUDES)
     unset(CMAKE_REQUIRED_LIBRARIES)
+    if(NOT LIBWEBSOCKETS_NO_HTTP2)
+        if(TOMPOUCE_REQUIRE_LWS_NO_HTTP2)
+            message(FATAL_ERROR
+                "libwebsockets was built with HTTP/2; rebuild it with "
+                "-DLWS_WITH_HTTP2=OFF for the public director")
+        else()
+            message(WARNING
+                "libwebsockets has HTTP/2 enabled; the public director "
+                "build requires -DLWS_WITH_HTTP2=OFF")
+        endif()
+    endif()
     if(NOT LIBWEBSOCKETS_NATIVE_TLS)
         message(FATAL_ERROR "WITH_DIRECTOR needs libwebsockets with OpenSSL-compatible TLS support")
     endif()

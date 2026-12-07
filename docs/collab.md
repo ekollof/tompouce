@@ -309,7 +309,7 @@ The source list is Appendix B of `docs/multiplayer.md`.
 | V10 Debian container package names | open | Container image not built in this tree. |
 | V11 composite compile benchmark | open | `eval_compile_allowance_ms` remains the planned 350 ms; no benchmark recorded. |
 | V12 libsodium 1.0.20 floor | partial | Local libsodium is 1.0.22 and every used symbol compiles; the exact 1.0.20 boundary still needs a matrix build. |
-| V13 libwebsockets / cert reload | partial | libwebsockets 4.5.8 is installed and links; no HTTP/2 define was found locally. TLS certificate reload is implemented: `lws_tls_cert_updated()` runs on SIGHUP, `tests/test_director_tls` keeps a live session through the reload and verifies the new certificate on a fresh handshake. |
+| V13 libwebsockets / cert reload | open (HTTP/2); reload verified | libwebsockets 4.5.8 is installed, but `/usr/include/lws_config.h` defines `LWS_WITH_HTTP2`; `cmake -DTOMPOUCE_REQUIRE_LWS_NO_HTTP2=ON` fails as intended. The distro package therefore does not meet the public-director no-HTTP/2 requirement; rebuild lws with `-DLWS_WITH_HTTP2=OFF`. TLS certificate reload itself is implemented: `lws_tls_cert_updated()` runs on SIGHUP, `tests/test_director_tls` keeps a live session through the reload and verifies the new certificate on a fresh handshake. |
 | V14 relayd staging logs/headers/quota | open | `scripts/relayd-staging-check.py` is ready; the deployed staging `--quota` run still needs the staging URL/access. |
 | V15 QR licence/pinning | verified | `web-collab/package.json` pins `qrcode-generator` 2.0.4 (MIT); the committed `web-collab/dist/licenses.txt` carries the notice. |
 | V16 exact distro libcurl versions | partial | Local 8.23.0 only; distro matrix not run. |

@@ -1825,7 +1825,9 @@ green, docs updated. Milestones map to brief §19 phases.
       flag are still partial or open (device-backed latency, distro/
       container matrix, compile benchmark, libsodium/libwebsockets floor
       and live relayd access). V13 certificate reload is implemented and
-      covered by `director_tls`.
+      covered by `director_tls`; the installed libwebsockets 4.5.8 defines
+      `LWS_WITH_HTTP2`, so a no-HTTP/2 lws build is still required for the
+      public director. `-DTOMPOUCE_REQUIRE_LWS_NO_HTTP2=ON` enforces it.
 
 ## Code quality
 

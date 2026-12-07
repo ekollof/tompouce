@@ -215,7 +215,11 @@ Build dependencies (all platforms): a C11 compiler, CMake ≥ 3.20,
 pkg-config, ninja or make, a `xxd` binary on `PATH` (the embed step
 needs it), plus `libwebsockets ≥ 4.5.8` with OpenSSL-compatible TLS,
 `libsodium ≥ 1.0.20`, `libcjson` and CA certificates. CMake fails with a
-clear message when libwebsockets is too old or built against mbedTLS. Node
+clear message when libwebsockets is too old or built against mbedTLS. For
+the public director, build libwebsockets with `-DLWS_WITH_HTTP2=OFF` and
+configure Tompouce with `-DTOMPOUCE_REQUIRE_LWS_NO_HTTP2=ON`; the packaged
+build may enable HTTP/2 (check `lws_config.h` or the configure warning).
+Node
 ≥ 22 is only needed when the web pages change (`npm --prefix web-collab
 run build` regenerates the committed `web-collab/dist/`).
 
@@ -359,9 +363,10 @@ doas pkg_add cmake pkg-config libsodium cjson libwebsockets
 
 Caveat, verified just now: OpenBSD 8.0 ports ship libwebsockets 4.3.2,
 below the 4.5.8 floor, so the configure step will refuse. Build
-libwebsockets from a ≥ 4.5.8 release tarball into `/usr/local` (the
-§18.2 container note blesses the same fallback), then configure as
-above. Service supervision is the `rc.d` script specified in §18.1 of
+libwebsockets from a ≥ 4.5.8 release tarball with
+`-DLWS_WITH_HTTP2=OFF` into `/usr/local` (the §18.2 container note
+blesses the same fallback), then configure as above with
+`-DTOMPOUCE_REQUIRE_LWS_NO_HTTP2=ON`. Service supervision is the `rc.d` script specified in §18.1 of
 `multiplayer.md` (ships alongside; dedicated `_tompouce-director` user,
 state dir `/var/tompouce-director` mode 0700, `login.conf` caps instead
 of the systemd resource lines, `rc_reload=YES`; SIGHUP reloads config and

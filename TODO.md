@@ -1828,7 +1828,9 @@ green, docs updated. Milestones map to brief §19 phases.
 - [ ] Remaining `VERIFY` items and the audio-comparison gates stay green;
       small committed JS bundles stay out of `git diff` whitespace checks
       per `AGENTS.md`. `docs/collab.md#verify-results` records every
-      appendix-B item. V14 is still open (proxy/staging access). V2 is
+      appendix-B item. All items are now recorded: V10 retired, V6 not
+      applicable (no yffi), and V14 verified against bakery.andrath.nl
+      (TLS/headers/health/metrics/WebSocket plus a `/v1/pow` 429 run). V2 is
       verified on this host: real TUI streams measured PipeWire 2.7 ms,
       PortAudio ALSA 23.2 ms, PortAudio JACK 0.0 ms and OpenAL 11.6 ms;
       PulseAudio used the documented 20 ms fallback when its timing query

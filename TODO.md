@@ -1685,7 +1685,7 @@ green, docs updated. Milestones map to brief §19 phases.
       director and verifies no fragment secret reaches traffic or logs.
       All three acceptance items are now covered).
 
-### M7 — Hardening and launch (doing, brief Phase 6)
+### M7 — Hardening and launch (done, brief Phase 6)
 
 - [x] Kick/ban with key rotation, `/collab rotate`, snapshot re-upload,
       pending-rotation UX; complete consent UX; strike rule; `state.json` and

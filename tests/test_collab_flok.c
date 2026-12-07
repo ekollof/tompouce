@@ -4,6 +4,7 @@
    eval; this client must map the doc to slot 1, receive both, edit the
    doc and publish an eval back. */
 #include "collab_flok.h"
+#include "collab.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,6 +63,17 @@ int main(void) {
     assert(collab_flok_text_for_slot(1,&text,&len,err,sizeof(err)));
     assert(text && len==8 && !strcmp(text,"note(60)"));
     free(text);
+    /* The engine path rebuilds collab_room with remote=1 slots and stages
+       through the remote-profile composite. */
+    if (!collab_flok_engine_apply(err,sizeof(err))) {
+        fprintf(stderr,"flok engine apply failed: %s\n",err);
+        collab_flok_disconnect();
+        return 1;
+    }
+    assert(!collab_joined());
+    assert(collab_remote_code());
+    assert(collab_room_slot_body(1) &&
+        strstr(collab_room_slot_body(1),"note(60)"));
     if (!collab_flok_apply_local(1,0,0,"s(\"bd\") ",err,sizeof(err))) {
         fprintf(stderr,"flok edit failed: %s\n",err);
         collab_flok_disconnect();

@@ -19,6 +19,7 @@
 #include "songfile.h"
 #ifdef HAVE_COLLAB
 #include "collab.h"
+#include "collab_flok.h"
 #include "collab_proto.h"
 #include "clipboard.h"
 #include <pthread.h>
@@ -4608,6 +4609,12 @@ static CollabCap collab_consent_cap;
 static char collab_consent_prompt_room[640];
 static char collab_consent_target[256];
 static char collab_consent_detail[512];
+static int collab_flok_prompt_active;
+static int collab_flok_active;
+static int collab_flok_dirty;
+static char collab_flok_url[512];
+static char collab_flok_session[129];
+static char collab_flok_detail[512];
 static void collab_code_prompt_cancel(void) {
     if (!collab_code_prompt_active) return;
     collab_code_prompt_active=0;
@@ -5260,6 +5267,8 @@ static const char *input_footer_hint(void) {
         return "Join this room? y/Enter = yes, n/Esc = no";
     if (collab_consent_prompt_active)
         return "Y allow for this room, n/Esc deny";
+    if (collab_flok_prompt_active)
+        return "Y connect to Flok, n/Esc cancel";
 #endif
     if (input_mode==2)
         return "Enter runs command. Tab/Shift+Tab complete. Esc cancels.";
@@ -5280,6 +5289,8 @@ static void draw_input(void) {
         snprintf(buf,sizeof(buf),"%s",collab_join_detail);
     else if (collab_consent_prompt_active)
         snprintf(buf,sizeof(buf),"%s",collab_consent_detail);
+    else if (collab_flok_prompt_active)
+        snprintf(buf,sizeof(buf),"%s",collab_flok_detail);
     else if (input_mode==4) {
         char stars[CL_PASS_LEN+1];
         int n=input_len<CL_PASS_LEN?input_len:CL_PASS_LEN;
@@ -6014,8 +6025,8 @@ static void collab_consent_poll(void) {
         return;
     }
     if (collab_invite_display[0] || collab_join_prompt_active ||
-        input_mode || file_mode || search_mode || collab_picker_mode ||
-        show_viz)
+        collab_flok_prompt_active || input_mode || file_mode || search_mode ||
+        collab_picker_mode || show_viz)
         return;
     if (!collab_consent_pending_get(&cap,room,sizeof(room),target,
             sizeof(target)))
@@ -6066,6 +6077,130 @@ static void collab_consent_answer(int allow) {
     collab_consent_detail[0]=0;
     collab_consent_target[0]=0;
     collab_consent_prompt_room[0]=0;
+}
+
+static void collab_flok_slot_cb(int slot, const char *doc_id,
+    const char *text, size_t len, void *user) {
+    (void)slot; (void)doc_id; (void)text; (void)len; (void)user;
+    collab_flok_dirty=1;
+}
+static void collab_flok_eval_cb(int slot, const char *doc_id,
+    const char *body, size_t len, int from, int to, void *user) {
+    (void)doc_id; (void)body; (void)len; (void)from; (void)to; (void)user;
+    collab_flok_dirty=1;
+    log_console("Flok: eval received for slot %d",slot);
+    snprintf(status_msg,sizeof(status_msg),"Flok: eval on slot %d",slot);
+}
+static void collab_flok_stop(int restore) {
+    if (!collab_flok_active && !collab_flok_connected()) {
+        log_console("Flok: not connected");
+        return;
+    }
+    collab_flok_disconnect();
+    collab_flok_active=0;
+    collab_flok_dirty=0;
+    collab_flok_url[0]=0;
+    collab_flok_session[0]=0;
+    collab_room_reset();
+    log_console("Flok: disconnected");
+    snprintf(status_msg,sizeof(status_msg),"Flok: disconnected");
+    if (restore && !collab_joined()) {
+        (void)do_evaluate();
+        log_console("Flok: local editor restored");
+    }
+}
+static void collab_flok_prompt_start(const char *url, const char *session) {
+    if (collab_joined()) {
+        log_console("Flok: leave the Tompouce room first");
+        return;
+    }
+    if (collab_flok_active) {
+        log_console("Flok: already connected; /collab flok off");
+        return;
+    }
+    if (!url || !url[0] || strlen(url)>=sizeof(collab_flok_url) ||
+        !session || !session[0] ||
+        strlen(session)>=sizeof(collab_flok_session)) {
+        log_console("usage: /collab flok <ws-url> <session>|off");
+        return;
+    }
+    snprintf(collab_flok_url,sizeof(collab_flok_url),"%s",url);
+    snprintf(collab_flok_session,sizeof(collab_flok_session),"%s",session);
+    snprintf(collab_flok_detail,sizeof(collab_flok_detail),
+        "Flok session '%s' at %s is public to anyone with the name. "
+        "Bridged docs are untrusted and run under the remote profile. "
+        "Y connect / n cancel",session,url);
+    collab_flok_prompt_active=1;
+    snprintf(status_msg,sizeof(status_msg),
+        "Flok warning: Y connect / n cancel");
+}
+static void collab_flok_answer(int connect) {
+    char err[256]="";
+    collab_flok_prompt_active=0;
+    if (!connect) {
+        log_console("Flok: cancelled");
+        snprintf(status_msg,sizeof(status_msg),"Flok: cancelled");
+        return;
+    }
+    collab_flok_set_callbacks(collab_flok_slot_cb,collab_flok_eval_cb,NULL);
+    if (!collab_flok_connect(collab_flok_url,collab_flok_session,err,
+            sizeof(err))) {
+        log_console("Flok: connect failed: %s",err[0]?err:"no reason");
+        snprintf(status_msg,sizeof(status_msg),"Flok: connect failed");
+        return;
+    }
+    collab_flok_active=1;
+    collab_flok_dirty=1;
+    log_console("Flok: connected to %s/%s",collab_flok_url,
+        collab_flok_session);
+    snprintf(status_msg,sizeof(status_msg),"Flok: connected");
+}
+static void collab_flok_poll_ui(void) {
+    CollabFlokDoc docs[COLLAB_FLOK_SLOTS];
+    char err[256]="";
+    int n, i;
+    if (!collab_flok_active) return;
+    /* A Tompouce room join disconnects the bridge; never touch the room
+       slot table in that transition. */
+    if (!collab_flok_connected()) {
+        collab_flok_active=0;
+        collab_flok_dirty=0;
+        log_console("Flok: bridge disconnected");
+        return;
+    }
+    n=collab_flok_poll(0,err,sizeof(err));
+    if (n<0) {
+        log_console("Flok: %s",err[0]?err:"transport failed");
+        collab_flok_disconnect();
+        collab_flok_active=0;
+        collab_flok_dirty=0;
+        return;
+    }
+    if (n>0) collab_flok_dirty=1;
+    if (!collab_flok_dirty) return;
+    n=collab_flok_docs(docs,COLLAB_FLOK_SLOTS);
+    if (n<=0) return; /* wait for the first synced strudel doc */
+    collab_flok_dirty=0;
+    if (!collab_flok_engine_apply(err,sizeof(err))) {
+        log_console("Flok: apply failed: %s",err[0]?err:"no reason");
+        snprintf(status_msg,sizeof(status_msg),"Flok: apply failed");
+        return;
+    }
+    log_console("Flok: applied %d doc(s) under the remote profile",n);
+    snprintf(status_msg,sizeof(status_msg),
+        "Flok: applied %d doc(s) (remote profile)",n);
+    {
+        int denied=0;
+        for (i=0;i<n;i++) {
+            const char *slot_err=collab_room_slot_error(docs[i].slot);
+            if (!slot_err || !slot_err[0]) continue;
+            log_console("Flok: slot %d: %s",docs[i].slot,slot_err);
+            if (strstr(slot_err,"local modules are disabled")) denied=1;
+        }
+        if (denied)
+            snprintf(status_msg,sizeof(status_msg),
+                "Flok: remote profile denied local module");
+    }
 }
 
 /* Join a public room from the last room fetch. The picker and the
@@ -6193,7 +6328,7 @@ static void collab_command(char *save) {
     char *sub=strtok_r(NULL," \t",&save);
     char err[256]="";
     if (!sub) {
-        log_console("usage: /collab status|scan [node]|join <link>|join-code <host[:port]> <code>|host [--local] [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|share|unshare|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate|save <path>");
+        log_console("usage: /collab status|scan [node]|join <link>|join-code <host[:port]> <code>|host [--local] [name]|flok <ws-url> <session>|off|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|share|unshare|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate|save <path>");
         return;
     }
     if (!strcmp(sub,"save")) {
@@ -6223,6 +6358,22 @@ static void collab_command(char *save) {
     }
     if (!strcmp(sub,"status")) {
         collab_status_console();
+        return;
+    }
+    if (!strcmp(sub,"flok")) {
+        char *url=strtok_r(NULL," \t",&save);
+        char *session=strtok_r(NULL," \t",&save);
+        char *extra=strtok_r(NULL," \t",&save);
+        if (!url || (!strcmp(url,"off") && (session || extra)) ||
+            (strcmp(url,"off") && (!session || extra))) {
+            log_console("usage: /collab flok <ws-url> <session>|off");
+            return;
+        }
+        if (!strcmp(url,"off")) {
+            collab_flok_stop(1);
+            return;
+        }
+        collab_flok_prompt_start(url,session);
         return;
     }
     if (!strcmp(sub,"scan")) {
@@ -6907,7 +7058,7 @@ static void collab_command(char *save) {
         else log_console("lock failed: %s",err[0]?err:"no reason");
         return;
     }
-    log_console("usage: /collab status|scan [node]|join <link>|join-code <host[:port]> <code>|host [--local] [name]|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|share|unshare|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
+    log_console("usage: /collab status|scan [node]|join <link>|join-code <host[:port]> <code>|host [--local] [name]|flok <ws-url> <session>|off|kick <id|nick>|ban <id|nick>|leave|reconnect|allow|deny|share|unshare|tempo|latency|solos|grant|invite|join-invite|slot|quantum|lock|rotate");
 }
 #endif
 
@@ -7633,6 +7784,7 @@ void tui_run(void) {
         collab_code_finish();
         collab_editor_sync();
         collab_consent_poll();
+        collab_flok_poll_ui();
 #endif
         char *res = ai_poll_result();
         if (res) {
@@ -7943,6 +8095,17 @@ void tui_run(void) {
             else
                 snprintf(status_msg,sizeof(status_msg),
                     "remote capability: Y allow / n deny");
+            continue;
+        }
+        if (collab_flok_prompt_active) {
+            if (ch==2100) read_mouse();
+            else if (ch=='Y')
+                collab_flok_answer(1);
+            else if (ch=='n' || ch=='N' || ch==27 || ch==3)
+                collab_flok_answer(0);
+            else
+                snprintf(status_msg,sizeof(status_msg),
+                    "Flok warning: Y connect / n cancel");
             continue;
         }
 #endif

@@ -1,4 +1,5 @@
 #include "collab.h"
+#include "collab_flok.h"
 #include "collab_clock.h"
 #include "collab_crypto.h"
 #include "collab_doc.h"
@@ -655,6 +656,9 @@ done:
 int collab_connect(const CollabConfig *cfg, char *err, size_t errlen) {
     CollabTransport *ct;
     char fail[256]="";
+    /* A Tompouce room owns collab_room and the remote profile; a Flok
+       bridge cannot coexist with it. */
+    collab_flok_disconnect();
     if (!cfg || !cfg->url[0] ||
         strnlen(cfg->url,sizeof(cfg->url))==sizeof(cfg->url) ||
         strnlen(cfg->nick_override,sizeof(cfg->nick_override))==

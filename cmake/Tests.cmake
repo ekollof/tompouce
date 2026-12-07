@@ -76,6 +76,12 @@ if(WITH_COLLAB)
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 60
         SKIP_RETURN_CODE 77
         ENVIRONMENT "TOMPOUCE_FLOK_BINARY=$<TARGET_FILE:test_collab_flok>")
+    add_test(NAME collab_flok_tui COMMAND "${Python3_EXECUTABLE}"
+        tests/test_collab_flok_tui.py)
+    set_tests_properties(collab_flok_tui PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 60
+        SKIP_RETURN_CODE 77
+        ENVIRONMENT "TOMPOUCE_TEST_BINARY=$<TARGET_FILE:tompouce>")
     add_test(NAME collab_lan_tmux_qa_script COMMAND "${Python3_EXECUTABLE}"
         tests/test_collab_lan_tmux_qa.py)
     set_tests_properties(collab_lan_tmux_qa_script PROPERTIES

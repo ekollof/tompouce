@@ -50,6 +50,12 @@ Status meanings:
 | T34 | Weak randomness | libsodium `randombytes_buf` throughout; `test_collab_crypto` key/IV uniqueness and `test_collab_loopback` nonce generation. Browser code refuses missing `crypto.getRandomValues`. | Covered for the C paths; browser primitive depends on the platform. |
 | T35 | Nick spoofing | `test_collab_flow` checks signed renames and verifies that matching roster names select fingerprints derived from each member's key. `join_code_tui` opens the F7 roster with two identical nicks and asserts two distinct rendered fingerprints. `test_director_lobby_nicks` checks lobby nick visibility. | Covered for the roster label behavior. Names remain cosmetic. |
 
+The optional Flok bridge is a separate trust boundary: Flok has no auth
+or E2E, so anything bridged is visible to the Flok server and anyone with
+the session name. `/collab flok` warns before connecting and every bridged
+doc is staged with `remote=1`, so the remote-profile gates apply. This is
+documented in §16.2 and is outside the E2E room guarantee.
+
 ## Remaining review work
 
 - Add a director build under ASan/UBSan and run the frame-level harness.

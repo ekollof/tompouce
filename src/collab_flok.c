@@ -4,6 +4,7 @@
    the host callbacks. No director and no Tompouce room key are involved:
    Flok has no auth or E2E, so every bridged document is untrusted. */
 #include "collab_flok.h"
+#include "collab.h"
 #include "collab_doc.h"
 #include "collab_transport.h"
 #include "common.h"
@@ -515,6 +516,39 @@ int collab_flok_apply_local(int slot, size_t a_byte, size_t b_byte,
     ok=cf_send_update(update,len,err,errlen);
     free(update);
     return ok;
+}
+static unsigned cf_engine_seq;
+int collab_flok_engine_apply(char *err, size_t errlen) {
+    CollabFlokDoc docs[COLLAB_FLOK_SLOTS];
+    int n, i;
+    if (collab_joined()) {
+        cf_fail(err,errlen,"flok: leave the Tompouce room first");
+        return 0;
+    }
+    n=collab_flok_docs(docs,COLLAB_FLOK_SLOTS);
+    collab_room_reset();
+    if (n<=0) {
+        if (!collab_room_set_slot(1,"silence",7,1)) {
+            cf_fail(err,errlen,"flok: cannot stage silence");
+            return 0;
+        }
+    } else {
+        for (i=0;i<n;i++) {
+            char *text=NULL;
+            size_t len=0;
+            if (!collab_flok_text_for_slot(docs[i].slot,&text,&len,err,
+                    errlen))
+                return 0;
+            if (!collab_room_set_slot(docs[i].slot,text,len,1)) {
+                free(text);
+                cf_fail(err,errlen,"flok: cannot set slot");
+                return 0;
+            }
+            free(text);
+        }
+    }
+    if (!collab_room_apply(0,++cf_engine_seq,err,errlen)) return 0;
+    return 1;
 }
 int collab_flok_publish_eval(int slot, const char *body, int from, int to,
     char *err, size_t errlen) {

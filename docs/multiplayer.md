@@ -1889,6 +1889,7 @@ row is under `/collab` unless the row says otherwise.
 | `/collab invite <editor\|listener> [max_uses] [ttl_seconds] [--link] [--qr] [--code]` | Mint an invite (owner only). Default: single-use editor, 24 hours. `--link` prints the invite URL; `--qr` renders it as a terminal QR code; `--code` mints a short code and passphrase (shown in the invite view) for `/collab join-code`. |
 | `/collab join-code <host[:port]> <code>` | Redeem a LAN short join code: fetch the wrapped invite, prompt for the passphrase without echo, unwrap locally and join. Plaintext LAN transport; the code and passphrase are separate channels. |
 | `/collab scan [node]` | Interactive LAN picker over discovered nodes and their public rooms (Up/Down/PgUp/PgDn, Enter, Esc). A numeric node keeps the scriptable room-fetch path for `/collab join <room-index>`. Private rooms refuse without an invite. |
+| `/collab flok <ws-url> <session>` / `/collab flok off` | Client-side Flok bridge (§16.2). Shows the public-session warning, then maps `target: strudel` docs to slots 1–15 and stages them through the forced remote profile. `/collab flok off` disconnects and re-evaluates the local editor. Flok has no auth or E2E; each side keeps its own clock. |
 | Web owner console `/o/<room>#…` | Create and revoke invites or lock the room with the owner key. These management actions are not TUI subcommands. |
 | `/collab rotate` | Rotate the room key now (owner only, §14.6). |
 | `/collab slot new <name>` | Create a slot you own and focus it. |
@@ -2831,19 +2832,27 @@ eval-message validation against the session topic) and is covered by
 drives sync, maps each `strudel` doc to slots 1..15 and publishes local
 edits/evals; `tests/test_collab_flok.py` and
 `tests/test_collab_flok_real.py` cover it against a minimal server and the
-published `flok-server` 1.3.0 plus a browser-side peer. The TUI entry
-point, engine wiring, public-session warning and always-on remote profile
-remain.
+published `flok-server` 1.3.0 plus a browser-side peer.
 
-The bridge CTest uses the test-only `ws` package (`npm ci
---ignore-scripts` under `js/`). The real-server check skips unless
-`flok-server` is available:
+The TUI entry point is `/collab flok <ws-url> <session>`. It first shows
+the public-session warning (`Flok sessions are public to anyone with the
+name`), then stages every mapped doc through `collab_room_apply()` with
+`remote=1` slots, so the always-on remote profile and capability gates
+apply. `/collab flok off` disconnects and re-evaluates the local editor.
+`tests/test_collab_flok_tui.py` drives this path against a real
+`flok-server`, including a denied `local:` import. Flok still has no shared
+clock; each side keeps its own. The bridge CTest uses the test-only `ws`
+package (`npm ci --ignore-scripts` under `js/`). The real-server check
+skips unless `flok-server` is available:
 
 ```sh
 npm install --prefix /tmp/flok flok-server@1.3.0
 TOMPOUCE_FLOK_SERVER=/tmp/flok/node_modules/.bin/flok-server \
     TOMPOUCE_FLOK_BINARY=build/tests/test_collab_flok \
     python3 tests/test_collab_flok_real.py
+TOMPOUCE_FLOK_SERVER=/tmp/flok/node_modules/.bin/flok-server \
+    TOMPOUCE_TEST_BINARY=build/tompouce \
+    python3 tests/test_collab_flok_tui.py
 ```
 
 ## 17. Testing strategy

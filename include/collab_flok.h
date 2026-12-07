@@ -55,4 +55,8 @@ int collab_flok_apply_local(int slot, size_t a_byte, size_t b_byte,
 /* Publish a Flok eval for a mapped slot (mode "web"). */
 int collab_flok_publish_eval(int slot, const char *body, int from, int to,
     char *err, size_t errlen);
+/* Rebuild the local composite from all mapped strudel docs and stage it
+   through collab_room_apply(). Every slot is remote=1, so the remote
+   profile and capability gates apply. Refused while joined to a room. */
+int collab_flok_engine_apply(char *err, size_t errlen);
 #endif

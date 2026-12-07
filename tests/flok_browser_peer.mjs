@@ -19,6 +19,7 @@ if (!base || !readyFile || !resultFile) {
 }
 const session = 'flok-bridge-test';
 const topic = `session:${session}:target:strudel:eval`;
+const evalDelay = Number(process.env.FLOK_PEER_EVAL_DELAY_MS ?? 2500);
 const doc = new Y.Doc();
 const docSocket = new WebSocket(`${base}/doc/${session}`);
 docSocket.binaryType = 'arraybuffer';
@@ -49,7 +50,7 @@ function ready() {
       docId:'doc-1',body:'note(62)',user:'flok-user',mode:'web',
       from:0,to:4,
     }}}));
-  },2500);
+  },evalDelay);
 }
 function sendBinary(socket, encoder) {
   if (socket.readyState === WebSocket.OPEN)
@@ -79,6 +80,11 @@ docSocket.on('open',() => {
     doc.transact(() => {
       doc.getMap('targets').set('doc-1','strudel');
       doc.getText('text:doc-1').insert(0,'note(60)');
+      if (process.env.FLOK_PEER_LOCAL_IMPORT === '1') {
+        doc.getMap('targets').set('doc-2','strudel');
+        doc.getText('text:doc-2').insert(0,
+          "import { x } from 'local:evil.js'\nnote(62)");
+      }
     });
     docSeeded = true;
     ready();

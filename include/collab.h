@@ -90,11 +90,23 @@ void collab_capability_set_test(int allow_remote);
    nonzero on success. */
 int collab_allow(CollabCap cap, const char *room, const char *target);
 int collab_deny(CollabCap cap, const char *room, const char *target);
+/* Ask for consent when remote code first reaches a denied capability.
+   Non-blocking and safe from generator/worker threads; the TUI polls the
+   pending request and asks the user. Returns 1 when a new request was
+   queued. Denied targets are not re-asked in this process. */
+int collab_consent_request(CollabCap cap, const char *target);
+int collab_consent_pending_get(CollabCap *cap, char *room, size_t roomcap,
+    char *target, size_t targetcap);
+void collab_consent_pending_clear(void);
 /* Re-reads collab.json into the in-memory allowlist (persistence check). */
 void collab_consent_reload(void);
-/* Current room tag for consent scoping (connected URL, else ""). Consent
-   never applies without a room. */
+/* Current room URL (connected URL, else ""). */
 const char *collab_room_tag(void);
+/* Consent scope: director URL plus the joined room id, so a grant for one
+   room never carries into another room on the same director. Returns 0
+   (and an empty buffer) when the room id is not known. Legacy URL-only
+   grants intentionally do not match. */
+int collab_consent_room(char *buf, size_t cap);
 /* 1 when any loaded room slot is remote. samples() consent applies only
    then; no room, or an all-local room, keeps the ordinary fetch path. */
 int collab_remote_code(void);
@@ -511,8 +523,20 @@ static inline int collab_deny(CollabCap cap, const char *room,
     const char *target) {
     (void)cap; (void)room; (void)target; return 0;
 }
+static inline int collab_consent_request(CollabCap cap, const char *target) {
+    (void)cap; (void)target; return 0;
+}
+static inline int collab_consent_pending_get(CollabCap *cap, char *room,
+    size_t roomcap, char *target, size_t targetcap) {
+    (void)cap; (void)room; (void)roomcap; (void)target; (void)targetcap;
+    return 0;
+}
+static inline void collab_consent_pending_clear(void) {}
 static inline void collab_consent_reload(void) {}
 static inline const char *collab_room_tag(void) { return ""; }
+static inline int collab_consent_room(char *buf, size_t cap) {
+    (void)cap; if (buf && cap) buf[0]=0; return 0;
+}
 static inline int collab_remote_code(void) { return 0; }
 static inline int collab_hydra_source(char *out, size_t cap) {
     (void)out; (void)cap; return 0;

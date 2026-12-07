@@ -3630,6 +3630,9 @@ int main(void) {
         int n=drain_tagged(keys,64);
         (void)n;
     }
+    /* Earlier sample hooks may have queued a prompt; the MIDI gate gets
+       its own request after this clear. */
+    collab_consent_pending_clear();
     {
         char *json=NULL, *b64=NULL;
         uint8_t *enc=NULL, nonce[24];
@@ -3678,13 +3681,48 @@ int main(void) {
             fprintf(stderr,"midi without consent: %d hits\n",midi_hits);
         CHECK(!midi_hits,"midi denied without consent");
     }
-    CHECK(collab_allow(COLLAB_CAP_MIDI_OUT,collab_room_tag(),"hw:1,0"),
-        "midi allow");
+    /* The denied generator event queues one interactive consent request;
+       a denied answer suppresses repeats for this process, and an allow
+       removes the refusal. */
+    {
+        CollabCap cap;
+        char room[640], target[256], scoped[640], legacy[640];
+        CHECK(collab_consent_room(scoped,sizeof(scoped)),
+            "consent room key");
+        snprintf(legacy,sizeof(legacy),"%s",collab_room_tag());
+        collab_consent_pending_clear();
+        CHECK(collab_consent_request(COLLAB_CAP_MIDI_OUT,"hw:1,0"),
+            "midi consent request queued");
+        CHECK(collab_consent_pending_get(&cap,room,sizeof(room),target,
+            sizeof(target)),"midi consent pending");
+        CHECK(cap==COLLAB_CAP_MIDI_OUT &&
+            !strcmp(room,scoped) && !strcmp(target,"hw:1,0"),
+            "midi consent detail");
+        collab_consent_pending_clear();
+        CHECK(collab_deny(COLLAB_CAP_MIDI_OUT,scoped,"hw:1,0"),
+            "deny records refusal");
+        CHECK(!collab_consent_request(COLLAB_CAP_MIDI_OUT,"hw:1,0"),
+            "denied target is not re-asked");
+        /* A grant saved by an older build is URL-only. It must not carry
+           into the room now that consent is keyed by URL and room id. */
+        CHECK(collab_allow(COLLAB_CAP_MIDI_OUT,legacy,"hw:1,0"),
+            "legacy URL grant saved");
+        CHECK(!collab_capability_allowed(1,COLLAB_CAP_MIDI_OUT,"hw:1,0"),
+            "legacy URL grant ignored");
+    }
+    {
+        char scoped[640];
+        CHECK(collab_consent_room(scoped,sizeof(scoped)),
+            "consent room key");
+        CHECK(collab_allow(COLLAB_CAP_MIDI_OUT,scoped,"hw:1,0"),
+            "midi allow");
+    }
+    CHECK(!collab_consent_request(COLLAB_CAP_MIDI_OUT,"hw:1,0"),
+        "allowed target is not re-asked");
     {
         int allowed=collab_capability_allowed(1,COLLAB_CAP_MIDI_OUT,
             "hw:1,0");
-        fprintf(stderr,"flow: direct gate check=%d room='%s'\n",allowed,
-            collab_room_tag());
+        fprintf(stderr,"flow: direct gate check=%d\n",allowed);
         CHECK(allowed,"gate honors allow");
     }
     {
@@ -3742,8 +3780,13 @@ int main(void) {
         }
         CHECK(midi_hits,"midi allowed with consent");
     }
-    CHECK(collab_deny(COLLAB_CAP_MIDI_OUT,collab_room_tag(),"hw:1,0"),
-        "midi deny");
+    {
+        char scoped[640];
+        CHECK(collab_consent_room(scoped,sizeof(scoped)),
+            "consent room key");
+        CHECK(collab_deny(COLLAB_CAP_MIDI_OUT,scoped,"hw:1,0"),
+            "midi deny");
+    }
     /* Roster attribution: authors tracked per slot from verified evals. */
     CHECK(collab_slot_owner(0)==1,"alice owns slot 0");
     CHECK(collab_slot_owner(1)==2,"bob owns slot 1");

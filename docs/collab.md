@@ -69,6 +69,17 @@ unknown or dead codes with an indistinguishable decoy. The browser join
 page (`/j/<room>` without a fragment) uses the same wrapped-blob endpoint,
 with KDF limits enforced in the browser and local unwrapping.
 
+**Remote capabilities.** The first time remote room code asks for something
+your client has not allowed — OSC or MIDI output, an LV2/Carla plugin, a
+sample download host, Csound, or remote Hydra rendering — the status area
+names the exact target and asks `Y` to allow it for the room or
+`n`/Esc to deny it for the rest of the session. While the room contains
+remote code these checks cover every event, including your own slot, because
+a remote transform can reach any hap. The triggering note or fetch is
+dropped; later events use the answer. `/collab allow` and `/collab deny`
+remain available, and grants persist in `collab.json` keyed by director and
+room id; joining another room at the same director asks again.
+
 **Share an imported sound.** In a room, `/collab share <sound>` opts that
 imported sound group into sealed user-sound sharing for the current room;
 `/collab unshare <sound>` removes it. The client uploads each slot as

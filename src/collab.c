@@ -37,6 +37,12 @@
 #define NICK_COLS_MAX 24
 /* collab.json access mirrors section 18.3: XDG_CONFIG_HOME or ~/.config. */
 #define COLLAB_JSON_BYTES_MAX 65536
+#define COLLAB_ALLOW_ROOMS_MAX 16
+#define COLLAB_ALLOW_TARGETS_MAX 16
+/* Consent is scoped by director URL + room id. collab_url is 512 bytes
+   and the room id is 26, so 640 covers the joined key. */
+#define COLLAB_ALLOW_ROOM_MAX 640
+#define COLLAB_ALLOW_TARGET_MAX 256
 static CollabState collab_current_state=COLLAB_IDLE;
 static CollabTransport *collab_transport=NULL;
 static char collab_url[512]="";
@@ -234,7 +240,10 @@ void collab_capability_set_test(int allow_remote) {
 }
 int collab_capability_allowed(uint16_t slot, CollabCap cap,
     const char *target) {
-    if (slot==0) return 1;
+    /* A composite with no remote body is entirely local code. Once any
+       remote body is present, global transforms can touch every hap and
+       a remote hap can forge a smaller id, so every event slot is gated. */
+    (void)slot;
     switch (cap) {
     case COLLAB_CAP_OSC:
     case COLLAB_CAP_MIDI_OUT:
@@ -246,11 +255,17 @@ int collab_capability_allowed(uint16_t slot, CollabCap cap,
     default:
         return 0;
     }
+    if (!collab_remote_code()) return 1;
     if (collab_test_allow_remote) return 1;
-    /* Consent is room-scoped with exact targets; a missing target or room
-       never matches. Call sites must pass the real target. */
+    /* Consent is scoped by director URL and room id with exact targets; a
+       missing target or room never matches. Call sites must pass the real
+       target. Legacy URL-only grants intentionally do not match. */
     if (!target || !target[0]) return 0;
-    return collab_consent_has(cap,collab_room_tag(),target);
+    {
+        char room[COLLAB_ALLOW_ROOM_MAX+1];
+        if (!collab_consent_room(room,sizeof(room))) return 0;
+        return collab_consent_has(cap,room,target);
+    }
 }
 /* --- generated default (section 18.3): adjective-noun, one CSPRNG byte
    per word masked to 7 bits over embedded 128-entry lists. --- */
@@ -309,6 +324,8 @@ static int nick_random_bytes(uint8_t *out, size_t len) {
 static int collab_json_path(char *buf, size_t cap);
 static int collab_config_dir(char *buf, size_t cap);
 static char *collab_read_file(const char *path, size_t *outlen);
+static void collab_consent_load(void);
+static int collab_consent_loaded=0;
 /* Atomic save of a collab.json root (0600, tmp+rename). Consumes root. */
 static int collab_json_write(cJSON *root) {
     char path[1100], dir[1024], tmp[1120];
@@ -544,6 +561,7 @@ int collab_nick_set(const char *name, char *err, size_t errlen) {
 static void collab_session_reset(void);
 static void collab_fail(char *err, size_t errlen, const char *what);
 void collab_disconnect(void) {
+    collab_consent_pending_clear();
     ctr_close(collab_transport);
     collab_transport=NULL;
     collab_url[0]=0;
@@ -654,6 +672,9 @@ int collab_connect(const CollabConfig *cfg, char *err, size_t errlen) {
         if (err && errlen>0) snprintf(err,errlen,"collab: bad config");
         return 0;
     }
+    /* Persisted grants must be in place before room code reaches a gate;
+       the gate paths themselves never touch the filesystem. */
+    if (!collab_consent_loaded) collab_consent_load();
     collab_disconnect();
     collab_current_state=COLLAB_CONNECTING;
     if (!ccr_init()) {
@@ -714,10 +735,6 @@ int collab_connect(const CollabConfig *cfg, char *err, size_t errlen) {
 }
 /* Per capability, room-scoped exact-target allows. Bounded static tables:
    consent is checked per event on the generator, so no allocation there. */
-#define COLLAB_ALLOW_ROOMS_MAX 16
-#define COLLAB_ALLOW_TARGETS_MAX 16
-#define COLLAB_ALLOW_ROOM_MAX 128
-#define COLLAB_ALLOW_TARGET_MAX 256
 typedef struct {
     char room[COLLAB_ALLOW_ROOM_MAX+1];
     char targets[COLLAB_ALLOW_TARGETS_MAX][COLLAB_ALLOW_TARGET_MAX+1];
@@ -729,6 +746,23 @@ static CollabAllowRoom collab_allow_lv2[COLLAB_ALLOW_ROOMS_MAX];
 static CollabAllowRoom collab_allow_samples[COLLAB_ALLOW_ROOMS_MAX];
 static CollabAllowRoom collab_allow_csound[COLLAB_ALLOW_ROOMS_MAX];
 static CollabAllowRoom collab_allow_hydra[COLLAB_ALLOW_ROOMS_MAX];
+/* Session refusals: a prompt answered "no" is not repeated for the same
+   room, capability and target until the process restarts. Grants remain
+   the persisted decision; a refusal only suppresses the prompt. */
+static CollabAllowRoom collab_refuse_osc[COLLAB_ALLOW_ROOMS_MAX];
+static CollabAllowRoom collab_refuse_midi[COLLAB_ALLOW_ROOMS_MAX];
+static CollabAllowRoom collab_refuse_lv2[COLLAB_ALLOW_ROOMS_MAX];
+static CollabAllowRoom collab_refuse_samples[COLLAB_ALLOW_ROOMS_MAX];
+static CollabAllowRoom collab_refuse_csound[COLLAB_ALLOW_ROOMS_MAX];
+static CollabAllowRoom collab_refuse_hydra[COLLAB_ALLOW_ROOMS_MAX];
+typedef struct {
+    int active;
+    CollabCap cap;
+    char room[COLLAB_ALLOW_ROOM_MAX+1];
+    char target[COLLAB_ALLOW_TARGET_MAX+1];
+} CollabConsentPending;
+static pthread_mutex_t collab_consent_pending_mu=PTHREAD_MUTEX_INITIALIZER;
+static CollabConsentPending collab_consent_pending;
 static const CollabCap collab_stored_caps[]={
     COLLAB_CAP_OSC,COLLAB_CAP_MIDI_OUT,COLLAB_CAP_LV2,
     COLLAB_CAP_SAMPLES,COLLAB_CAP_CSOUND,COLLAB_CAP_HYDRA
@@ -745,7 +779,6 @@ static char collab_shared_room[640];
 static int collab_join_confirm=1;
 static char collab_join_hosts[COLLAB_JOIN_HOSTS_MAX][COLLAB_JOIN_HOST_MAX+1];
 static int collab_join_host_count;
-static int collab_consent_loaded=0;
 static const char *collab_cap_key(CollabCap cap) {
     switch (cap) {
     case COLLAB_CAP_OSC: return "osc";
@@ -768,6 +801,17 @@ static CollabAllowRoom *collab_allow_table(CollabCap cap) {
     }
     return NULL;
 }
+static CollabAllowRoom *collab_refuse_table(CollabCap cap) {
+    switch (cap) {
+    case COLLAB_CAP_OSC: return collab_refuse_osc;
+    case COLLAB_CAP_MIDI_OUT: return collab_refuse_midi;
+    case COLLAB_CAP_LV2: return collab_refuse_lv2;
+    case COLLAB_CAP_SAMPLES: return collab_refuse_samples;
+    case COLLAB_CAP_CSOUND: return collab_refuse_csound;
+    case COLLAB_CAP_HYDRA: return collab_refuse_hydra;
+    }
+    return NULL;
+}
 static int collab_allow_valid(const char *room, const char *target) {
     size_t rl, tl;
     if (!room || !target) return 0;
@@ -787,9 +831,8 @@ static int collab_allow_room_index(CollabAllowRoom *table, const char *room) {
     }
     return free_slot;
 }
-static int collab_consent_has(CollabCap cap, const char *room,
+static int collab_consent_listed(CollabAllowRoom *table, const char *room,
     const char *target) {
-    CollabAllowRoom *table=collab_allow_table(cap);
     int i, j;
     if (!table || !collab_allow_valid(room,target)) return 0;
     for (i=0;i<COLLAB_ALLOW_ROOMS_MAX;i++) {
@@ -799,6 +842,51 @@ static int collab_consent_has(CollabCap cap, const char *room,
         }
     }
     return 0;
+}
+static int collab_consent_has(CollabCap cap, const char *room,
+    const char *target) {
+    return collab_consent_listed(collab_allow_table(cap),room,target);
+}
+static int collab_consent_refused(CollabCap cap, const char *room,
+    const char *target) {
+    return collab_consent_listed(collab_refuse_table(cap),room,target);
+}
+static int collab_consent_refuse_add(CollabCap cap, const char *room,
+    const char *target) {
+    CollabAllowRoom *table=collab_refuse_table(cap);
+    int ri, i;
+    if (!table || !collab_allow_valid(room,target)) return 0;
+    ri=collab_allow_room_index(table,room);
+    if (ri<0) return 0;
+    if (!table[ri].room[0]) {
+        snprintf(table[ri].room,sizeof(table[ri].room),"%s",room);
+        table[ri].ntargets=0;
+    }
+    for (i=0;i<table[ri].ntargets;i++)
+        if (!strcmp(table[ri].targets[i],target)) return 1;
+    if (table[ri].ntargets>=COLLAB_ALLOW_TARGETS_MAX) return 0;
+    snprintf(table[ri].targets[table[ri].ntargets],
+        sizeof(table[ri].targets[table[ri].ntargets]),"%s",target);
+    table[ri].ntargets++;
+    return 1;
+}
+static void collab_consent_refuse_remove(CollabCap cap, const char *room,
+    const char *target) {
+    CollabAllowRoom *table=collab_refuse_table(cap);
+    int ri, i;
+    if (!table || !collab_allow_valid(room,target)) return;
+    for (ri=0;ri<COLLAB_ALLOW_ROOMS_MAX;ri++) {
+        if (strcmp(table[ri].room,room)) continue;
+        for (i=0;i<table[ri].ntargets;i++) {
+            if (strcmp(table[ri].targets[i],target)) continue;
+            table[ri].ntargets--;
+            memmove(table[ri].targets[i],table[ri].targets[i+1],
+                (size_t)(table[ri].ntargets-i)*
+                    sizeof(table[ri].targets[0]));
+            if (!table[ri].ntargets) table[ri].room[0]=0;
+            return;
+        }
+    }
 }
 /* Push the in-memory tables into root under "allow". */
 static int collab_consent_save_json(cJSON *root) {
@@ -876,6 +964,12 @@ static void collab_consent_clear(void) {
     memset(collab_allow_samples,0,sizeof(collab_allow_samples));
     memset(collab_allow_csound,0,sizeof(collab_allow_csound));
     memset(collab_allow_hydra,0,sizeof(collab_allow_hydra));
+    memset(collab_refuse_osc,0,sizeof(collab_refuse_osc));
+    memset(collab_refuse_midi,0,sizeof(collab_refuse_midi));
+    memset(collab_refuse_lv2,0,sizeof(collab_refuse_lv2));
+    memset(collab_refuse_samples,0,sizeof(collab_refuse_samples));
+    memset(collab_refuse_csound,0,sizeof(collab_refuse_csound));
+    memset(collab_refuse_hydra,0,sizeof(collab_refuse_hydra));
     collab_join_confirm=1;
     collab_join_host_count=0;
     memset(collab_join_hosts,0,sizeof(collab_join_hosts));
@@ -980,6 +1074,25 @@ static void collab_consent_load(void) {
 }
 void collab_consent_reload(void) {
     collab_consent_load();
+}
+int collab_consent_pending_get(CollabCap *cap, char *room, size_t roomcap,
+    char *target, size_t targetcap) {
+    int active;
+    if (!cap || !room || !roomcap || !target || !targetcap) return 0;
+    pthread_mutex_lock(&collab_consent_pending_mu);
+    active=collab_consent_pending.active;
+    if (active) {
+        *cap=collab_consent_pending.cap;
+        snprintf(room,roomcap,"%s",collab_consent_pending.room);
+        snprintf(target,targetcap,"%s",collab_consent_pending.target);
+    }
+    pthread_mutex_unlock(&collab_consent_pending_mu);
+    return active;
+}
+void collab_consent_pending_clear(void) {
+    pthread_mutex_lock(&collab_consent_pending_mu);
+    memset(&collab_consent_pending,0,sizeof(collab_consent_pending));
+    pthread_mutex_unlock(&collab_consent_pending_mu);
 }
 /* --- output-latency trim (§8.5 L_user): manual per-backend milliseconds,
    persisted in collab.json under "latency_trim". Bounded to ±500 ms. */
@@ -1169,7 +1282,10 @@ int collab_allow(CollabCap cap, const char *room, const char *target) {
         table[ri].ntargets=0;
     }
     for (i=0;i<table[ri].ntargets;i++) {
-        if (!strcmp(table[ri].targets[i],target)) return 1;
+        if (!strcmp(table[ri].targets[i],target)) {
+            collab_consent_refuse_remove(cap,room,target);
+            return 1;
+        }
     }
     if (table[ri].ntargets>=COLLAB_ALLOW_TARGETS_MAX) return 0;
     snprintf(table[ri].targets[table[ri].ntargets],
@@ -1183,6 +1299,7 @@ int collab_allow(CollabCap cap, const char *room, const char *target) {
         if (!table[ri].ntargets) table[ri].room[0]=0;
         return 0;
     }
+    collab_consent_refuse_remove(cap,room,target);
     return 1;
 }
 int collab_deny(CollabCap cap, const char *room, const char *target) {
@@ -1202,7 +1319,10 @@ int collab_deny(CollabCap cap, const char *room, const char *target) {
         }
         break;
     }
-    if (ri>=COLLAB_ALLOW_ROOMS_MAX || found<0) return 1;
+    if (ri>=COLLAB_ALLOW_ROOMS_MAX || found<0) {
+        (void)collab_consent_refuse_add(cap,room,target);
+        return 1;
+    }
     snprintf(saved,sizeof(saved),"%s",table[ri].targets[found]);
     table[ri].ntargets--;
     memmove(table[ri].targets[found],table[ri].targets[found+1],
@@ -1225,6 +1345,7 @@ int collab_deny(CollabCap cap, const char *room, const char *target) {
         }
         return 0;
     }
+    (void)collab_consent_refuse_add(cap,room,target);
     return 1;
 }
 static int collab_share_tag(char *out, size_t cap) {
@@ -1306,6 +1427,15 @@ int collab_sample_share_list(char out[][64], int cap) {
 const char *collab_room_tag(void) {
     return collab_url;
 }
+int collab_consent_room(char *buf, size_t cap) {
+    const char *id=collab_room_id();
+    int n;
+    if (!buf || !cap) return 0;
+    buf[0]=0;
+    if (!collab_url[0] || !id[0]) return 0;
+    n=snprintf(buf,cap,"%s#%s",collab_url,id);
+    return n>0 && (size_t)n<cap;
+}
 int collab_samples_host(const char *in, char *out, size_t cap) {
     size_t i, n;
     int prev_dot=0;
@@ -1366,11 +1496,22 @@ typedef struct {
 } CollabRoomSlot;
 static CollabRoomSlot collab_room[COLLAB_ROOM_SLOTS_MAX];
 static int collab_room_n=0;
+/* Atomic mirror of "any remote body" so the audio-callback gates do not
+   read the mutable room table. Refreshed whenever a body's origin or the
+   room table changes. */
+static atomic_int collab_remote_active=0;
 int collab_remote_code(void) {
+    return atomic_load(&collab_remote_active);
+}
+static void collab_remote_refresh(void) {
     int i;
-    for (i=0;i<collab_room_n;i++)
-        if (collab_room[i].remote) return 1;
-    return 0;
+    for (i=0;i<collab_room_n;i++) {
+        if (collab_room[i].remote) {
+            atomic_store(&collab_remote_active,1);
+            return;
+        }
+    }
+    atomic_store(&collab_remote_active,0);
 }
 int collab_hydra_source(char *out, size_t cap) {
     int i, any_remote=0, allow_all;
@@ -1378,10 +1519,12 @@ int collab_hydra_source(char *out, size_t cap) {
     if (collab_room_n<=0 || !out || cap==0) return 0;
     for (i=0;i<collab_room_n;i++)
         if (collab_room[i].remote) any_remote=1;
-    /* Slot 0 is never gated by collab_capability_allowed, so the hydra
-       grant is checked as slot 1 with the stored target "render". */
+    /* any_remote covers shared slot 0; the grant is checked as slot 1
+       with the stored target "render". */
     allow_all=!any_remote ||
         collab_capability_allowed(1,COLLAB_CAP_HYDRA,"render");
+    if (any_remote && !allow_all)
+        collab_consent_request(COLLAB_CAP_HYDRA,"render");
     out[0]=0;
     for (i=0;i<collab_room_n;i++) {
         const char *body=collab_room[i].body;
@@ -1448,6 +1591,7 @@ void collab_room_reset(void) {
     }
     memset(collab_room,0,sizeof(collab_room));
     collab_room_n=0;
+    collab_remote_refresh();
 }
 static int collab_room_find(int slot) {
     int i;
@@ -1483,6 +1627,7 @@ static void collab_room_remove_slot(int slot) {
     memset(&collab_room[collab_room_n-1],0,
         sizeof(collab_room[collab_room_n-1]));
     collab_room_n--;
+    collab_remote_refresh();
 }
 int collab_room_set_slot(int slot, const char *body, size_t bodylen,
     int remote) {
@@ -1502,6 +1647,7 @@ int collab_room_set_slot(int slot, const char *body, size_t bodylen,
         collab_room[at].remote=remote?1:0;
         collab_room[at].ok=0;
         collab_room[at].error[0]=0;
+        collab_remote_refresh();
         return 1;
     }
     if (collab_room_n>=COLLAB_ROOM_SLOTS_MAX) {
@@ -1526,6 +1672,7 @@ int collab_room_set_slot(int slot, const char *body, size_t bodylen,
     collab_room[at].aowner=0;
     collab_room[at].has_aowner=0;
     collab_room_n++;
+    collab_remote_refresh();
     return 1;
 }
 /* Records the last author (for the F9 roster and write attribution). */
@@ -1950,6 +2097,30 @@ static int collab_key_removed(const uint8_t pk[CCR_PK_BYTES]) {
     return 0;
 }
 static atomic_int collab_joined_flag=0;
+int collab_consent_request(CollabCap cap, const char *target) {
+    char room[COLLAB_ALLOW_ROOM_MAX+1];
+    int queued=0;
+    if (!atomic_load(&collab_joined_flag) || !target || !target[0] ||
+        strlen(target)>COLLAB_ALLOW_TARGET_MAX)
+        return 0;
+    if (!collab_consent_room(room,sizeof(room))) return 0;
+    if (collab_consent_has(cap,room,target) ||
+        collab_consent_refused(cap,room,target))
+        return 0;
+    /* Generator and worker threads only queue; never wait for the UI. */
+    if (pthread_mutex_trylock(&collab_consent_pending_mu)!=0) return 0;
+    if (!collab_consent_pending.active) {
+        collab_consent_pending.active=1;
+        collab_consent_pending.cap=cap;
+        snprintf(collab_consent_pending.room,
+            sizeof(collab_consent_pending.room),"%s",room);
+        snprintf(collab_consent_pending.target,
+            sizeof(collab_consent_pending.target),"%s",target);
+        queued=1;
+    }
+    pthread_mutex_unlock(&collab_consent_pending_mu);
+    return queued;
+}
 static atomic_int collab_synced_flag=0;
 /* Membership generation: bumped whenever room membership starts or ends
    (join success, explicit leave, transport drop). The scheduler watches

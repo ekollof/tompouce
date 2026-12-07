@@ -744,6 +744,7 @@ int websamp_fetch_permitted(const char *url) {
     if (!host_of(url,host,(int)sizeof(host))) return 0;
     /* Slot 0 is ungated, so a composite fetch checks slot 1. */
     if (collab_capability_allowed(1,COLLAB_CAP_SAMPLES,host)) return 1;
+    collab_consent_request(COLLAB_CAP_SAMPLES,host);
     samples_denied(host);
     return 0;
 }

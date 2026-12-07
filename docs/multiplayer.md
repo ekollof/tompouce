@@ -1898,7 +1898,7 @@ row is under `/collab` unless the row says otherwise.
 | `/collab tempo <bpm>` | `tempo_req` with `cps = bpm/240`. Plain `/bpm N` maps to this in Jam mode, and so does `setcpm` in your own slot. |
 | `/collab quantum <live\|1/4\|1/2\|1\|2\|4\|8>` | Room quantum (owner only). Default `live`, like a local Alt+Enter (§8.7). |
 | `/collab latency [±ms\|auto]` | Show or trim `L_user`. `auto` resets to the backend-reported latency. |
-| `/collab allow <osc\|midi\|lv2\|samples> <target>` or `/collab allow <csound\|hydra>` / `/collab deny …` | Consent gates (§13.2). `samples` takes an exact hostname. `csound` and `hydra` take no target. `hydra` is a per-user display choice (local slots only vs rendering remote slots in your browser), never a room setting. Named outputs stay denied. |
+| `/collab allow <osc\|midi\|lv2\|samples> <target>` or `/collab allow <csound\|hydra>` / `/collab deny …` | Consent gates (§13.2). The TUI also prompts on the first denied request; `Y` allows for the room, `n`/Esc denies for the process. `samples` takes an exact hostname. `csound` and `hydra` take no target. `hydra` is a per-user display choice (local slots only vs rendering remote slots in your browser), never a room setting. Named outputs stay denied. |
 | `/collab share <sound>` / `/collab unshare <sound>` | Per-room explicit opt-in to upload imported user-sound slots as sealed subkey-3 blobs and publish their sealed manifest map (§11.2, D6). The public instance keeps the blob store off, so uploads there fail closed; a peer fetches, decrypts, verifies and imports the next slot. |
 | `/collab kick\|ban <name>` / `/collab lock [on\|off]` | Owner moderation. `kick` and `ban` **always rotate the room key** (§14.6). |
 | `/collab start` / `/collab stop` | Room transport (owner only). |
@@ -2131,19 +2131,32 @@ authored by someone other than the local identity, including the shared slot
 | Memory, CPU | Existing limits: 128 MiB, 2 s compile, 0.2 s and 0.05 s query deadlines | Existing `initialize()` and `interrupted()` |
 | Query timeouts | **Strike rule (NEW):** three query deadline hits in 10 s from haps whose `slot` is remote mutes that slot locally. Show `⚠ slot muted: too slow`. | `js_audio.c` or the generator |
 
+Runtime gates are composite-wide while any remote body is present: a
+remote slot's global transform can touch every hap, and a hap id can be
+rewritten, so slot 0 is not a bypass in a mixed room. An all-local
+composite keeps local slot 0 open.
 Consent is stored in `collab.json` under `allow`. It is per capability and
-target, and it can be scoped to a room. The `hydra` grant is a per-user
-display choice, never room state: it decides what *your* browser renders,
-and no owner or peer can set it for you. The default can never be "allow all".
+target, scoped by director URL and room id, so a grant for one room never
+carries into another room on the same director. URL-only grants written by
+older builds are ignored and asked again. The first denied remote request
+raises an interactive TUI prompt for that exact capability and target:
+`Y` allows it for the room, `n`/Esc denies it for the rest of the
+process (the triggering event is dropped). `/collab allow` and
+`/collab deny` remain available for scripted or persistent changes. The
+`hydra` grant is a per-user display choice, never room state: it decides
+what *your* browser renders, and no owner or peer can set it for you. The
+default can never be "allow all".
 A denied capability is a **catchable** `Error` in JS (compile time) or a
 dropped event with a one-time warning (query time). It never aborts the
 composite.
 
-Local slots in a mixed composite follow the same profile. The gates are per
-**event slot**, where the event's origin is known (OSC, MIDI, outputs), and
-per **composite**, where it isn't (module loading at compile time).
-Consequence: while you are in a room with others, your own `local:` imports
-don't work either. Document this.
+Local slots in a mixed composite follow the same profile. Runtime gates are
+composite-wide while any remote body is present: a remote global transform
+can touch every hap and a hap id can be forged, so slot 0 is not a bypass.
+An all-local composite keeps its local code open. Compile-time gates are also
+per composite (module loading). Consequence: while you are in a room with
+others, your own `local:` imports and runtime capabilities need the same
+grants.
 
 ### 13.3 Why QuickJS only for remote code
 

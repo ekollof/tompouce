@@ -4589,6 +4589,11 @@ static char collab_code_host[CL_HOST_MAX+1];
 static unsigned collab_code_port;
 static char collab_code_text[CL_CODE_LEN+1];
 static int collab_code_prompt_active;
+static int collab_consent_prompt_active;
+static CollabCap collab_consent_cap;
+static char collab_consent_prompt_room[640];
+static char collab_consent_target[256];
+static char collab_consent_detail[512];
 static void collab_code_prompt_cancel(void) {
     if (!collab_code_prompt_active) return;
     collab_code_prompt_active=0;
@@ -5188,6 +5193,8 @@ static const char *input_footer_hint(void) {
 #ifdef HAVE_COLLAB
     if (collab_join_prompt_active)
         return "Join this room? y/Enter = yes, n/Esc = no";
+    if (collab_consent_prompt_active)
+        return "Y allow for this room, n/Esc deny";
 #endif
     if (input_mode==2)
         return "Enter runs command. Tab/Shift+Tab complete. Esc cancels.";
@@ -5206,10 +5213,9 @@ static void draw_input(void) {
 #ifdef HAVE_COLLAB
     if (collab_join_prompt_active)
         snprintf(buf,sizeof(buf),"%s",collab_join_detail);
-    else
-#endif
-#ifdef HAVE_COLLAB
-    if (input_mode==4) {
+    else if (collab_consent_prompt_active)
+        snprintf(buf,sizeof(buf),"%s",collab_consent_detail);
+    else if (input_mode==4) {
         char stars[CL_PASS_LEN+1];
         int n=input_len<CL_PASS_LEN?input_len:CL_PASS_LEN;
         memset(stars,'*',(size_t)n);
@@ -5737,27 +5743,29 @@ static void collab_status_console(void) {
             na>0?" shared:":"",shares);
     }
     {
-        char targets[16][257];
-        int t, count=collab_allow_list(COLLAB_CAP_OSC,collab_room_tag(),
+        char targets[16][257], room[640]="";
+        int t, count;
+        (void)collab_consent_room(room,sizeof(room));
+        count=collab_allow_list(COLLAB_CAP_OSC,room,
             (char *)targets,sizeof(targets[0]),16);
         for (t=0;t<count;t++)
             log_console("Jam: allow osc %s",targets[t]);
-        count=collab_allow_list(COLLAB_CAP_MIDI_OUT,collab_room_tag(),
+        count=collab_allow_list(COLLAB_CAP_MIDI_OUT,room,
             (char *)targets,sizeof(targets[0]),16);
         for (t=0;t<count;t++)
             log_console("Jam: allow midi %s",targets[t]);
-        count=collab_allow_list(COLLAB_CAP_LV2,collab_room_tag(),
+        count=collab_allow_list(COLLAB_CAP_LV2,room,
             (char *)targets,sizeof(targets[0]),16);
         for (t=0;t<count;t++)
             log_console("Jam: allow lv2 %s",targets[t]);
-        count=collab_allow_list(COLLAB_CAP_SAMPLES,collab_room_tag(),
+        count=collab_allow_list(COLLAB_CAP_SAMPLES,room,
             (char *)targets,sizeof(targets[0]),16);
         for (t=0;t<count;t++)
             log_console("Jam: allow samples %s",targets[t]);
-        count=collab_allow_list(COLLAB_CAP_CSOUND,collab_room_tag(),
+        count=collab_allow_list(COLLAB_CAP_CSOUND,room,
             (char *)targets,sizeof(targets[0]),16);
         if (count>0) log_console("Jam: allow csound");
-        count=collab_allow_list(COLLAB_CAP_HYDRA,collab_room_tag(),
+        count=collab_allow_list(COLLAB_CAP_HYDRA,room,
             (char *)targets,sizeof(targets[0]),16);
         if (count>0) log_console("Jam: allow hydra");
     }
@@ -5881,6 +5889,102 @@ static void collab_scan_finish(void) {
         collab_picker_open(1);
     else
         collab_picker_close();
+}
+
+static const char *collab_consent_label(CollabCap cap) {
+    switch (cap) {
+    case COLLAB_CAP_OSC: return "OSC output";
+    case COLLAB_CAP_MIDI_OUT: return "MIDI output";
+    case COLLAB_CAP_LV2: return "an LV2/Carla plugin";
+    case COLLAB_CAP_SAMPLES: return "sample downloads";
+    case COLLAB_CAP_CSOUND: return "Csound orchestras";
+    case COLLAB_CAP_HYDRA: return "remote Hydra visuals";
+    }
+    return "a remote capability";
+}
+
+static void collab_consent_detail_build(CollabCap cap, const char *target) {
+    if (cap==COLLAB_CAP_HYDRA)
+        snprintf(collab_consent_detail,sizeof(collab_consent_detail),
+            "Remote room code wants to render Hydra visuals in your browser. "
+            "Allow for this room?");
+    else if (cap==COLLAB_CAP_CSOUND)
+        snprintf(collab_consent_detail,sizeof(collab_consent_detail),
+            "Remote room code wants to run Csound orchestras. "
+            "Allow for this room?");
+    else
+        snprintf(collab_consent_detail,sizeof(collab_consent_detail),
+            "Remote room code wants %s %s. Allow for this room?",
+            collab_consent_label(cap),target);
+}
+
+static void collab_consent_poll(void) {
+    CollabCap cap;
+    char room[640], target[256], current[640];
+    if (!collab_joined() || !collab_consent_room(current,sizeof(current))) {
+        if (collab_consent_prompt_active) {
+            collab_consent_prompt_active=0;
+            collab_consent_pending_clear();
+        }
+        return;
+    }
+    if (collab_consent_prompt_active) {
+        if (strcmp(collab_consent_prompt_room,current)) {
+            collab_consent_prompt_active=0;
+            collab_consent_pending_clear();
+        }
+        return;
+    }
+    if (collab_invite_display[0] || collab_join_prompt_active ||
+        input_mode || file_mode || search_mode || collab_picker_mode ||
+        show_viz)
+        return;
+    if (!collab_consent_pending_get(&cap,room,sizeof(room),target,
+            sizeof(target)))
+        return;
+    if (strcmp(room,current)) {
+        collab_consent_pending_clear();
+        return;
+    }
+    collab_consent_prompt_active=1;
+    collab_consent_cap=cap;
+    snprintf(collab_consent_prompt_room,
+        sizeof(collab_consent_prompt_room),"%s",room);
+    snprintf(collab_consent_target,sizeof(collab_consent_target),"%s",
+        target);
+    collab_consent_detail_build(cap,target);
+    log_console("Jam: %s",collab_consent_detail);
+    snprintf(status_msg,sizeof(status_msg),
+        "remote capability request: Y allow / n deny");
+}
+
+static void collab_consent_answer(int allow) {
+    int ok;
+    if (!collab_consent_prompt_active) return;
+    ok=allow?
+        collab_allow(collab_consent_cap,collab_consent_prompt_room,
+            collab_consent_target):
+        collab_deny(collab_consent_cap,collab_consent_prompt_room,
+            collab_consent_target);
+    log_console("Jam: %s %s%s%s",allow?"allowed":"denied",
+        collab_consent_label(collab_consent_cap),
+        collab_consent_target[0]?" ":"",collab_consent_target);
+    if (!ok)
+        log_console("Jam: consent decision could not be saved");
+    if (allow && collab_consent_cap==COLLAB_CAP_HYDRA)
+        log_console("Hydra will run other people's code in your browser "
+            "for this room");
+    else if (allow && (collab_consent_cap==COLLAB_CAP_SAMPLES ||
+            collab_consent_cap==COLLAB_CAP_CSOUND))
+        log_console("Jam: re-evaluate the room to retry the denied %s",
+            collab_consent_label(collab_consent_cap));
+    snprintf(status_msg,sizeof(status_msg),"%s %s",
+        allow?"allowed":"denied",collab_consent_label(collab_consent_cap));
+    collab_consent_prompt_active=0;
+    collab_consent_pending_clear();
+    collab_consent_detail[0]=0;
+    collab_consent_target[0]=0;
+    collab_consent_prompt_room[0]=0;
 }
 
 /* Join a public room from the last room fetch. The picker and the
@@ -6184,7 +6288,7 @@ static void collab_command(char *save) {
     if (!strcmp(sub,"allow") || !strcmp(sub,"deny")) {
         char *capname=strtok_r(NULL," \t",&save);
         char *target=strtok_r(NULL," \t",&save);
-        char host[254];
+        char host[254], room[640];
         const char *stored=NULL;
         CollabCap cap;
         int ok, bare=0;
@@ -6231,13 +6335,14 @@ static void collab_command(char *save) {
             log_console("usage: /collab %s <osc|midi|lv2|samples> <target> | <csound|hydra>",sub);
             return;
         }
-        if (!collab_joined()) {
+        if (!collab_joined() ||
+            !collab_consent_room(room,sizeof(room))) {
             log_console("join a room first");
             return;
         }
         ok=!strcmp(sub,"allow")?
-            collab_allow(cap,collab_room_tag(),stored):
-            collab_deny(cap,collab_room_tag(),stored);
+            collab_allow(cap,room,stored):
+            collab_deny(cap,room,stored);
         if (!ok) {
             log_console("%s failed",sub);
             return;
@@ -7440,6 +7545,7 @@ void tui_run(void) {
 #ifdef HAVE_COLLAB
         collab_scan_finish();
         collab_editor_sync();
+        collab_consent_poll();
 #endif
         char *res = ai_poll_result();
         if (res) {
@@ -7719,6 +7825,20 @@ void tui_run(void) {
             else
                 snprintf(status_msg,sizeof(status_msg),
                     "Jam join consent: y yes / n no");
+            continue;
+        }
+        if (collab_consent_prompt_active) {
+            /* An asynchronous prompt must not accept a stray Enter from
+               normal typing as consent. Allow needs a deliberate capital
+               Y; denial (the safe answer) stays easy. */
+            if (ch==2100) read_mouse();
+            else if (ch=='Y')
+                collab_consent_answer(1);
+            else if (ch=='n' || ch=='N' || ch==27 || ch==3)
+                collab_consent_answer(0);
+            else
+                snprintf(status_msg,sizeof(status_msg),
+                    "remote capability: Y allow / n deny");
             continue;
         }
 #endif

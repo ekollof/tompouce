@@ -1680,11 +1680,11 @@ green, docs updated. Milestones map to brief §19 phases.
 
 ### M7 — Hardening and launch (later, brief Phase 6)
 
-- [ ] Kick/ban with key rotation, `/collab rotate`, snapshot re-upload,
+- [x] Kick/ban with key rotation, `/collab rotate`, snapshot re-upload,
       pending-rotation UX; complete consent UX; strike rule; `state.json` and
       save-file protections; `/collab lock`; ban by key and source prefix.
-      (doing:
-      `/collab rotate` now mints a fresh room key, seals one envelope per
+      (done:
+      `/collab rotate` mints a fresh room key, seals one envelope per
       member, signs the sorted entries with the owner key, bumps the
       director epoch, broadcasts the rekey, clears old-epoch ciphertext
       and asks for fresh snapshots; clients install their envelope,
@@ -1698,8 +1698,17 @@ green, docs updated. Milestones map to brief §19 phases.
       normalized `/24` or `/56` source prefix; new keys from it are
       refused while the owner key, current members and owner-used
       prefixes are exempt. Strike accounting resets after its 10 s window
-      and is unit-tested in `director_load`. Remaining: complete consent UX
-      and the rest of the M7 list; T6 below covers state/save protections.)
+      and is unit-tested in `director_load`. The first denied remote
+      capability now raises an interactive allow/deny prompt for its exact
+      target (OSC, MIDI, LV2, samples, Csound, Hydra); `Y` allows for the
+      room, `n`/Esc denies for the rest of the process, and grants keep
+      their persisted `allow` form scoped by director and room id. While
+      any remote body is present every
+      event slot is gated, so shared slot 0 and forged hap ids cannot
+      bypass a gate. `test_collab_flow` covers the pending request,
+      refusal suppression and allow; `test_collab_room` covers remote slot
+      0 and the forged-id path; `join_code_tui` covers the prompt and
+      answer end to end. T6 below covers state/save protections.)
 - [x] Public-instance controls: adaptive 16/18/20-bit PoW, `POST /v1/rooms`,
       `--trust-proxy` per-prefix buckets (30 PoW/min, 5 creations/day), the
       20-active-rooms-per-prefix cap, `/about` asset hashes, public `/about`

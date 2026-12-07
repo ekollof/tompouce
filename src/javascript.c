@@ -750,8 +750,10 @@ static JSValue host_csound(JSContext *ctx, JSValueConst self, int argc, JSValueC
     if (!csound_ok)
         csound_ok=collab_capability_allowed(1,COLLAB_CAP_CSOUND,"csound");
 #endif
-    if (!csound_ok)
+    if (!csound_ok) {
+        collab_consent_request(COLLAB_CAP_CSOUND,"csound");
         return room_denied(ctx,"Csound is disabled for room code (see /collab allow)");
+    }
     if (!p->loading_allowed || now_seconds()>p->deadline || p->orchestra_calls>=16)
         return JS_ThrowTypeError(ctx,"load Csound only during evaluation (16 loads maximum)");
     if (argc!=2 || !JS_IsString(argv[0]) || !JS_IsString(argv[1]))

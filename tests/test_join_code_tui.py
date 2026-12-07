@@ -134,6 +134,37 @@ def main():
                     break
                 owner.drain(0.05)
             assert seen, log.read_text(errors='replace')[-2000:]
+
+            # MIDI from a guest-authored slot is remote for the owner: the
+            # owner's UI asks for the exact target, and both answers stick.
+            # The guest wrote that code itself, so it runs locally without
+            # a prompt.
+            guest.send(b'\x1bOQ/collab slot new guest\r')
+            guest.wait('JAM:1', 10)
+            guest.send(b"\x1b[200~$: note(60).midi().midiport('hw:1,0')"
+                       b"\x1b[201~")
+            guest.drain(0.2)
+            guest.send(b'\x1b[15~')
+            text = owner.wait('MIDI output hw:1,0', 20)
+            assert 'Y allow for this room' in text, text
+            owner.send(b'Y')
+            owner.wait('allowed MIDI output', 10)
+            guest.wait('collab: eval #1 live', 10)
+            guest.drain(0.5)
+            assert 'Allow for this room?' not in guest.text(), guest.text()
+
+            guest.send(b'\x1bOQ/collab slot new guest2\r')
+            guest.wait('JAM:2', 10)
+            guest.send(b"\x1b[200~$: note(62).midi().midiport('hw:2,0')"
+                       b"\x1b[201~")
+            guest.drain(0.2)
+            guest.send(b'\x1b[15~')
+            owner.wait('MIDI output hw:2,0', 20)
+            owner.send(b'n')
+            owner.wait('denied MIDI output', 10)
+            guest.wait('collab: eval #2 live', 10)
+            guest.drain(0.5)
+            assert 'Allow for this room?' not in guest.text(), guest.text()
             guest.send(b'\x11')
             deadline = time.monotonic() + 8
             while guest.proc.poll() is None and time.monotonic() < deadline:

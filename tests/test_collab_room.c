@@ -88,6 +88,11 @@ static void test_consent_store(void) {
     char path[1100], *text=NULL;
     FILE *file=NULL;
     long length;
+    /* An all-local composite is trusted; the first remote body arms the
+       composite-wide gate. */
+    assert(collab_capability_allowed(0,COLLAB_CAP_OSC,NULL));
+    assert(collab_room_set_slot(1,"REMOTE1",7,1));
+    assert(!collab_capability_allowed(0,COLLAB_CAP_OSC,NULL));
     /* Consent is room-scoped: nothing applies without the room tag, and
        the gate consults the connected room ("" here), so an entry for
        another room must not open this one. */
@@ -148,13 +153,16 @@ static void test_consent_store(void) {
     assert(collab_deny(COLLAB_CAP_CSOUND,"test-room-csound","csound"));
     assert(collab_deny(COLLAB_CAP_HYDRA,"test-room-hydra","render"));
     assert(!collab_capability_allowed(1,COLLAB_CAP_OSC,"127.0.0.1:57120"));
-    /* Slot 0 is never gated. */
+    /* Removing the last remote body returns the composite to local. */
+    collab_room_reset();
     assert(collab_capability_allowed(0,COLLAB_CAP_OSC,NULL));
+    assert(collab_capability_allowed(1,COLLAB_CAP_OSC,"127.0.0.1:57121"));
     puts("room consent ok");
 }
 /* A remote slot may play ordinary notes. It must not keep a Carla project,
    an LV2 URI, or a named output: those start local plugin code or reroute
-   the stream. */
+   the stream. The remote body also forges id 0 through each(); a remote
+   composite must gate every event slot rather than trust the hap id. */
 /* samples() is composite-wide, so the gate follows "any remote slot",
    not the hap slot. Hydra drops remote bodies and slot 0 until the
    display grant (the test hook stands in for a connected room allow). */
@@ -206,7 +214,8 @@ static void test_remote_plugins(void) {
     QNode *node;
     int n=0, remote=0;
     const char *code=
-        "$: note(60).s('sine').out('speakers').carla('patch.carxp','probe')";
+        "$: note(60).s('sine').out('speakers').carla('patch.carxp','probe')\n"
+        "each(x => x.set({id:'0'}))";
     double at;
     setenv("TOMPOUCE_CARLA","/no/such/carla",1);
     reset("silence");
@@ -218,7 +227,6 @@ static void test_remote_plugins(void) {
     pthread_mutex_lock(&tracks_lock);
     for (node=qhead;node;node=node->next) {
         n++;
-        if (node->ev.slot!=1) continue;
         remote++;
         assert(!node->ev.carla_project[0]);
         assert(!node->ev.lv2_uri[0]);

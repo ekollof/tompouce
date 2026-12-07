@@ -2324,11 +2324,14 @@ void audio_trigger_event(AudioEvent *ev) {
     /* Last line before a process or a plugin worker. The generator
        already strips these for a remote slot; this covers any other
        queue path. */
-    if (ev->slot && ev->carla_project[0] && !collab_capability_allowed(ev->slot,
-            COLLAB_CAP_LV2,ev->carla_project))
+    if (ev->carla_project[0] && !collab_capability_allowed(ev->slot,
+            COLLAB_CAP_LV2,ev->carla_project)) {
+        collab_consent_request(COLLAB_CAP_LV2,ev->carla_project);
         ev->carla_project[0]=0;
-    if (ev->slot && ev->lv2_uri[0] && !collab_capability_allowed(ev->slot,
+    }
+    if (ev->lv2_uri[0] && !collab_capability_allowed(ev->slot,
             COLLAB_CAP_LV2,ev->lv2_uri)) {
+        collab_consent_request(COLLAB_CAP_LV2,ev->lv2_uri);
         ev->lv2_uri[0]=0;
         ev->lv2_preset[0]=0;
         ev->lv2_state[0]=0;

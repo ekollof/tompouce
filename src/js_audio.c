@@ -1602,7 +1602,8 @@ static void collab_warn_once(const char *message) {
 /* Remote slots instantiate a plugin only after an exact allow. Slot 0 is
    the local program and stays open. */
 static int collab_lv2_ok(uint16_t slot, const char *target) {
-    if (!slot || collab_capability_allowed(slot,COLLAB_CAP_LV2,target)) return 1;
+    if (collab_capability_allowed(slot,COLLAB_CAP_LV2,target)) return 1;
+    collab_consent_request(COLLAB_CAP_LV2,target);
     collab_warn_once("LV2 and Carla are disabled for room code (see /collab allow lv2 <uri-or-project>)");
     return 0;
 }
@@ -1629,9 +1630,10 @@ static int audio_event_values(const cJSON *hap, double origin, double seconds, A
     {
         const char *out_name=text_control(v,"_out");
 #ifdef HAVE_COLLAB
-        /* Named streams are a local routing choice. Remote haps stay on
-           the default stream; there is no allow for this. */
-        if (ev->slot && out_name[0]) {
+        /* Named streams are a local routing choice. Once a remote body is
+           present its global transforms can reroute any hap; there is no
+           allow for this. */
+        if (out_name[0] && (ev->slot || collab_remote_code())) {
             collab_warn_once("named outputs are disabled for room code");
             out_name=NULL;
         }
@@ -2638,6 +2640,8 @@ static void commit_immediate_hap(JsProgram *program, const HapPlan *plan, unsign
                 } else target[0]=0;
                 if (!collab_capability_allowed(event.slot,COLLAB_CAP_OSC,
                         target[0]?target:NULL)) {
+                    collab_consent_request(COLLAB_CAP_OSC,
+                        target[0]?target:NULL);
                     javascript_warn_once(program,"collab-cap",
                         "OSC output is disabled for room code (see /collab allow)");
                     return;
@@ -2652,6 +2656,7 @@ static void commit_immediate_hap(JsProgram *program, const HapPlan *plan, unsign
                     collab_midi_target(value,target,sizeof(target));
                     if (!collab_capability_allowed(event.slot,
                             COLLAB_CAP_MIDI_OUT,target)) {
+                        collab_consent_request(COLLAB_CAP_MIDI_OUT,target);
                         javascript_warn_once(program,"collab-cap",
                             "MIDI output is disabled for room code (see /collab allow)");
                         midi=0;
@@ -2691,6 +2696,7 @@ static void commit_immediate_hap(JsProgram *program, const HapPlan *plan, unsign
             collab_midi_target(value,target,sizeof(target));
             if (!collab_capability_allowed(event.slot,COLLAB_CAP_MIDI_OUT,
                     target)) {
+                collab_consent_request(COLLAB_CAP_MIDI_OUT,target);
                 javascript_warn_once(program,"collab-cap",
                     "MIDI output is disabled for room code (see /collab allow)");
                 return;

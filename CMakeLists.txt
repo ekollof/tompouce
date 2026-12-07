@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 # Preserve the previous build's optimization level; callers can override it.
 set(CMAKE_C_FLAGS_RELEASE "-O2 -DNDEBUG" CACHE STRING "Release C compiler flags")
-project(Tompouce VERSION 0.1.0 LANGUAGES C)
+project(Tompouce VERSION 0.3.0 LANGUAGES C)
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
     message(FATAL_ERROR "Use a separate build directory: cmake -S . -B build -G Ninja")

@@ -74,9 +74,9 @@ Reusable setup files and an optional Switch Angel starter are covered in
 ## Install
 
 The quickest start on Linux x86_64 is the single-file
-[v0.2.0 AppImage](https://github.com/ekollof/tompouce/releases/download/v0.2.0/tompouce-v0.2.0-x86_64.AppImage)
+[v0.3.0 AppImage](https://github.com/ekollof/tompouce/releases/download/v0.3.0/tompouce-v0.3.0-x86_64.AppImage)
 (with a published
-[SHA-256 checksum](https://github.com/ekollof/tompouce/releases/download/v0.2.0/tompouce-v0.2.0-x86_64.AppImage.sha256)).
+[SHA-256 checksum](https://github.com/ekollof/tompouce/releases/download/v0.3.0/tompouce-v0.3.0-x86_64.AppImage.sha256)).
 Older releases are on the [releases page](https://github.com/ekollof/tompouce/releases).
 To install from source instead, clone the complete project:
 

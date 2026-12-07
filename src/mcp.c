@@ -432,7 +432,7 @@ void handle_request(cJSON *req) {
         cJSON_AddObjectToObject(caps, "resources");
         cJSON *info = cJSON_AddObjectToObject(res, "serverInfo");
         cJSON_AddStringToObject(info, "name", "tompouce");
-        cJSON_AddStringToObject(info, "version", "0.1.0");
+        cJSON_AddStringToObject(info, "version", "0.3.0");
         cJSON *resp = cJSON_CreateObject();
         cJSON_AddStringToObject(resp, "jsonrpc", "2.0");
         if (id) cJSON_AddItemToObject(resp, "id", cJSON_Duplicate(id,1));

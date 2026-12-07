@@ -1106,8 +1106,8 @@ How the header fields are filled:
 Values are shortened. The room id is opaque.
 
 ```text
-C→S  {"t":"hello","proto":[1],"client":{"name":"tompouce","version":"0.2.0"},"caps":["e2e"]}
-S→C  {"t":"welcome","proto":1,"caps":["e2e"],"challenge":"q8Zk…","server":{"name":"bakery.andrath.nl","version":"0.2.0","source":"https://github.com/ekollof/tompouce"},"limits":{"ctrl":16384,"update":65536,"eval_body":262144},"now_us":91233441021}
+C→S  {"t":"hello","proto":[1],"client":{"name":"tompouce","version":"0.3.0"},"caps":["e2e"]}
+S→C  {"t":"welcome","proto":1,"caps":["e2e"],"challenge":"q8Zk…","server":{"name":"bakery.andrath.nl","version":"0.3.0","source":"https://github.com/ekollof/tompouce"},"limits":{"ctrl":16384,"update":65536,"eval_body":262144},"now_us":91233441021}
 C→S  {"t":"auth","pk":"Hk3…","sig":"9fA…","room":"mfrggzdfmztwq2lknnwg23tpoa","invite":{"id":"Zx9…","ipk":"Lm2…","msig":"Ab7…"}}
 S→C  {"t":"auth_ok","member_pk":"Hk3…","resume":"Pq…"}
 C→S  {"t":"join","room":"mfrggzdfmztwq2lknnwg23tpoa","profile":"<sealed {nick:amber-otter}>"}

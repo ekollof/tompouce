@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 /* Single binary version string, reported by --version and /metrics. */
-#define DIRECTOR_VERSION "0.1.0"
+#define DIRECTOR_VERSION "0.3.0"
 /* Maximum queued bytes per connection. The sweep also samples event-loop
    lag and refuses new joins when the loop is overloaded. */
 #ifndef DIRECTOR_SESSION_TX_MAX

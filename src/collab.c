@@ -32,7 +32,7 @@
 #include <time.h>
 #include <unistd.h>
 /* Engine version claim, matching src/mcp.c. */
-#define COLLAB_CLIENT_VERSION "0.1.0"
+#define COLLAB_CLIENT_VERSION "0.3.0"
 /* Nick limits from section 13.5. */
 #define NICK_BYTES_MAX 32
 #define NICK_COLS_MAX 24

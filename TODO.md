@@ -1742,6 +1742,11 @@ green, docs updated. Milestones map to brief §19 phases.
       ASan/UBSan; a 30 s run handled 28.9M frames with a 488 KiB RSS delta.
 - [x] §13.7 review: `docs/security-review.md` maps T1–T35 to tests or
       written rationale, with the remaining partial/open rows called out.
+- [x] Dedicated mDNS/UDP discovery parser fuzz (`collab_lan_fuzz`): includes
+      the parser source, mutates a real announcer packet plus random DNS/UDP
+      frames, and exercises the DNS readers, response/service-query parsers
+      and UDP JSON path. 200k normal frames and a 10 s ASan/UBSan run
+      (6.1M frames) are clean.
 - [x] 30-minute director soak: 2,250,180,166 frames (1.25M frames/s),
       RSS high-water delta 4,992 KiB, exit 0.
 - [x] T6 collab-origin persistence: `state.json` is skipped in Jam

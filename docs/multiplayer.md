@@ -3054,6 +3054,10 @@ waiting on wall time; production never sets it.
   and bounded RSS.
 - Director: a **frame-level fuzz client** that connects to a running
   director under ASan and sends mutated control and binary frames.
+- LAN discovery: `tests/test_collab_lan_fuzz.c` includes the parser source
+  and fuzzes the DNS name readers, response/service-query parsers and UDP
+  JSON path with a mutated announcer packet and random frames.
+  `test-lan-fuzz-sanitize` builds it under ASan/UBSan.
 
 ### 17.5 Sanitizers and security targets
 

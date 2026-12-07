@@ -60,6 +60,38 @@ if(WITH_COLLAB)
     tompouce_test(collab_flow)
     tompouce_test(collab_lan)
     set_tests_properties(collab_lan PROPERTIES RUN_SERIAL TRUE TIMEOUT 30)
+    # Dedicated mDNS/UDP discovery parser fuzz. The test includes
+    # collab_lan.c so the static DNS readers and parsers are reached
+    # directly; it must not also link tompouce_core.
+    add_executable(test_collab_lan_fuzz tests/test_collab_lan_fuzz.c)
+    set_target_properties(test_collab_lan_fuzz PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+    target_compile_options(test_collab_lan_fuzz PRIVATE -UNDEBUG)
+    target_include_directories(test_collab_lan_fuzz PRIVATE include)
+    target_link_libraries(test_collab_lan_fuzz PRIVATE
+        PkgConfig::LIBCJSON m)
+    add_test(NAME collab_lan_fuzz COMMAND test_collab_lan_fuzz)
+    set_tests_properties(collab_lan_fuzz PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120)
+    add_executable(test_collab_lan_fuzz_sanitize EXCLUDE_FROM_ALL
+        tests/test_collab_lan_fuzz.c)
+    set_target_properties(test_collab_lan_fuzz_sanitize PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")
+    target_compile_options(test_collab_lan_fuzz_sanitize PRIVATE
+        -UNDEBUG -O1 -g -fsanitize=address,undefined
+        -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
+    target_link_options(test_collab_lan_fuzz_sanitize PRIVATE
+        -fsanitize=address,undefined)
+    target_include_directories(test_collab_lan_fuzz_sanitize PRIVATE include)
+    target_link_libraries(test_collab_lan_fuzz_sanitize PRIVATE
+        PkgConfig::LIBCJSON m)
+    add_custom_target(test-lan-fuzz-sanitize
+        COMMAND "${CMAKE_COMMAND}" -E env
+            "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:quarantine_size_mb=1"
+            "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1"
+            $<TARGET_FILE:test_collab_lan_fuzz_sanitize>
+        DEPENDS test_collab_lan_fuzz_sanitize
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     add_executable(test_collab_flok tests/test_collab_flok.c)
     set_target_properties(test_collab_flok PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/tests")

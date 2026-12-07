@@ -7,19 +7,21 @@ loopback only (`test_collab_clock` matrix, impaired `test_collab_loopback`,
 this procedure checks what loopback cannot: two independent audio clocks,
 two output backends, and the real network between them.
 
-Status: Jam mode is experimental, but room hosting, invites, shared editing,
-clock synchronization and LAN discovery are implemented and have been
-verified over both LAN and Bakery. The manual procedure below remains the
-alignment acceptance check; long-running soak and full acceptance work
-continues in `TODO.md`.
+Status: Jam mode is implemented and verified. Room hosting, invites, shared
+editing, sample/slider sharing, clock synchronization, LAN discovery, the web
+front end and the Flok bridge have automated coverage, and the LAN and Bakery
+checks pass. The manual procedure below remains the alignment acceptance
+check; verification results and the remaining operational items are recorded
+below and in `TODO.md`.
 This file currently holds the manual procedure plus a short user guide;
 the protocol reference remains in `docs/multiplayer.md`.
 
 ## User guide (current build)
 
-Jam mode is still experimental. Do not use it for anything you cannot
-repeat from a fresh room. The director sees room ids, timing and sealed
-ciphertext; it never sees your code, note history, nicks or invite secrets.
+Jam mode is available. Rehearse on the network you plan to use, keep the
+owner key safe, and treat public lobbies as public. The director sees room
+ids, timing and sealed ciphertext; it never sees your code, note history,
+nicks or invite secrets.
 
 **Host a room.** In Tompouce, run `/collab host`, then `/collab status`
 to read the room id and epoch. Only the owner key can create invites and
@@ -116,7 +118,7 @@ plaintext. For a repeatable three-host check, use
 
 **Resync.** If a slot's shared document exceeds its 50 ms CRDT budget,
 the client quarantines that slot, shows `⚠resync` in the status line and
-F9 roster, and asks the director for a fresh snapshot from another
+F9 slot list, and asks the director for a fresh snapshot from another
 writer. The slot is read-only while it recovers. The marker clears and
 the editor reloads when the snapshot applies. Local text that had
 not reached a peer is lost in this build.

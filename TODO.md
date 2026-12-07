@@ -1298,7 +1298,7 @@ green, docs updated. Milestones map to brief §19 phases.
       out-of-band comparison); owner (`pk == opk`) and chained members
       verified, preshared members verified only under a weak pin; ghosts
       (no chain under a strong pin) are flagged (`UNVERIFIED` in
-      `/collab status`, `[ghost]` in the F9 roster) and their evals are
+      `/collab status`, `[ghost]` in the F7 roster) and their evals are
       dropped. Member certs re-emitted in `joined`/`member_joined`.
       Covered by loopback (redeem, single-use exhaustion, revoke,
       listener bans) and flow (create shape, self/TOFU verify, rejoin via

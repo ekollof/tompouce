@@ -49,7 +49,7 @@ The default is one editor use for 24 hours. Multi-use invites keep the role you 
 
 - `/collab lock on` pauses joining without kicking anyone.
 - `/collab kick <name>` removes someone and rotates the room key at once, so they cannot keep listening. `/collab ban <name>` also blocks rejoin.
-- `/collab tempo 132` sets the tempo (owner only, unless you grant it). Plain `/bpm 132` does the same in a room.
+- `/collab tempo 0.55` sets the tempo (owner only, unless you grant it). The value is cycles per second, 0..4; multiply by 240 for BPM, so 0.55 is 132 BPM. `/bpm` only changes your local engine and does not move the room.
 - `/collab quantum 1` makes evals land on whole-cycle boundaries instead of instantly. Default is `live`.
 - `/collab save <path>` exports the room as a song file.
 - `/collab status` reports members, slots, clock epsilon, drift, maximum delay and the audio fit.

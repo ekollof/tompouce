@@ -4,7 +4,7 @@ languageCode = "en"
 disableKinds = ["taxonomy", "term"]
 
 [params]
-  # Owed before public launch (D8). Replace with the real abuse contact.
+  # Public abuse contact shown on the rules page.
   abuseContact = "emiel@kollof.nl"
 
 [[menus.main]]

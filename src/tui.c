@@ -4207,7 +4207,7 @@ static const DocLine cheat[] = {
     {3, "F3                Toggle vi editing mode"},
     {3, "F4                Toggle engine / editor diagnostics"},
     {3, "F6                Open / close the sound and prebake browser"},
-    {3, "F9                Toggle the song track list"},
+    {3, "F9                Toggle the track list / room slot list"},
     {3, "F7 (in room)      Toggle the room occupant list"},
     {3, "F10 / F11         Narrow / widen the editor pane"},
     {3, "F12               Fullscreen piano roll + scope (Esc returns)"},

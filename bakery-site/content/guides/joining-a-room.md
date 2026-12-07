@@ -40,7 +40,7 @@ Before anything connects, Tompouce shows the host, the room id, your role, and t
 
 ## Inside
 
-- Your slots are yours; slot 0 is shared. F9 lists slots, Enter focuses one, F7 shows the roster.
+- Your slots are yours; slot 0 is shared. F7 shows the room roster, F9 lists the slots, and Ctrl+N / Ctrl+B move the focus. `/collab status` lists slots and members.
 - Evaluate with F5 as usual — everyone hears it at the same shared instant.
 - `/collab status` reports clock epsilon, drift, maximum delay and the audio fit.
 - `/collab leave` leaves. Rejoin with the same invite while it is still valid.

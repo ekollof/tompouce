@@ -160,14 +160,15 @@ the current lesson; press it before switching lessons to retain your work.
 Ctrl+S saves the whole tutorial. Allow about 30–45 minutes, or take one lesson
 at a time. F1 remains the Tompouce keybinding reference.
 
-## Jam together (experimental)
+## Jam together
 
-Jam mode — several Tompouces playing together over the network, everyone
-hearing the same mix at the same shared instant — is experimental and not
-for a live set. Rooms, owner-signed invites, shared editing, clock sync,
-dual-stack LAN discovery, managed local directors and the Bakery web guides
-exist. The Flok bridge and the remaining long-running acceptance work are
-still being built. The wiki page below has the current list.
+Jam mode lets several Tompouces play together over the network: everyone
+hears the same mix at the same shared instant. Rooms, owner-signed invites,
+shared editing, clock sync, dual-stack LAN discovery, managed local
+directors, sample and slider sharing, the Flok bridge and the Bakery web
+guides are implemented. The full test suite, the three-host LAN matrix and
+the Bakery staging checks pass. As with any networked setup, rehearse on the
+network you plan to use.
 
 - The public room server lives at [Bakery](https://bakery.andrath.nl/), with
   setup guides for hosting, joining, nicknames, LAN play and recovery.
@@ -178,10 +179,11 @@ still being built. The wiki page below has the current list.
 - `--join LINK` and interactive `/collab join` share the same consent flow;
   `--noconfirm` skips the prompt for automated runs while keeping the
   explicit host allowlist.
-- The design brief is [`docs/multiplayer.md`](docs/multiplayer.md); `TODO.md`
-  tracks what is actively being worked on.
+- The design brief is [`docs/multiplayer.md`](docs/multiplayer.md), and
+  [`docs/collab.md`](docs/collab.md) records the current verification.
+  `TODO.md` tracks the remaining hosting and operations work.
 - The wiki has a [Collaborative jamming](docs/wiki/Collaborative-Jamming.md)
-  page with the current build status and how to try the pieces that exist.
+  page with host, join, LAN and recovery guidance.
 - Feedback is welcome: musical experiments and session reports in
   [Discussions](https://github.com/ekollof/tompouce/discussions), bugs with
   reproduction steps in [Issues](https://github.com/ekollof/tompouce/issues).
@@ -200,13 +202,13 @@ still being built. The wiki page below has the current list.
 - `src/wavetable.c` — procedural bandlimited single-cycle tables (`inst wt:<name>`)
 - `src/mcp.c` — MCP JSON-RPC server + UI orchestration
 - `src/csound_host.c` — isolated native Csound orchestra renderer
-- `director/` — standalone Jam-mode room server: admission, ordering, relay, opaque store (experimental; build with `-DWITH_DIRECTOR=ON`)
-- `src/collab*.c`, `include/collab*.h` — Jam-mode client: transport, session, nicknames, staged activation, capability gates (experimental)
+- `director/` — standalone Jam-mode room server: admission, ordering, relay, opaque store (build with `-DWITH_DIRECTOR=ON`)
+- `src/collab*.c`, `include/collab*.h` — Jam-mode client: transport, session, nicknames, staged activation, capability gates
 
 ## Docs
 
 - [`docs/wiki/Home.md`](docs/wiki/Home.md) — project handbook: installation, live coding, sounds, visuals, integrations, development and troubleshooting
-- [`docs/wiki/Collaborative-Jamming.md`](docs/wiki/Collaborative-Jamming.md) — Jam mode: playing together, the Bakery server, LAN discovery and current build status (experimental)
+- [`docs/wiki/Collaborative-Jamming.md`](docs/wiki/Collaborative-Jamming.md) — Jam mode: playing together, the Bakery server, LAN discovery and recovery
 - [`docs/collab-lan-testing.md`](docs/collab-lan-testing.md) — reproducible three-host tmux LAN QA harness
 - [`docs/wiki/Learn-Strudel.md`](docs/wiki/Learn-Strudel.md) — official Strudel workshops, reference pages and learning resources
 - [GitHub Discussions](https://github.com/ekollof/tompouce/discussions) — questions, ideas and musical showcases

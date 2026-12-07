@@ -1,6 +1,6 @@
 # Jamming together (Jam mode)
 
-Tompouce has an experimental Jam mode for playing together over the network:
+Tompouce has a Jam mode for playing together over the network:
 each player runs their own Tompouce, and a small room server (the *director*)
 keeps everyone's code and timing in sync. Everyone hears the same mix because
 every client evaluates the same shared program at the same shared instant.
@@ -17,31 +17,32 @@ when empty. See [how encryption works](https://bakery.andrath.nl/safety/),
 [privacy](https://bakery.andrath.nl/privacy/) and
 [rules & abuse](https://bakery.andrath.nl/abuse/).
 
-## Status: experimental
+## Status
 
-Jam mode is ready for small experiments, not for a live set. Working today:
+Jam mode is implemented and verified. Working today:
 
-- the standalone director (`tompouce-director`, built with `-DWITH_DIRECTOR=ON`);
+- the standalone director (`tompouce-director`, built with `-DWITH_DIRECTOR=ON`)
+  and the local sidecar used by `/collab host --local`;
 - encrypted transport, room admission, roles/ACLs, reconnect and opaque
   persistence;
 - rooms, owner-signed invites, invite/owner-link joins and join codes;
-- shared-document typing updates, reconnect diffs and focused editor
-  synchronization;
-- staged program activation with a no-rewind late path;
-- clock synchronization with epsilon, drift, maximum delay and audio-fit
-  status;
+- shared-document typing, reconnect diffs, remote cursors and selections;
+- shared evaluations with staged activation and a no-rewind late path;
+- shared samples and sliders with per-target capability consent;
+- clock synchronization with epsilon, drift, maximum delay and audio fit;
 - dual-stack LAN discovery over mDNS with a UDP fallback;
-- managed local directors through `/collab host --local`;
-- remote cursors and selections in the focused slot;
-- per-slot capability gates for OSC and MIDI output;
-- native director TLS with certificate verification;
+- the Bakery web front end, invitation pages, owner console and guides;
+- native director TLS with certificate verification and SIGHUP reload;
 - the sandboxed `/hydra` visualizer;
-- the Bakery front door, web invitation pages and guides.
+- the Flok bridge, with the documented limitation that Flok has no shared
+  clock, so each side keeps its own.
 
-Remaining work includes the long-running soak and full acceptance pass and
-the Flok bridge. The full design brief is
-[`docs/multiplayer.md`](https://github.com/ekollof/tompouce/blob/master/docs/multiplayer.md);
-`TODO.md` tracks the milestones.
+The full test suite, the three-host LAN matrix, the Bakery staging checks and
+the two-client TUI session pass. Verification details live in
+[`docs/collab.md`](https://github.com/ekollof/tompouce/blob/master/docs/collab.md);
+the design reference is
+[`docs/multiplayer.md`](https://github.com/ekollof/tompouce/blob/master/docs/multiplayer.md).
+Rehearse on the network you plan to use, and treat public lobbies as public.
 
 ## Host and invite
 

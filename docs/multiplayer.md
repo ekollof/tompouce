@@ -7,16 +7,16 @@
 > their `collab` names, so this brief uses both: "Jam mode" for the
 > experience, `collab…` for the implementation.
 
-Status: **experimental; Jam mode is not ready for a live set.** The standalone
-director, room/eval flow, identity and role gates, persistence, rate limits,
-shared-document host/wire path and editor integration, kind=2 awareness,
-snapshot-request compaction, native director TLS, invite/owner-link joins,
-clock synchronization and the Bakery web front door exist. LAN scanning is
-mDNS-first with a UDP fallback and flattens dual-stack announcements per
-director. Long-running soak/full acceptance and the Flok bridge remain;
-`TODO.md` is the implementation tracker. This remains a
-design brief: nothing here exists unless it is cited as an existing file or
-function.
+Status: **implemented and verified.** The standalone director, room/eval flow,
+identity and role gates, persistence, rate limits, shared-document host/wire
+path and editor integration, kind=2 awareness, snapshot-request compaction,
+native director TLS, invite/owner-link joins, clock synchronization, samples
+and sliders, the Bakery web front end, the Flok bridge and the public-instance
+controls all exist. The full test suite, the three-host LAN matrix, the Bakery
+staging checks and the two-client TUI session pass; `docs/collab.md` records
+the verification and `TODO.md` tracks the remaining operations work. This
+remains the design reference: nothing here exists unless it is cited as an
+existing file or function.
 Target repo: `github.com/ekollof/tompouce`. This brief was written against
 `master` at `090c3f3` ("Compressor structural latency…").
 Author: Pierre (Grok Bot) for Andrath, 2026-11-26. **Revision 2, 2026-11-26**
@@ -63,6 +63,14 @@ default, local-equivalent `live` eval, recent-software floors).
 > consent for automated runs while retaining the explicit host allowlist.
 > Three-host LAN and Bakery smoke runs applied owner and guest evaluations
 > on every client with zero re-anchors.
+>
+> **Revision note, 2026-12-08.** Implementation and verification are complete
+> through M8: rooms and invites, shared editing and cursors, samples and
+> sliders, clock sync, LAN discovery, the web front end, native TLS and the
+> Flok bridge are live. Appendix B is recorded in `docs/collab.md`; the
+> Bakery relayd/httpd log audit was fixed by disabling the default redirect
+> log and using connection-style vhost logs. Remaining work is operational
+> (Salt/docs sync), not protocol implementation.
 >
 > **Revision note, 2026-11-27 (ekollof), room roster (D12).** §12.5: F7
 > shows members with color, role, focused slot and activity state; F9
@@ -553,7 +561,7 @@ per-branch with a room-wide union (§12.6), decided in D13. One slot's runtime e
 | `src/audio_output.c`, `include/audio_output.h` | Add **`double audio_output_latency_seconds(void)`** (NEW). Use the backend-reported output latency: PipeWire `pw_stream_get_time_n()` delay, PulseAudio `pa_stream_get_latency()`, PortAudio `Pa_GetStreamInfo()->outputLatency`, OpenAL buffers × frames / rate. Return `NAN` when it is unknown. VERIFY each backend's API. |
 | `include/event.h`, `src/js_audio.c`, `src/osc_output.c`, `src/midi.c` | Add a per-event **origin tag**: `AudioEvent` gains `uint16_t slot` (NEW). Derive it from the namespaced branch id in the hap's `id` control. Gate OSC and MIDI emission through `collab_capability_allowed(slot, CAP_OSC/CAP_MIDI_OUT, target)` (NEW) **on the generator, before preparation**. `osc_output.h` already says "Prepare on the generator. Send on the consumer, never in audio", so the check goes in `osc_output_prepare()`'s caller. |
 | `src/websamp.c`, `include/websamp.h` | Add `websamp_prefetch(const char *token)` (NEW): a non-blocking enqueue of the download path that `websamp_acquire()` uses lazily today. While any room slot is remote, `curl_new()` refuses a host until `/collab allow samples <host>` (exact hostname, one console line, no allow-all). |
-| `src/tui.c`, `src/tui_commands.h`, `src/tui_terminal.h` | Slot view, `/collab` and `:collab` commands (including `:join <link>`, `/join <link>`, the join consent prompt and `/collab invite --qr`), the top-level `/nick` command, remote cursors, status segment, F9 slot list in Jam mode, edit capture (§9.3) and the remote-delta apply path that bypasses snapshot undo (§9.3). |
+| `src/tui.c`, `src/tui_commands.h`, `src/tui_terminal.h` | Slot view, `/collab` and `:collab` commands (including `:join <link>`, `/join <link>`, the join consent prompt and `/collab invite --qr`), the top-level `/nick` command, remote cursors, status segment, F9 slot list in Jam mode and the F7 roster, edit capture (§9.3) and the remote-delta apply path that bypasses snapshot undo (§9.3). |
 | `src/mcp.c` | When collab is active, `music_set_code` writes into the local user's focused slot and `music_evaluate` becomes a room eval request. Add the NEW read-only tool `music_collab_status`, which `test_mcp_security` must bound. |
 | `web/hydra.html` / companion | Hydra is a per-user display choice, defaulting to **local slots only**: in a room, `music_get_code` returns only slots the viewer authored (shared slot 0 counts as remote). `/collab allow hydra` (per-user, per-room-scoped, warned) opts that browser into rendering remote slots too; it is never room state and never owner-controlled. The page must be split before opt-in is recommended: a token-holding parent fetches code and draws HUD, while a tokenless opaque-origin iframe (`sandbox="allow-scripts"`, no `allow-same-origin`) receives code by `postMessage` and runs the `new Function` eval + WebGL there. Iframe CSP is `default-src 'none'`, `connect-src 'none'`, `img-src/media-src 'self'` plus a room asset allowlist path, `object-src 'none'`, `base-uri 'none'` (`unsafe-eval` lives only inside the iframe); `Permissions-Policy` denies camera, microphone, geolocation and display-capture; room assets serve from a path-confined companion directory (traversal refused), which is the unveil-style boundary. |
 | `src/main.c` | Add `--collab URL` (NEW), `--collab-nick NAME` (NEW) and **`--join LINK`** (NEW, the target of the `tompouce://` handler: parse, show the consent prompt, then connect). These sit next to the existing `--mcp`, `--mcp-port` and `--bpm` flags. |
@@ -661,16 +669,14 @@ the key to their Tompouce client. **The page never sends the room key, the
 invite secret or a passphrase to the server.** Those live in the URL
 fragment (`#…`), which browsers do not include in requests.
 
-**What exists today vs what is planned.** The live public site at
-`bakery.andrath.nl` is the static Hugo front door (`/`, `/guides/`,
-`/safety/`, `/privacy/`, `/abuse/`), served by httpd on castor — guides and
-policy pages, no room logic. The per-room app pages below (`/j/*`, `/o/*`,
-`/v1/*`, the WebSocket) are **Phase 5** (`web-collab/`): they do not exist
-yet, and the create-room page in particular is **not in v1** — rooms are
-created from the client (`/collab host`) until then. When Phase 5 lands,
-relayd path-routes `/j/*`, `/o/*`, `/v1/*` and the WebSocket to the director
-on loopback while httpd keeps the front door (recorded in TODO; Salt owns
-the relayd/httpd configs).
+**What exists today.** The live public site at `bakery.andrath.nl` is the
+static Hugo front door (`/`, `/guides/`, `/safety/`, `/privacy/`, `/abuse/`),
+served by httpd on castor. The per-room app pages below (`/j/*`, `/o/*`,
+`/v1/*`, the WebSocket) are implemented in `web-collab/` and embedded in the
+director; relayd path-routes `/j/*`, `/o/*`, `/v1/*` and the WebSocket to the
+director on loopback while httpd keeps the front door. The create-room page
+and owner console are live; rooms can also be created from the client with
+`/collab host`.
 
 **Stack (recommendation: a static, build-time-bundled vanilla ES module
 site, served by the director itself).**
@@ -707,14 +713,14 @@ the address bar after reading it when the user chooses "hide link".
 
 **Pages.**
 
-| Path | Page | What it does (all Phase 5 except the guides) |
+| Path | Page | What it does |
 |---|---|---|
-| `/` | **Create room** | Phase 5. Solves the proof-of-work, generates the owner key and room key **in the browser**, calls `POST /v1/rooms` with only the **public** owner key, and redirects to the owner console. Shows a loud warning that the **owner link is the room's master key** and must be saved. Also offers the command to create a room from the client (`/collab host`). |
-| `/o/<room>#v=1&s=<owner-seed>&k=<K>&e=<epoch>` | **Owner console** | Phase 5. Opens a WebSocket as the owner (only the signature of the challenge leaves the browser). Lists members (nicks decrypted locally), lists invites, creates invites (role, expiry, single-use or multi-use, join-code method), revokes invites, locks or unlocks the room, deletes the room. Kick with key rotation is **client-only in v1** (§14.6) to keep the page small; the console tells the owner to use `/collab kick`. |
-| `/j/<room>#v=1&o=<opk>&n=<invite-id>&i=<invite-seed>&k=<K>&e=<epoch>` | **Invite landing** | Phase 5. Shows the room's short id, the owner fingerprint, the role and expiry (from `GET /v1/invites/<id>`, which needs only the public id), and four actions: **Open in Tompouce** (the `tompouce://` link with the same fragment), **Copy join command** (`/collab join <https link>`), **Show QR**, **Install instructions**. No secret is ever sent. |
-| `/j/<room>` with no fragment | **Join with code** | Phase 5. Asks for the join code (read from the path or typed) and the passphrase, fetches the wrapped invite with `GET /v1/codes/<code>`, **unwraps it locally** (Argon2id in WebAssembly), then behaves like the landing page. |
+| `/` | **Create room** | Solves the proof-of-work, generates the owner key and room key **in the browser**, calls `POST /v1/rooms` with only the **public** owner key, and redirects to the owner console. Shows a loud warning that the **owner link is the room's master key** and must be saved. Also offers the command to create a room from the client (`/collab host`). |
+| `/o/<room>#v=1&s=<owner-seed>&k=<K>&e=<epoch>` | **Owner console** | Opens a WebSocket as the owner (only the signature of the challenge leaves the browser). Lists members (nicks decrypted locally), lists invites, creates invites (role, expiry, single-use or multi-use, join-code method), revokes invites, locks or unlocks the room, deletes the room. Kick with key rotation is **client-only** in v1 (§14.6) to keep the page small; the console tells the owner to use `/collab kick`. |
+| `/j/<room>#v=1&o=<opk>&n=<invite-id>&i=<invite-seed>&k=<K>&e=<epoch>` | **Invite landing** | Shows the room's short id, the owner fingerprint, the role and expiry (from `GET /v1/invites/<id>`, which needs only the public id), and four actions: **Open in Tompouce** (the `tompouce://` link with the same fragment), **Copy join command** (`/collab join <https link>`), **Show QR**, **Install instructions**. No secret is ever sent. |
+| `/j/<room>` with no fragment | **Join with code** | Asks for the join code (read from the path or typed) and the passphrase, fetches the wrapped invite with `GET /v1/codes/<code>`, **unwraps it locally** (Argon2id in WebAssembly), then behaves like the landing page. |
 | `/about`, `/privacy` | Static text | States what the server sees and what it does not (§14.9). |
-| `/guide`, `/guide/*` | Static setup guides | Phase 5 app-side copies; the live equivalents today are the Hugo `/guides/` on the front door (decision D11). Plain pages explaining how to set up rooms and connect people to your Tompouce: public rooms, E2E invite links, join codes, and LAN discovery. No accounts, no forms that submit secrets, no JavaScript beyond the shared header. |
+| `/guide`, `/guide/*` | Static setup guides | The live equivalents are the Hugo `/guides/` on the front door (decision D11). Plain pages explaining how to set up rooms and connect people to your Tompouce: public rooms, E2E invite links, join codes, and LAN discovery. No accounts, no forms that submit secrets, no JavaScript beyond the shared header. |
 
 **What the page does not do.** It does not play audio, evaluate code, host a
 code editor, or act as a full client. It is a front door. Co-editing and
@@ -1889,7 +1895,7 @@ row is under `/collab` unless the row says otherwise.
 | `/collab slot <n\|name>` | Focus a slot (also Ctrl+N and Ctrl+B, §12.2). |
 | `/collab slot rename\|delete\|share <name>` | Slot admin. `share` grants write to named members. |
 | `/collab mute <slot>` / `/collab solo <slot>` | **Local** listening only. This does not change the room or break sync; it filters by `AudioEvent.slot`. Room-wide code solos (§12.6) compose on top of this local monitor mute. |
-| `/collab tempo <bpm>` | `tempo_req` with `cps = bpm/240`. Plain `/bpm N` maps to this in Jam mode, and so does `setcpm` in your own slot. |
+| `/collab tempo <cps 0..4>` | `tempo_req` with cycles per second sent directly; BPM = cps × 240, so `0.55` is 132 BPM. Plain `/bpm N` changes only the local engine and does not move the room; `setcpm` in your own slot is per-slot metadata. |
 | `/collab quantum <live\|1/4\|1/2\|1\|2\|4\|8>` | Room quantum (owner only). Default `live`, like a local Alt+Enter (§8.7). |
 | `/collab latency [±ms\|auto]` | Show or trim `L_user`. `auto` resets to the backend-reported latency. |
 | `/collab allow <osc\|midi\|lv2\|samples\|shared-sound> <target>` or `/collab allow <csound\|hydra>` / `/collab deny …` | Consent gates (§13.2). The TUI also prompts on the first denied request; `Y` allows for the room, `n`/Esc denies for the process. `samples` takes an exact hostname and `shared-sound` takes an exact import name. `csound` and `hydra` take no target. `hydra` is a per-user display choice (local slots only vs rendering remote slots in your browser), never a room setting. Named outputs stay denied. |
@@ -1916,10 +1922,11 @@ meaning (details under F7 below).
   to activation: `⏱ c40.1 (0.3s)`.
 - **Ctrl+N / Ctrl+B** (next and previous track today) become **next and
   previous slot** in Jam mode, the same "move through buffers" idea.
-- **F9** (track list today) shows the **slot list** in Jam mode. Each row
-  shows color, slot name, owner's nick, state and the last eval cycle. The
-  states are `editing`, `queued c131`, `live`, `⚠ error`, `muted (local)` and
-  `missing sounds`. Enter focuses a slot.
+- **F9** shows the **slot list** in Jam mode (the same pane is the track
+  list outside a room). Each row shows color, slot name, owner's nick, state
+  and the last eval cycle. The states are `editing`, `queued c131`, `live`,
+  `⚠ error`, `muted (local)` and `missing sounds`. Ctrl+N / Ctrl+B or
+  `/collab slot <n>` focuses a slot; Enter does not.
 - **F7, F8 and Ctrl+T** (song mode, hold, copy to track) are disabled in
   Jam mode, except that **F7 opens the room roster** (§12.5): the key
   would otherwise print "unavailable", and a room-level list is the
@@ -2016,8 +2023,8 @@ The **F4** internals pane gets a "collab" block:
 ### 12.5 Room roster (F7)
 
 F7 is dead in Jam mode (song mode is off), so it shows the room roster:
-who is here, in whose color, doing what. F9 stays the slot list (§12.2); F4 stays
-the internals pane (§12.3).
+who is here, in whose color, doing what. F9 stays the slot list (§12.2); F4
+stays the internals pane (§12.3).
 
 - **Header row:** room short id, quantum (`live`/`q1`/…), member count,
   clock `ε`, E2E lock state. Same data as the status segment, one glance.
@@ -2718,7 +2725,7 @@ slot name, sample list or sound.
 | libcurl too old or no `wss` | Runtime `curl_version_info()` | Jam mode stays disabled with a clear message (§6.5). |
 | CRDT corruption or timeout in Yjs | Exception or timeout in `collab_doc` | Quarantine the slot doc, show `⚠resync` in the status line and F9, drop the local doc, and send `resync_req`; the director asks another writer for a full snapshot, and the slot clears when it applies. Unsent local edits in that slot are lost; a paste-back offer is not implemented. |
 | Snapshot owner offline | `snapshot_req` unanswered for 30 s | Ask the next editor with access. If the log reaches its hard cap, the director refuses new updates for that slot (`error size`) until someone sends a snapshot. |
-| Missing samples | Prefetch failure or no manifest entry | The existing fallback, a visible `⚠ missing sounds` in F9. |
+| Missing samples | Prefetch failure or no manifest entry | The existing fallback, a visible `⚠samples` in the status bar and detail in `/collab status`. |
 | Member exceeds limits | Director buckets | Drop and error; kick when sustained. |
 | Director overloaded | Event loop lag above 50 ms measured by the director | Shed load: `error busy` refuses new auth/join, `POST /v1/rooms` returns 503 `busy`, existing rooms keep flowing; the next on-time sweep clears it. `/metrics` reports lag, shedding state and refused joins. |
 | libcurl without WebSocket support | `curl_version_info()` | `/collab` reports it clearly and does nothing else. |

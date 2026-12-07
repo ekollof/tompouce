@@ -1018,7 +1018,7 @@ client (through libcurl) before a WebSocket exists.
 |---|---|
 | `GET /v1/pow` | Returns a proof-of-work challenge `{salt, bits, expires_s}` for room creation. |
 | `POST /v1/rooms` `{opk, pow:{salt, nonce}, quantum?}` | Creates a room owned by `opk`. Returns `{room}` (the opaque room id). E2E is on. The body never contains `K`. |
-| `GET /v1/codes/<code>` | Returns the passphrase-wrapped invite `{w, kdf, room}` for a join code (§14.4). Unknown codes return an indistinguishable decoy. |
+| `GET /v1/codes/<code>` | Returns the passphrase-wrapped invite `{w, kdf}` (§14.4). Legacy version-1 codes also include `room`. Unknown codes return a stable version-2 decoy. |
 | `GET /v1/invites/<id>` | Returns `{state:"ok"|"expired"|"revoked"|"exhausted"|"unknown", role, expires}` so the landing page can say whether a link is still good. |
 | `GET /`, `/j/<room>`, `/o/<room>`, `/assets/*` | The static web front end (§6.4). |
 | `GET /healthz`, `/metrics` | Public ops (§18.4): aggregate counts only, no ids or names. |
@@ -1848,22 +1848,24 @@ code.
   sound falls back exactly as it does today, and the slot shows `⚠ missing
   sounds: …`.
 
-### 11.3 Prefetch before activation
+### 11.3 Sample transfers during an eval
 
 When an `eval` arrives:
 
-1. After compiling, but **before** staging, intersect the composite's sample
-   tokens with the local cache and banks. The tokens come from
-   `metadata.samples` plus the room manifest.
+1. Stage the compiled eval for the shared cycle with its inline sample maps.
+   Fetch URL and GitHub `samples()` catalogs on the sample worker. Apply the
+   results in source order only while that eval is current. Also check the
+   remote slot authors' sample manifests against locally available files.
 2. For each missing entry whose host the user has allowed (§13.2), call
    `websamp_prefetch(token)` (NEW). That runs the existing public-URL policy
    and download path on a worker, never in the callback.
 3. Verify the hash: if `sha256(file) ≠ manifest.sha256`, keep the file but
    mark the entry **mismatch**. Do not substitute anything. Log it and show
    `⚠`. Divergence is visible, never silent.
-4. Stage the program. Today's lazy-load path still covers anything not yet
-   downloaded. That plays silence or the fallback for those notes, as it does
-   now, until the file arrives.
+4. Importing shared user sounds into the personal library requires consent for
+   the sound name in the current room. Transfers use a bounded queue and do
+   not delay staging. Missing sounds use the existing lazy-load or fallback
+   path until their files arrive.
 
 The director **never fetches URLs**. That keeps it out of SSRF territory, and
 with E2E it cannot see the URLs anyway (it is sealed).
@@ -1898,8 +1900,8 @@ row is under `/collab` unless the row says otherwise.
 | `/collab tempo <bpm>` | `tempo_req` with `cps = bpm/240`. Plain `/bpm N` maps to this in Jam mode, and so does `setcpm` in your own slot. |
 | `/collab quantum <live\|1/4\|1/2\|1\|2\|4\|8>` | Room quantum (owner only). Default `live`, like a local Alt+Enter (§8.7). |
 | `/collab latency [±ms\|auto]` | Show or trim `L_user`. `auto` resets to the backend-reported latency. |
-| `/collab allow <osc\|midi\|lv2\|samples> <target>` or `/collab allow <csound\|hydra>` / `/collab deny …` | Consent gates (§13.2). The TUI also prompts on the first denied request; `Y` allows for the room, `n`/Esc denies for the process. `samples` takes an exact hostname. `csound` and `hydra` take no target. `hydra` is a per-user display choice (local slots only vs rendering remote slots in your browser), never a room setting. Named outputs stay denied. |
-| `/collab share <sound>` / `/collab unshare <sound>` | Per-room explicit opt-in to upload imported user-sound slots as sealed subkey-3 blobs and publish their sealed manifest map (§11.2, D6). The public instance keeps the blob store off, so uploads there fail closed; a peer fetches, decrypts, verifies and imports the next slot. |
+| `/collab allow <osc\|midi\|lv2\|samples\|shared-sound> <target>` or `/collab allow <csound\|hydra>` / `/collab deny …` | Consent gates (§13.2). The TUI also prompts on the first denied request; `Y` allows for the room, `n`/Esc denies for the process. `samples` takes an exact hostname and `shared-sound` takes an exact import name. `csound` and `hydra` take no target. `hydra` is a per-user display choice (local slots only vs rendering remote slots in your browser), never a room setting. Named outputs stay denied. |
+| `/collab share <sound>` / `/collab unshare <sound>` | Per-room explicit opt-in to upload imported user-sound slots as sealed subkey-3 blobs and publish their sealed manifest map (§11.2, D6). The public instance keeps the blob store off. A peer can approve a named sound and then fetch, decrypt, verify and import its next slot. |
 | `/collab kick\|ban <name>` / `/collab lock [on\|off]` | Owner moderation. `kick` and `ban` **always rotate the room key** (§14.6). |
 | `/collab start` / `/collab stop` | Room transport (owner only). |
 | `/collab status` | Prints room, members, RTT, `θ`, `ε` and drift to the console. |
@@ -2495,10 +2497,10 @@ unwrapping path.
 **Creation (owner's client or the owner console):**
 
 ```text
-payload  P  = 0x01 ‖ opk(32) ‖ invite_id(16) ‖ isk_seed(32) ‖ K_e(32) ‖ epoch(u16)
+payload  P  = 0x02 ‖ opk(32) ‖ invite_id(16) ‖ isk_seed(32) ‖ K_e(32) ‖ epoch(u16) ‖ room_id(16)
 salt        = random(16)
 kw          = Argon2id(passphrase, salt, memlimit = 128 MiB, ops = 3, p = 1) → 32 B
-W           = XChaCha20-Poly1305(kw, random nonce, P, AD = "tpc-code-v1" ‖ room_id ‖ code)
+W           = XChaCha20-Poly1305(kw, random nonce, P, AD = "tpc-code-v2" ‖ code)
 code        = 12 characters from a 32-symbol alphabet without 0/O/1/I (60 bits), shown as 4-4-4
 passphrase  = 16 characters from the same alphabet (80 bits), generated, shown as 4-4-4-4
 ```
@@ -2512,9 +2514,10 @@ expires, is exhausted or is revoked. It never sees `passphrase`, `kw`, `P`,
 (`/collab join-code <host[:port]> <code>`, then a hidden passphrase prompt)
 or on the web landing page. They run `GET /v1/codes/<code>`, derive `kw`,
 decrypt `P` locally, and continue exactly like a link join (§14.2). The
-client **refuses KDF parameters outside** memlimit 16–512 MiB and ops 1–10,
-so a hostile server cannot make it burn arbitrary resources or weaken the
-wrapping.
+client requires the fixed version-2 KDF parameters above. For old 155-byte
+version-1 wraps, it accepts memlimit 16–512 MiB and ops 1–10 and uses the
+public `room` field in the original associated data. A version-1 client
+needs an upgrade to redeem version-2 codes.
 
 **Properties and limits.**
 
@@ -2525,7 +2528,8 @@ wrapping.
   harmless. Both together equal a leaked link.
 - Online guessing of the code is not an attack on the passphrase. The director
   rate-limits lookups (§13.6) and answers unknown codes with an
-  indistinguishable decoy derived from a server secret (T24).
+  stable decoy derived from a server secret (T24). Version-1 live lookups
+  retain their original response shape for compatibility.
 - Expiry, single-use or multi-use, revocation and epoch binding work exactly
   as for links, because the code wraps the same invite.
 - A stronger option, a PAKE such as OPAQUE or CPace so even a weak

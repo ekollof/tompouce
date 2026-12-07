@@ -582,13 +582,14 @@ int main(void) {
         CHECK(!strcmp(canonical,"K7QF-92XM-PD4T"),"code canonical text");
         CHECK(cl_code_wrap(&code_link,generated.code,generated.passphrase,
             &blob,NULL,0),"code wrap");
-        snprintf(opened.room,sizeof(opened.room),"%s",code_link.room);
+        CHECK(blob.wlen==CL_CODE_W_V2,"code uses private room payload");
         snprintf(opened.host,sizeof(opened.host),"%s","127.0.0.1");
         opened.port=7420;
         opened.plaintext=1;
         CHECK(cl_code_unwrap(&blob,generated.code,generated.passphrase,
             &opened,NULL,0),"code unwrap");
         CHECK(opened.kind==COLLAB_LINK_INVITE &&
+            !strcmp(opened.room,code_link.room) &&
             !memcmp(opened.opk,code_link.opk,sizeof(opened.opk)) &&
             !memcmp(opened.invite_id,code_link.invite_id,
                 sizeof(opened.invite_id)) &&
@@ -611,6 +612,10 @@ int main(void) {
             &opened,NULL,0),"hostile KDF rejected");
         CHECK(!cl_code_unwrap(&blob,generated.code,"",&opened,NULL,0),
             "empty passphrase rejected");
+        snprintf(opened.room,sizeof(opened.room),"%s","aaaaaaaaaaaaaaaaaaaaaaaaaa");
+        CHECK(strcmp(opened.room,code_link.room),"distinct expected room");
+        CHECK(!cl_code_unwrap(&blob,generated.code,generated.passphrase,
+            &opened,NULL,0),"wrong expected room rejected");
         cl_link_clear(&code_link);
         cl_link_clear(&opened);
         sodium_memzero(&blob,sizeof(blob));

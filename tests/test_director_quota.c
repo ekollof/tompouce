@@ -722,7 +722,7 @@ static void check_reload_override_live(void) {
 static void check_code_rate_live(void) {
     const char *binary=getenv("TOMPOUCE_DIRECTOR_BIN");
     char config_path[]="/tmp/tompouce-codes-XXXXXX";
-    char out[4096];
+    char out[4096], decoy[4096]="";
     int fd, port, status=0, i;
     pid_t pid;
     if (!binary || !*binary) binary="./build/tompouce-director";
@@ -741,8 +741,12 @@ static void check_code_rate_live(void) {
     for (i=0;i<5;i++) {
         assert(http_get(port,"/v1/codes/K7QF-92XM-PD4T","X-ClientIP",
             "203.0.125.7",out,sizeof(out),&status));
-        assert(status==200 && strstr(out,"\"kdf\"") &&
-            strstr(out,"\"room\""));
+        assert(status==200 && strstr(out,"\"kdf\"") && strstr(out,"\"w\"") &&
+            !strstr(out,"\"room\""));
+        const char *body=strstr(out,"\r\n\r\n");
+        assert(body);
+        if (!i) snprintf(decoy,sizeof(decoy),"%s",body);
+        else assert(!strcmp(body,decoy));
     }
     assert(http_get(port,"/v1/codes/K7QF-92XM-PD4T","X-ClientIP",
         "203.0.125.7",out,sizeof(out),&status));
@@ -751,6 +755,14 @@ static void check_code_rate_live(void) {
     assert(http_get(port,"/v1/codes/K7QF-92XM-PD4T","X-ClientIP",
         "203.0.126.7",out,sizeof(out),&status));
     assert(status==200);
+    kill(pid,SIGTERM);
+    assert(waitpid(pid,NULL,0)==pid);
+    pid=start_director_config_flags(binary,port,config_path,NULL,0);
+    for (i=0;i<6;i++) {
+        assert(http_get(port,"/v1/codes/K7QF-92XM-PD4T","X-ClientIP",
+            i<5?"203.0.125.7":"203.0.126.7",out,sizeof(out),&status));
+        assert(status==(i<5?200:429));
+    }
     kill(pid,SIGTERM);
     assert(waitpid(pid,NULL,0)==pid);
     assert(unlink(config_path)==0);

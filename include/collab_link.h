@@ -10,6 +10,8 @@
 #define CL_CODE_LEN 14
 #define CL_PASS_LEN 19
 #define CL_CODE_W_MAX 512
+#define CL_CODE_W_V1 155u
+#define CL_CODE_W_V2 171u
 #define CL_CODE_MEMLIMIT (128u*1024u*1024u)
 #define CL_CODE_OPS 3u
 typedef struct {

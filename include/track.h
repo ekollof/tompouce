@@ -39,6 +39,9 @@ void track_activate_locked(JsProgram *program, cJSON *metadata,
    case the caller keeps program/metadata. */
 int track_stage_program(JsProgram *program, cJSON *metadata,
     double activate_cycle, unsigned eval_seq);
+/* Apply offline sample maps if this program is still the newest stage. */
+int track_apply_sample_catalogs(const JsProgram *program, const cJSON *calls,
+    const cJSON *catalogs);
 /* Drop any staged program without activating it. */
 void track_clear_pending(void);
 

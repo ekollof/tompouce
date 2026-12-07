@@ -71,6 +71,19 @@ int main(void) {
     port=url_port(collab_room_tag());
     assert(port>0);
     collab_disconnect();
+    assert(!collab_join_code("192.0.2.1",port,1,code.code,code.passphrase,
+        err,sizeof(err)) && strstr(err,"bad join-code target"));
+    snprintf(config,sizeof(config),"%s/config/tompouce/collab.json",root);
+    FILE *policy=fopen(config,"w");
+    assert(policy);
+    assert(fputs("{\"join_handler\":{\"allowed_hosts\":[\"localhost\"]}}",
+        policy)>=0 && fclose(policy)==0);
+    collab_consent_reload();
+    assert(!collab_join_code("127.0.0.1",port,1,code.code,code.passphrase,
+        err,sizeof(err)) && strstr(err,"not allowlisted"));
+    assert(!collab_joined());
+    assert(unlink(config)==0);
+    collab_consent_reload();
     if (!collab_join_code("127.0.0.1",port,1,code.code,code.passphrase,
             err,sizeof(err))) {
         fprintf(stderr,"join-code failed: %s\n",err);

@@ -44,22 +44,28 @@ const manifest = JSON.parse(await fs.readFile(path.join(dist, 'manifest.json'),
 const requests = [];
 const joinCode = 'K7QF-92XM-PD4T';
 let kdfOverride = {};
+let legacyCode = false;
 const passphrase = 'TW3K9HDPQMXA7R2E';
 const inviteSeed = bytes(0x40, 32);
 const ownerKeys = sodium.crypto_sign_seed_keypair(inviteSeed);
 const codeRoomKey = bytes(0x90, 32);
-const payload = Buffer.concat([Buffer.from([1]),
+const payload = Buffer.concat([Buffer.from([2]),
   Buffer.from(ownerKeys.publicKey), Buffer.from(bytes(0, 16)),
   Buffer.from(inviteSeed), Buffer.from(codeRoomKey),
-  Buffer.from([0, 7])]);
+  Buffer.from([0, 7]), Buffer.alloc(16)]);
 const kdfSalt = bytes(0x11, 16);
 const kdfKey = sodium.crypto_pwhash(32, Buffer.from(passphrase),
-  kdfSalt, 3, 16 * 1024 * 1024, sodium.crypto_pwhash_ALG_ARGON2ID13);
+  kdfSalt, 3, 128 * 1024 * 1024, sodium.crypto_pwhash_ALG_ARGON2ID13);
 const wrapNonce = bytes(0x22, 24);
 const wrapped = Buffer.concat([Buffer.from(wrapNonce),
   Buffer.from(sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(payload,
-    Buffer.from(`tpc-code-v1${room}${joinCode}`), null, wrapNonce,
+    Buffer.from(`tpc-code-v2${joinCode}`), null, wrapNonce,
     kdfKey))]);
+const legacyPayload=Buffer.from(payload.subarray(0,115));
+legacyPayload[0]=1;
+const legacyWrapped=Buffer.concat([Buffer.from(wrapNonce),
+  Buffer.from(sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(legacyPayload,
+    Buffer.from(`tpc-code-v1${room}${joinCode}`), null, wrapNonce,kdfKey))]);
 const expectedCodeFingerprint = base32(createHash('sha256')
   .update(ownerKeys.publicKey).digest().subarray(0, 10));
 const headers = {
@@ -122,9 +128,9 @@ function json(response, code, value) {
 const server = http.createServer(async (request, response) => {
   requests.push({ url: request.url, headers: request.headers, method: request.method });
   if (request.url === `/v1/codes/${joinCode}`) {
-    json(response,200,{w:b64(wrapped),room,
+    json(response,200,{...(legacyCode?{w:b64(legacyWrapped),room}:{w:b64(wrapped)}),
       kdf:{alg:'argon2id13',salt:b64(kdfSalt),
-        memlimit:16*1024*1024,ops:3,...kdfOverride}});
+        memlimit:128*1024*1024,ops:3,...kdfOverride}});
     return;
   }
   if (request.url.startsWith('/v1/owner-challenge?')) {
@@ -246,6 +252,16 @@ try {
   assert.equal(redeemed.room, room);
   assert.equal(redeemed.fingerprint, expectedCodeFingerprint);
   assert.match(redeemed.nativeLink, /^tompouce:\/\/join\//);
+  legacyCode=true;
+  await browser.evaluate(`(()=>{
+    window.__code=null;
+    document.getElementById('redeem').click();
+  })()`);
+  await browser.until(`Boolean(window.__code) ||
+    document.getElementById("code-status").textContent.startsWith("Refused:")`);
+  assert.equal(await browser.evaluate('window.__code?.nativeLink'),redeemed.nativeLink,
+    'legacy join code still redeems');
+  legacyCode=false;
   for (const override of [{ alg: 'argon2i13' }, { memlimit: 1 },
       { memlimit: 512 * 1024 * 1024 + 1 }, { ops: 0 }, { ops: 11 },
       { ops: 3.5 }]) {
@@ -308,7 +324,8 @@ try {
   assert.ok(decoy.kdf.memlimit >= 16 * 1024 * 1024 &&
     decoy.kdf.memlimit <= 512 * 1024 * 1024);
   assert.ok(decoy.kdf.ops >= 1 && decoy.kdf.ops <= 10);
-  assert.ok(decoy.w.length > 0 && /^[a-z2-7]{26}$/.test(decoy.room));
+  assert.equal(Buffer.from(decoy.w,'base64url').length,171);
+  assert.equal(decoy.room,undefined);
   await browser.page(`http://127.0.0.1:${directorPort}/j/${room}#${fragment}`);
   await browser.until('Boolean(window.__join)');
   assert.equal(await browser.evaluate('window.__join.fingerprint'),

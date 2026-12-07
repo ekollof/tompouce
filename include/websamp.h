@@ -1,5 +1,7 @@
 #ifndef WEBSAMP_H
 #define WEBSAMP_H
+#include <cjson/cJSON.h>
+#include <stdatomic.h>
 #include "collab_samples.h"
 #include "sounds.h"
 
@@ -16,6 +18,12 @@
 void websamp_load_code(const char *code);
 /* JSON array of evaluated samples(...) argument arrays, from the JS host. */
 void websamp_load_arguments(const char *json);
+/* Catalog resolution does not modify the live sample map. Applying the
+   returned catalog array (or NULL for inline maps only) never does I/O. */
+char *websamp_catalog_request(const cJSON *calls);
+cJSON *websamp_resolve_catalogs(const cJSON *calls, const atomic_int *cancelled);
+void websamp_stage_arguments(const char *json);
+void websamp_apply_catalogs(const cJSON *calls, const cJSON *catalogs);
 /* Bounded text fetch with the same public-URL and redirect policy. Owned. */
 char *websamp_fetch_text(const char *url);
 

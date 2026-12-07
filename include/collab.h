@@ -59,7 +59,9 @@ typedef enum {
     /* No user-supplied target; stored as "csound". */
     COLLAB_CAP_CSOUND=4,
     /* Per-user display choice; stored as "render". */
-    COLLAB_CAP_HYDRA=5
+    COLLAB_CAP_HYDRA=5,
+    /* Exact sound name; permits import into the user's sound library. */
+    COLLAB_CAP_SHARED_SOUND=6
 } CollabCap;
 /* Ephemeral remote cursor/selection state published over the kind=2
    awareness doc. Offsets are bytes in the focused slot's source. */
@@ -435,6 +437,9 @@ int collab_join_link(const CollabLink *link, const char *nick_override,
    unwrap it locally and join exactly like an invite link. */
 int collab_join_code(const char *host, unsigned port, int plaintext,
     const char *code, const char *passphrase, char *err, size_t errlen);
+int collab_resolve_code(const char *host, unsigned port, int plaintext,
+    const char *code, const char *passphrase, CollabLink *link,
+    char *err, size_t errlen);
 /* As collab_join_link with explicit private-CA/mTLS material for wss://. */
 int collab_join_link_tls(const CollabLink *link, const char *nick_override,
     const char *ca_file, const char *client_cert, const char *client_key,

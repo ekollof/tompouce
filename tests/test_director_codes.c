@@ -57,6 +57,9 @@ int main(void) {
     assert(!strcmp(found->room,room));
     assert(!strcmp(found->invite_id,invite));
     assert(!memcmp(found->salt,salt,sizeof(salt)));
+    assert(!add_code("mfrggzdfmztwq2lknnwg23tpoa","K7QF-92XM-PD4T",w,20,
+        128u*1024u*1024u,3));
+    assert(!strcmp(director_code_find("K7QF-92XM-PD4T")->room,room));
     assert(director_code_find("AAAA-AAAAA-AAAAA")==NULL);
     /* Replacement keeps one slot and new bytes. */
     memset(w,0xab,32);

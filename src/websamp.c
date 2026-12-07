@@ -686,7 +686,15 @@ struct WebMem {
     char *data;
     size_t size;
     size_t cap;
+    const atomic_int *cancelled;
 };
+
+static int web_fetch_cancelled(void *opaque, curl_off_t dtotal,
+    curl_off_t dnow, curl_off_t utotal, curl_off_t unow) {
+    const atomic_int *cancelled=opaque;
+    (void)dtotal; (void)dnow; (void)utotal; (void)unow;
+    return atomic_load(cancelled);
+}
 
 static size_t mem_write(void *contents, size_t size, size_t nmemb, void *userp) {
     if (nmemb != 0 && size > (size_t)-1 / nmemb) return 0;
@@ -773,14 +781,20 @@ static CURL *curl_new(const char *url) {
 
 static int http_get_mem(const char *url, struct WebMem *m) {
     char cur[WEB_URL];
+    if (!m->cap) m->cap=WEB_JSON_MAX;
     snprintf(cur, sizeof(cur), "%s", url);
     for (int hop = 0; hop < 4; hop++) {
+        if (m->cancelled && atomic_load(m->cancelled)) return 0;
         if (!websamp_url_allowed(cur)) return 0;
         CURL *curl = curl_new(cur);
         if (!curl) return 0;
         m->data = NULL;
         m->size = 0;
-        m->cap = WEB_JSON_MAX;
+        if (m->cancelled) {
+            curl_easy_setopt(curl,CURLOPT_NOPROGRESS,0L);
+            curl_easy_setopt(curl,CURLOPT_XFERINFOFUNCTION,web_fetch_cancelled);
+            curl_easy_setopt(curl,CURLOPT_XFERINFODATA,m->cancelled);
+        }
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, mem_write);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, m);
         CURLcode rc = curl_easy_perform(curl);
@@ -923,37 +937,44 @@ static int download_audio(const char *url, char *path_out, int pathlen) {
     return ok;
 }
 
-static int load_json_text(const char *text, const char *fallback_base) {
-    cJSON *root = cJSON_Parse(text);
-    if (!root) return 0;
+static int load_catalog(cJSON *root, const char *fallback_base) {
     char base[WEB_URL];
     base[0] = 0;
     if (fallback_base) snprintf(base, sizeof(base), "%s", fallback_base);
     int ok = json_add(root, base, (int)sizeof(base));
-    cJSON_Delete(root);
     if (!ok) return 0;
     return finish_call(base);
 }
 
-static int fetch_json_url(const char *url, const char *fallback_base) {
-    struct WebMem m = {0};
-    if (!http_get_mem(url, &m)) return 0;
-    const char *t = m.data ? m.data : "";
-    while (*t && isspace((unsigned char)*t)) t++;
-    int n = (*t == '{') ? load_json_text(t, fallback_base) : 0;
+static cJSON *read_catalog(const char *url, char base[WEB_URL],
+    size_t *remaining, const atomic_int *cancelled, int apply) {
+    if (!*remaining) return NULL;
+    struct WebMem m={.cap=*remaining,.cancelled=cancelled};
+    if (!http_get_mem(url,&m)) return NULL;
+    cJSON *root=cJSON_Parse(m.data);
     free(m.data);
-    return n;
+    if (!cJSON_IsObject(root)) {
+        cJSON_Delete(root);
+        return NULL;
+    }
+    snprintf(base,WEB_URL,"%s",url);
+    char *slash=strrchr(base,'/');
+    if (slash) slash[1]=0;
+    if (apply && !load_catalog(root,base)) {
+        cJSON_Delete(root);
+        return NULL;
+    }
+    if (!apply) *remaining-=m.size;
+    return root;
 }
 
-static int fetch_github_json(const char *spec) {
+static cJSON *read_github_catalog(const char *spec, char base[WEB_URL],
+    size_t *remaining, const atomic_int *cancelled, int apply) {
     char url[WEB_URL];
-    if (!websamp_github_to_url(spec, 1, url, (int)sizeof(url))) return 0;
+    if (!websamp_github_to_url(spec, 1, url, (int)sizeof(url))) return NULL;
     /* Directory that holds strudel.json, used when the file has no _base. */
-    char dir[WEB_URL];
-    snprintf(dir, sizeof(dir), "%s", url);
-    char *slash = strrchr(dir, '/');
-    if (slash) slash[1] = 0;
-    if (fetch_json_url(url, dir)) return 1;
+    cJSON *root=read_catalog(url,base,remaining,cancelled,apply);
+    if (root) return root;
     /* Documented default branch is main. Dirt-Samples still publishes master. */
     const char *p = spec + 7;
     int parts = 0;
@@ -965,18 +986,24 @@ static int fetch_github_json(const char *spec) {
         parts++;
         while (*p && *p != '/') p++;
     }
-    if (parts >= 3 || trailing) return 0;
+    if (parts >= 3 || trailing) return NULL;
     char retry[WEB_URL];
     snprintf(retry, sizeof(retry), "%s", spec);
     size_t L = strlen(retry);
     while (L > 0 && retry[L - 1] == '/') { retry[--L] = 0; }
-    if (L + 8 >= sizeof(retry)) return 0;
+    if (L + 8 >= sizeof(retry)) return NULL;
     memcpy(retry + L, "/master", 8);
-    if (!websamp_github_to_url(retry, 1, url, (int)sizeof(url))) return 0;
-    snprintf(dir, sizeof(dir), "%s", url);
-    slash = strrchr(dir, '/');
-    if (slash) slash[1] = 0;
-    return fetch_json_url(url, dir);
+    if (!websamp_github_to_url(retry, 1, url, (int)sizeof(url))) return NULL;
+    return read_catalog(url,base,remaining,cancelled,apply);
+}
+
+static cJSON *resolve_catalog(const char *spec, char base[WEB_URL],
+    size_t *remaining, const atomic_int *cancelled, int apply) {
+    if (!strcmp(spec,"bubo:waveforms")) spec=WAVEFORM_SPEC;
+    if (strncmp(spec,"github:",7)==0)
+        return read_github_catalog(spec,base,remaining,cancelled,apply);
+    if (!websamp_url_allowed(spec)) return NULL;
+    return read_catalog(spec,base,remaining,cancelled,apply);
 }
 
 /* ---- call scan --------------------------------------------------- */
@@ -988,17 +1015,13 @@ static int parse_call(const char *args, int len) {
     if (*p.s == '"' || *p.s == '\'' || *p.s == '`') {
         char spec[WEB_URL];
         if (!px_str(&p, spec, (int)sizeof(spec))) return 0;
-        if (!strcmp(spec,"bubo:waveforms")) return waveform_installed()?1:fetch_github_json(WAVEFORM_SPEC);
-        if (strncmp(spec, "github:", 7) == 0) return fetch_github_json(spec);
-        if (strncmp(spec, "https://", 8) == 0 || strncmp(spec, "http://", 7) == 0) {
-            if (!websamp_url_allowed(spec)) return 0;
-            char dir[WEB_URL];
-            snprintf(dir, sizeof(dir), "%s", spec);
-            char *slash = strrchr(dir, '/');
-            if (slash) slash[1] = 0;
-            return fetch_json_url(spec, dir);
-        }
-        return 0;
+        if (!strcmp(spec,"bubo:waveforms") && waveform_installed()) return 1;
+        char base[WEB_URL];
+        size_t remaining=WEB_JSON_MAX;
+        cJSON *root=resolve_catalog(spec,base,&remaining,NULL,1);
+        int n=root!=NULL;
+        cJSON_Delete(root);
+        return n;
     }
     char base[WEB_URL];
     base[0] = 0;
@@ -1090,16 +1113,88 @@ void websamp_load_code(const char *code) {
     if (n > 0) log_console("samples: %d name%s", n, n == 1 ? "" : "s");
 }
 
-void websamp_load_arguments(const char *json) {
+static int sample_call(const cJSON *call) {
+    return cJSON_IsArray(call) && cJSON_GetArraySize(call)<=3;
+}
+
+static int has_catalogs(const cJSON *calls) {
+    if (!cJSON_IsArray(calls) || cJSON_GetArraySize(calls)>64) return 0;
+    const cJSON *call;
+    cJSON_ArrayForEach(call,calls) {
+        if (sample_call(call) && cJSON_IsString(cJSON_GetArrayItem(call,0)))
+            return 1;
+    }
+    return 0;
+}
+
+char *websamp_catalog_request(const cJSON *calls) {
+    if (!has_catalogs(calls)) return NULL;
+    char *json=cJSON_PrintUnformatted(calls);
+    if (json && strlen(json)<WEB_JSON_MAX) return json;
+    free(json);
+    return NULL;
+}
+
+cJSON *websamp_resolve_catalogs(const cJSON *calls, const atomic_int *cancelled) {
+    if (!has_catalogs(calls)) return NULL;
+    cJSON *catalogs=cJSON_CreateArray();
+    if (!catalogs) return NULL;
+    size_t remaining=WEB_JSON_MAX;
+    const cJSON *call;
+    cJSON_ArrayForEach(call,calls) {
+        if (cancelled && atomic_load(cancelled)) goto fail;
+        const char *spec=sample_call(call)?
+            cJSON_GetStringValue(cJSON_GetArrayItem(call,0)):NULL;
+        char base[WEB_URL];
+        cJSON *root=NULL;
+        if (spec && (strcmp(spec,"bubo:waveforms") || !waveform_installed())) {
+            if (strlen(spec)<WEB_URL)
+                root=resolve_catalog(spec,base,&remaining,cancelled,0);
+            if (!root && (!cancelled || !atomic_load(cancelled)))
+                log_console("samples: catalog not loaded");
+        }
+        cJSON *entry=root?cJSON_CreateArray():cJSON_CreateNull();
+        if (!entry || !cJSON_AddItemToArray(catalogs,entry)) {
+            cJSON_Delete(entry);
+            cJSON_Delete(root);
+            goto fail;
+        }
+        if (root) {
+            if (!cJSON_AddItemToArray(entry,root)) {
+                cJSON_Delete(root);
+                goto fail;
+            }
+            cJSON *directory=cJSON_CreateString(base);
+            if (!directory || !cJSON_AddItemToArray(entry,directory)) {
+                cJSON_Delete(directory);
+                goto fail;
+            }
+        }
+    }
+    return catalogs;
+fail:
+    cJSON_Delete(catalogs);
+    return NULL;
+}
+
+static void apply_sample_calls(const cJSON *calls, const cJSON *catalogs,
+    int synchronous) {
     pthread_mutex_lock(&web_lock);
     slot_clear_all();
     pthread_mutex_unlock(&web_lock);
-    if (!json || strlen(json) >= WEB_JSON_MAX) return;
-    cJSON *calls = cJSON_Parse(json);
-    if (!cJSON_IsArray(calls) || cJSON_GetArraySize(calls) > 64) { cJSON_Delete(calls); return; }
+    if (!cJSON_IsArray(calls) || cJSON_GetArraySize(calls)>64) return;
     const cJSON *call;
+    int i=-1;
     cJSON_ArrayForEach(call,calls) {
-        if (!cJSON_IsArray(call) || cJSON_GetArraySize(call) > 3) continue;
+        i++;
+        if (!sample_call(call)) continue;
+        if (!synchronous && cJSON_IsString(cJSON_GetArrayItem(call,0))) {
+            const cJSON *catalog=cJSON_GetArrayItem(catalogs,i);
+            cJSON *root=cJSON_GetArrayItem(catalog,0);
+            if (root && !load_catalog(root,cJSON_GetStringValue(cJSON_GetArrayItem(catalog,1))))
+                log_console("samples: map not loaded");
+            continue;
+        }
         char *args = cJSON_PrintUnformatted(call);
         if (!args) continue;
         size_t n = strlen(args);
@@ -1107,7 +1202,24 @@ void websamp_load_arguments(const char *json) {
             log_console("samples: map not loaded");
         free(args);
     }
+}
+
+void websamp_apply_catalogs(const cJSON *calls, const cJSON *catalogs) {
+    apply_sample_calls(calls,catalogs,0);
+}
+
+static void load_argument_json(const char *json, int synchronous) {
+    cJSON *calls=json && strlen(json)<WEB_JSON_MAX?cJSON_Parse(json):NULL;
+    apply_sample_calls(calls,NULL,synchronous);
     cJSON_Delete(calls);
+}
+
+void websamp_stage_arguments(const char *json) {
+    load_argument_json(json,0);
+}
+
+void websamp_load_arguments(const char *json) {
+    load_argument_json(json,1);
 }
 
 static void split_token(const char *token, char *name, size_t nlen, int *idx) {

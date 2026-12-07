@@ -16,23 +16,30 @@ function add(key, value) {
 async function unwrap(code, passphrase, reply) {
   const kdf=reply?.kdf;
   if (!kdf || kdf.alg!=='argon2id13' || !kdf.salt || !reply.w ||
-      !reply.room || !/^[a-z2-7]{25}[aeimquy4]$/.test(reply.room) ||
       !Number.isInteger(kdf.memlimit) || !Number.isInteger(kdf.ops) ||
       kdf.memlimit<MEM_MIN || kdf.memlimit>MEM_MAX ||
       kdf.ops<1 || kdf.ops>10)
     throw new Error('missing KDF fields');
   const salt=decode64url(kdf.salt);
   const wrapped=decode64url(reply.w);
-  if (salt.length!==16 || wrapped.length<40 ||
-      wrapped.length>512) throw new Error('bad wrapped invite');
+  const v2=wrapped.length===171;
+  if (salt.length!==16 || (v2 ?
+      (kdf.memlimit!==128*1024*1024 || kdf.ops!==3) :
+      (wrapped.length!==155 || !/^[a-z2-7]{25}[aeimquy4]$/.test(reply.room))))
+    throw new Error('bad wrapped invite');
   const key=sodium.crypto_pwhash(32,bytes(passphrase),salt,kdf.ops,
     kdf.memlimit,sodium.crypto_pwhash_ALG_ARGON2ID13);
-  const ad=bytes(`tpc-code-v1${reply.room}${code}`);
-  const payload=sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null,
-    wrapped.subarray(24),ad,wrapped.subarray(0,24),key);
-  sodium.memzero(key);
-  if (!payload || payload.length!==115 || payload[0]!==1)
+  const ad=bytes(v2 ? `tpc-code-v2${code}` : `tpc-code-v1${reply.room}${code}`);
+  let payload;
+  try {
+    payload=sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null,
+      wrapped.subarray(24),ad,wrapped.subarray(0,24),key);
+  } finally {
+    sodium.memzero(key);
+  }
+  if (!payload || payload.length!==(v2?131:115) || payload[0]!==(v2?2:1))
     throw new Error('wrong passphrase or damaged invite');
+  const room=v2 ? base32(payload.subarray(115,131)) : reply.room;
   const opk=payload.subarray(1,33);
   const inviteId=base32(payload.subarray(33,49));
   const seed=payload.subarray(49,81);
@@ -42,9 +49,9 @@ async function unwrap(code, passphrase, reply) {
   const fragment=`v=1&o=${encode64url(opk)}&n=${inviteId}`+
     `&i=${encode64url(pair.privateKey)}&k=${encode64url(roomKey)}`+
     `&e=${epoch}`;
-  const url=`https://${location.host}/j/${reply.room}#${fragment}`;
+  const url=`https://${location.host}/j/${room}#${fragment}`;
   const link=parseLink(url);
-  return { room: reply.room, fingerprint: await fingerprintFromOpk(opk),
+  return { room, fingerprint: await fingerprintFromOpk(opk),
     nativeLink:`tompouce://join/${location.host}${link.path}#${fragment}` };
 }
 async function render() {

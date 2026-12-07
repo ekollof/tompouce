@@ -65,9 +65,10 @@ asks for the passphrase without echo, fetches the wrapped invite from the
 director, unwraps it locally and joins. A code alone is harmless; the
 code plus passphrase equals an invite link. The director checks the
 wrapped invite’s expiry, uses, revocation and key epoch, and answers
-unknown or dead codes with an indistinguishable decoy. The browser join
-page (`/j/<room>` without a fragment) uses the same wrapped-blob endpoint,
-with KDF limits enforced in the browser and local unwrapping.
+unknown or dead codes with a stable decoy shaped like a current code.
+Current codes wrap the room id along with the invite. They require a
+version-2-aware native client or browser join page. Updated clients can
+still redeem live version-1 codes.
 
 **Remote capabilities.** The first time remote room code asks for something
 your client has not allowed — OSC or MIDI output, an LV2/Carla plugin, a
@@ -84,9 +85,10 @@ room id; joining another room at the same director asks again.
 imported sound group into sealed user-sound sharing for the current room;
 `/collab unshare <sound>` removes it. The client uploads each slot as
 ciphertext to a self-hosted director with the blob store enabled, publishes
-a sealed digest-to-blob map, and peers fetch, decrypt, verify and import the
-bytes. The public instance keeps the blob store off, so nothing is uploaded
-there. Disabled by default.
+a sealed digest-to-blob map, and peers can approve imports of a named sound
+into their library for that room. Transfers run in the background. Until
+the import finishes, the sound may be missing from the performance. The
+public instance keeps the blob store off, so nothing is uploaded there.
 
 **See collaborators.** Remote cursors in the focused slot are drawn as
 one-cell blocks in each member's director-assigned color; remote

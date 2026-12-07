@@ -38,7 +38,10 @@ class Term:
                    XDG_STATE_HOME=root, TOMPOUCE_BANKS=root)
         env.pop('TMUX', None)
         env.pop('STY', None)
-        self.proc = subprocess.Popen([BINARY], stdin=self.slave,
+        env.pop('TOMPOUCE_NOCONFIRM', None)
+        self.console_log = Path(root) / 'console.log'
+        self.proc = subprocess.Popen([BINARY, '--console-log', str(self.console_log)],
+                                     stdin=self.slave,
                                      stdout=self.slave, stderr=self.slave,
                                      env=env, cwd=root)
         self.output = bytearray()
@@ -73,6 +76,16 @@ class Term:
 
     def send(self, data):
         os.write(self.master, data)
+
+    def wait_scan_result(self, node):
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            self.drain(0.05)
+            if self.console_log.exists() and re.search(
+                    rf'lan \d+: {re.escape(node)} ',
+                    self.console_log.read_text(errors='replace')):
+                return
+        raise AssertionError(f'no scan result for {node!r}')
 
     def close(self):
         if self.proc.poll() is None:
@@ -149,7 +162,14 @@ def main():
             term.wait('hosting', 30)
             term.send(f'\x1bOQ/node servername {name}\r'.encode())
             term.wait(f'node name {name}', 10)
-            term.send(b'\x1bOQ/collab scan\r')
+            lobby = f'http://127.0.0.1:{public_port}/j/' + 'a' * 26
+            term.send(f'\x1bOQ/collab scan\r\x1bOQ/collab join {lobby}\r'.encode())
+            term.wait('Join this room?', 10)
+            term.wait_scan_result(name)
+            term.drain(0.1)
+            assert 'Join this room?' in term.text(), term.text()
+            assert 'LAN nodes (Enter: rooms' not in term.text(), term.text()
+            term.send(b'n')
             term.wait('LAN nodes', 30)
             found = False
             for _ in range(32):

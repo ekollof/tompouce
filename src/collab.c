@@ -227,14 +227,13 @@ int collab_nick_check(const char *name, char *err, size_t errlen) {
     return nick_normalize(name,normalized,sizeof(normalized),err,errlen)>=0;
 }
 /* --- capability gates (section 13.2) --- */
-static int collab_test_allow_remote=0;
+static atomic_int collab_test_allow_remote=0;
 static uint8_t collab_challenge[CCR_CHALLENGE_BYTES];
 static int collab_have_challenge=0;
 static int collab_have_slider_echo=0;
 static int collab_have_doc_resync=0;
 /* Consent lookup lives below; declared here for the gate. */
-static int collab_consent_has(CollabCap cap, const char *room,
-    const char *target);
+static int collab_consent_current(CollabCap cap, const char *target);
 void collab_capability_set_test(int allow_remote) {
     collab_test_allow_remote=allow_remote?1:0;
 }
@@ -261,11 +260,7 @@ int collab_capability_allowed(uint16_t slot, CollabCap cap,
        missing target or room never matches. Call sites must pass the real
        target. Legacy URL-only grants intentionally do not match. */
     if (!target || !target[0]) return 0;
-    {
-        char room[COLLAB_ALLOW_ROOM_MAX+1];
-        if (!collab_consent_room(room,sizeof(room))) return 0;
-        return collab_consent_has(cap,room,target);
-    }
+    return collab_consent_current(cap,target);
 }
 /* --- generated default (section 18.3): adjective-noun, one CSPRNG byte
    per word masked to 7 bits over embedded 128-entry lists. --- */
@@ -325,7 +320,7 @@ static int collab_json_path(char *buf, size_t cap);
 static int collab_config_dir(char *buf, size_t cap);
 static char *collab_read_file(const char *path, size_t *outlen);
 static void collab_consent_load(void);
-static int collab_consent_loaded=0;
+static atomic_int collab_consent_loaded=0;
 /* Atomic save of a collab.json root (0600, tmp+rename). Consumes root. */
 static int collab_json_write(cJSON *root) {
     char path[1100], dir[1024], tmp[1120];
@@ -746,6 +741,7 @@ static CollabAllowRoom collab_allow_lv2[COLLAB_ALLOW_ROOMS_MAX];
 static CollabAllowRoom collab_allow_samples[COLLAB_ALLOW_ROOMS_MAX];
 static CollabAllowRoom collab_allow_csound[COLLAB_ALLOW_ROOMS_MAX];
 static CollabAllowRoom collab_allow_hydra[COLLAB_ALLOW_ROOMS_MAX];
+static CollabAllowRoom collab_allow_shared_sound[COLLAB_ALLOW_ROOMS_MAX];
 /* Session refusals: a prompt answered "no" is not repeated for the same
    room, capability and target until the process restarts. Grants remain
    the persisted decision; a refusal only suppresses the prompt. */
@@ -755,6 +751,7 @@ static CollabAllowRoom collab_refuse_lv2[COLLAB_ALLOW_ROOMS_MAX];
 static CollabAllowRoom collab_refuse_samples[COLLAB_ALLOW_ROOMS_MAX];
 static CollabAllowRoom collab_refuse_csound[COLLAB_ALLOW_ROOMS_MAX];
 static CollabAllowRoom collab_refuse_hydra[COLLAB_ALLOW_ROOMS_MAX];
+static CollabAllowRoom collab_refuse_shared_sound[COLLAB_ALLOW_ROOMS_MAX];
 typedef struct {
     int active;
     CollabCap cap;
@@ -762,10 +759,14 @@ typedef struct {
     char target[COLLAB_ALLOW_TARGET_MAX+1];
 } CollabConsentPending;
 static pthread_mutex_t collab_consent_pending_mu=PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t collab_consent_mu=PTHREAD_MUTEX_INITIALIZER;
+static char collab_consent_scope[COLLAB_ALLOW_ROOM_MAX+1];
+static atomic_int collab_samples_refresh;
 static CollabConsentPending collab_consent_pending;
 static const CollabCap collab_stored_caps[]={
     COLLAB_CAP_OSC,COLLAB_CAP_MIDI_OUT,COLLAB_CAP_LV2,
-    COLLAB_CAP_SAMPLES,COLLAB_CAP_CSOUND,COLLAB_CAP_HYDRA
+    COLLAB_CAP_SAMPLES,COLLAB_CAP_CSOUND,COLLAB_CAP_HYDRA,
+    COLLAB_CAP_SHARED_SOUND
 };
 /* User-sound sharing opt-in (§11.2, D6): imported sound groups the user
    explicitly agreed to upload as blobs. Persisted under "sample_share". */
@@ -787,6 +788,7 @@ static const char *collab_cap_key(CollabCap cap) {
     case COLLAB_CAP_SAMPLES: return "samples";
     case COLLAB_CAP_CSOUND: return "csound";
     case COLLAB_CAP_HYDRA: return "hydra";
+    case COLLAB_CAP_SHARED_SOUND: return "shared_sound";
     }
     return NULL;
 }
@@ -798,6 +800,7 @@ static CollabAllowRoom *collab_allow_table(CollabCap cap) {
     case COLLAB_CAP_SAMPLES: return collab_allow_samples;
     case COLLAB_CAP_CSOUND: return collab_allow_csound;
     case COLLAB_CAP_HYDRA: return collab_allow_hydra;
+    case COLLAB_CAP_SHARED_SOUND: return collab_allow_shared_sound;
     }
     return NULL;
 }
@@ -809,6 +812,7 @@ static CollabAllowRoom *collab_refuse_table(CollabCap cap) {
     case COLLAB_CAP_SAMPLES: return collab_refuse_samples;
     case COLLAB_CAP_CSOUND: return collab_refuse_csound;
     case COLLAB_CAP_HYDRA: return collab_refuse_hydra;
+    case COLLAB_CAP_SHARED_SOUND: return collab_refuse_shared_sound;
     }
     return NULL;
 }
@@ -846,6 +850,13 @@ static int collab_consent_listed(CollabAllowRoom *table, const char *room,
 static int collab_consent_has(CollabCap cap, const char *room,
     const char *target) {
     return collab_consent_listed(collab_allow_table(cap),room,target);
+}
+static int collab_consent_current(CollabCap cap, const char *target) {
+    int allowed;
+    if (pthread_mutex_trylock(&collab_consent_mu)!=0) return 0;
+    allowed=collab_consent_has(cap,collab_consent_scope,target);
+    pthread_mutex_unlock(&collab_consent_mu);
+    return allowed;
 }
 static int collab_consent_refused(CollabCap cap, const char *room,
     const char *target) {
@@ -964,12 +975,7 @@ static void collab_consent_clear(void) {
     memset(collab_allow_samples,0,sizeof(collab_allow_samples));
     memset(collab_allow_csound,0,sizeof(collab_allow_csound));
     memset(collab_allow_hydra,0,sizeof(collab_allow_hydra));
-    memset(collab_refuse_osc,0,sizeof(collab_refuse_osc));
-    memset(collab_refuse_midi,0,sizeof(collab_refuse_midi));
-    memset(collab_refuse_lv2,0,sizeof(collab_refuse_lv2));
-    memset(collab_refuse_samples,0,sizeof(collab_refuse_samples));
-    memset(collab_refuse_csound,0,sizeof(collab_refuse_csound));
-    memset(collab_refuse_hydra,0,sizeof(collab_refuse_hydra));
+    memset(collab_allow_shared_sound,0,sizeof(collab_allow_shared_sound));
     collab_join_confirm=1;
     collab_join_host_count=0;
     memset(collab_join_hosts,0,sizeof(collab_join_hosts));
@@ -1000,7 +1006,7 @@ static void collab_join_handler_load(const cJSON *root) {
 }
 /* Rebuild the in-memory tables from collab.json. Malformed entries are
    skipped; bounds from the static tables apply. */
-static void collab_consent_load(void) {
+static void collab_consent_load_locked(void) {
     char path[1100];
     char *text=NULL;
     cJSON *root=NULL, *allow=NULL;
@@ -1071,6 +1077,11 @@ static void collab_consent_load(void) {
         }
     }
     cJSON_Delete(root);
+}
+static void collab_consent_load(void) {
+    pthread_mutex_lock(&collab_consent_mu);
+    collab_consent_load_locked();
+    pthread_mutex_unlock(&collab_consent_mu);
 }
 void collab_consent_reload(void) {
     collab_consent_load();
@@ -1256,25 +1267,36 @@ double collab_latency_total_us(void) {
     cached_gen=collab_latency_gen;
     return cached_total;
 }
-int collab_join_host_allowed(const char *host) {
+static int collab_join_host_allowed_locked(const char *host) {
     int i;
-    if (!collab_consent_loaded) collab_consent_load();
     if (!host || !*host) return 0;
     if (!collab_join_host_count) return 1;
     for (i=0;i<collab_join_host_count;i++)
         if (!strcasecmp(collab_join_hosts[i],host)) return 1;
     return 0;
 }
-int collab_join_needs_consent(const char *host) {
-    if (!collab_consent_loaded) collab_consent_load();
-    return collab_join_confirm || !collab_join_host_allowed(host);
+int collab_join_host_allowed(const char *host) {
+    int ok;
+    pthread_mutex_lock(&collab_consent_mu);
+    if (!collab_consent_loaded) collab_consent_load_locked();
+    ok=collab_join_host_allowed_locked(host);
+    pthread_mutex_unlock(&collab_consent_mu);
+    return ok;
 }
-int collab_allow(CollabCap cap, const char *room, const char *target) {
+int collab_join_needs_consent(const char *host) {
+    int needed;
+    pthread_mutex_lock(&collab_consent_mu);
+    if (!collab_consent_loaded) collab_consent_load_locked();
+    needed=collab_join_confirm || !collab_join_host_allowed_locked(host);
+    pthread_mutex_unlock(&collab_consent_mu);
+    return needed;
+}
+static int collab_allow_locked(CollabCap cap, const char *room,
+    const char *target) {
     CollabAllowRoom *table=collab_allow_table(cap);
     cJSON *root=NULL;
     int ri, i;
     if (!table || !collab_allow_valid(room,target)) return 0;
-    if (!collab_consent_loaded) collab_consent_load();
     ri=collab_allow_room_index(table,room);
     if (ri<0) return 0;
     if (!table[ri].room[0]) {
@@ -1302,13 +1324,13 @@ int collab_allow(CollabCap cap, const char *room, const char *target) {
     collab_consent_refuse_remove(cap,room,target);
     return 1;
 }
-int collab_deny(CollabCap cap, const char *room, const char *target) {
+static int collab_deny_locked(CollabCap cap, const char *room,
+    const char *target) {
     CollabAllowRoom *table=collab_allow_table(cap);
     cJSON *root=NULL;
     int ri, i, found=-1;
     char saved[COLLAB_ALLOW_TARGET_MAX+1];
     if (!table || !collab_allow_valid(room,target)) return 0;
-    if (!collab_consent_loaded) collab_consent_load();
     for (ri=0;ri<COLLAB_ALLOW_ROOMS_MAX;ri++) {
         if (strcmp(table[ri].room,room)) continue;
         for (i=0;i<table[ri].ntargets;i++) {
@@ -1320,8 +1342,7 @@ int collab_deny(CollabCap cap, const char *room, const char *target) {
         break;
     }
     if (ri>=COLLAB_ALLOW_ROOMS_MAX || found<0) {
-        (void)collab_consent_refuse_add(cap,room,target);
-        return 1;
+        return collab_consent_refuse_add(cap,room,target);
     }
     snprintf(saved,sizeof(saved),"%s",table[ri].targets[found]);
     table[ri].ntargets--;
@@ -1348,6 +1369,24 @@ int collab_deny(CollabCap cap, const char *room, const char *target) {
     (void)collab_consent_refuse_add(cap,room,target);
     return 1;
 }
+int collab_allow(CollabCap cap, const char *room, const char *target) {
+    int ok;
+    pthread_mutex_lock(&collab_consent_mu);
+    if (!collab_consent_loaded) collab_consent_load_locked();
+    ok=collab_allow_locked(cap,room,target);
+    if (ok && cap==COLLAB_CAP_SHARED_SOUND && !strcmp(collab_consent_scope,room))
+        atomic_store(&collab_samples_refresh,1);
+    pthread_mutex_unlock(&collab_consent_mu);
+    return ok;
+}
+int collab_deny(CollabCap cap, const char *room, const char *target) {
+    int ok;
+    pthread_mutex_lock(&collab_consent_mu);
+    if (!collab_consent_loaded) collab_consent_load_locked();
+    ok=collab_deny_locked(cap,room,target);
+    pthread_mutex_unlock(&collab_consent_mu);
+    return ok;
+}
 static int collab_share_tag(char *out, size_t cap) {
     int n;
     const char *room_id=collab_room_id();
@@ -1355,6 +1394,7 @@ static int collab_share_tag(char *out, size_t cap) {
     n=snprintf(out,cap,"%s#%s",collab_url,room_id);
     return n>0 && (size_t)n<cap;
 }
+static void collab_samples_cancel_upload(const char *name);
 int collab_sample_share(const char *name, int on) {
     char backup[COLLAB_SHARE_MAX][COLLAB_SHARE_NAME_MAX+1];
     char backup_room[sizeof(collab_shared_room)];
@@ -1398,6 +1438,7 @@ int collab_sample_share(const char *name, int on) {
         collab_shared_count=backup_count;
         return 0;
     }
+    if (!on) collab_samples_cancel_upload(name);
     return 1;
 }
 int collab_sample_shared(const char *name) {
@@ -1428,12 +1469,11 @@ const char *collab_room_tag(void) {
     return collab_url;
 }
 int collab_consent_room(char *buf, size_t cap) {
-    const char *id=collab_room_id();
     int n;
     if (!buf || !cap) return 0;
-    buf[0]=0;
-    if (!collab_url[0] || !id[0]) return 0;
-    n=snprintf(buf,cap,"%s#%s",collab_url,id);
+    pthread_mutex_lock(&collab_consent_mu);
+    n=snprintf(buf,cap,"%s",collab_consent_scope);
+    pthread_mutex_unlock(&collab_consent_mu);
     return n>0 && (size_t)n<cap;
 }
 int collab_samples_host(const char *in, char *out, size_t cap) {
@@ -1865,7 +1905,12 @@ static JsProgram *collab_room_compile(JsProfile profile, JsProgram *previous,
 }
 /* Defined with the sample-manifest store below; called here. */
 static void collab_samples_prefetch_hook(void);
-static void collab_samples_publish_loaded(void);
+static void collab_samples_publish_loaded(int queue_uploads);
+static void collab_samples_queue_catalogs(JsProgram *program, char *request);
+static int collab_samples_queue_upload(const char *name, const char *path,
+    const uint8_t digest[32]);
+static void collab_samples_jobs_reset(void);
+static void collab_samples_jobs_pump(void);
 static void collab_samples_forget_member(uint32_t member);
 int collab_room_apply(double at_cycle, unsigned eval_seq, char *err,
     size_t errlen) {
@@ -1909,17 +1954,22 @@ int collab_room_apply(double at_cycle, unsigned eval_seq, char *err,
         collab_room_fail(err,errlen,"every room slot failed");
         return 0;
     }
-    /* Prefetch before activation (§11.3): union of remote authors'
-       manifests through the public-URL policy, off the audio callback.
-       Staging proceeds regardless; misses lazy-load as today. */
-    collab_samples_prefetch_hook();
+    const cJSON *samples=cJSON_GetObjectItemCaseSensitive(metadata,"samples");
+    char *catalog_request=websamp_catalog_request(samples);
+    if (catalog_request) javascript_retain(program);
     if (!track_stage_program(program,metadata,at_cycle,eval_seq)) {
+        if (catalog_request) javascript_free(program);
+        free(catalog_request);
         javascript_free(program);
         cJSON_Delete(metadata);
         collab_room_fail(err,errlen,"no live track to stage into");
         return 0;
     }
-    collab_samples_publish_loaded();
+    collab_samples_queue_catalogs(catalog_request?program:NULL,catalog_request);
+    /* Commit the shared activation before doing sample maintenance.
+       Missing assets can still resolve through the normal lazy path. */
+    collab_samples_prefetch_hook();
+    collab_samples_publish_loaded(1);
     return 1;
 }
 /* --- room session flow (M2, sections 7.3, 10.3, 14.5, 14.7) --- */
@@ -1991,6 +2041,8 @@ static struct {
 } collab_blob_maps[COLLAB_MAX_MEMBERS];
 static CsBlobEntry *collab_own_blobmap=NULL;
 static size_t collab_own_blobmap_n=0;
+static CsBlobEntry collab_uploaded_blobs[CS_BLOB_MAX_ENTRIES];
+static size_t collab_uploaded_blobs_n;
 static int collab_have_own_blobmap=0;
 /* Per-entry sample mismatches (§11.3, TODO M5 acceptance): the bounded
    list of (member, name, idx) entries whose local file failed the
@@ -2058,7 +2110,7 @@ static int collab_have_invite=0;
    joined. */
 static struct {
     int valid;
-    char url[256];
+    char url[sizeof(collab_url)];
     char room_id[CCR_ROOM_ID_LEN+1];
     uint8_t room_key[CCR_KEY_BYTES];
     int as_owner;
@@ -2098,27 +2150,29 @@ static int collab_key_removed(const uint8_t pk[CCR_PK_BYTES]) {
 }
 static atomic_int collab_joined_flag=0;
 int collab_consent_request(CollabCap cap, const char *target) {
-    char room[COLLAB_ALLOW_ROOM_MAX+1];
     int queued=0;
     if (!atomic_load(&collab_joined_flag) || !target || !target[0] ||
         strlen(target)>COLLAB_ALLOW_TARGET_MAX)
         return 0;
-    if (!collab_consent_room(room,sizeof(room))) return 0;
-    if (collab_consent_has(cap,room,target) ||
-        collab_consent_refused(cap,room,target))
-        return 0;
     /* Generator and worker threads only queue; never wait for the UI. */
-    if (pthread_mutex_trylock(&collab_consent_pending_mu)!=0) return 0;
+    if (pthread_mutex_trylock(&collab_consent_mu)!=0) return 0;
+    if (!collab_consent_scope[0] ||
+        collab_consent_has(cap,collab_consent_scope,target) ||
+        collab_consent_refused(cap,collab_consent_scope,target) ||
+        pthread_mutex_trylock(&collab_consent_pending_mu)!=0)
+        goto done;
     if (!collab_consent_pending.active) {
         collab_consent_pending.active=1;
         collab_consent_pending.cap=cap;
         snprintf(collab_consent_pending.room,
-            sizeof(collab_consent_pending.room),"%s",room);
+            sizeof(collab_consent_pending.room),"%s",collab_consent_scope);
         snprintf(collab_consent_pending.target,
             sizeof(collab_consent_pending.target),"%s",target);
         queued=1;
     }
     pthread_mutex_unlock(&collab_consent_pending_mu);
+done:
+    pthread_mutex_unlock(&collab_consent_mu);
     return queued;
 }
 static atomic_int collab_synced_flag=0;
@@ -2397,6 +2451,12 @@ static double collab_staged_cps=0.0;
    decision reads it yet (status/F7 panels are later). */
 static double collab_max_delay_ms=-1.0;
 static void collab_session_reset(void) {
+    collab_samples_jobs_reset();
+    atomic_store(&collab_samples_refresh,0);
+    pthread_mutex_lock(&collab_consent_mu);
+    collab_consent_scope[0]=0;
+    collab_consent_pending_clear();
+    pthread_mutex_unlock(&collab_consent_mu);
     scheduler_slider_clear();
     collab_slider_local.ready=0;
     sodium_memzero(collab_self_sk,sizeof(collab_self_sk));
@@ -4373,13 +4433,22 @@ static int collab_samples_read_file(const char *path, uint8_t **out,
     struct stat st;
     uint8_t *data;
     size_t got;
+    int fd;
     *out=NULL;
     *len_out=0;
-    if (!path || lstat(path,&st)!=0 || !S_ISREG(st.st_mode) ||
-        st.st_size<=0 || (uint64_t)st.st_size>CS_BLOB_DATA_MAX)
+    if (!path) return 0;
+    fd=open(path,O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC);
+    if (fd<0) return 0;
+    if (fstat(fd,&st)!=0 || !S_ISREG(st.st_mode) || st.st_size<=0 ||
+        (uint64_t)st.st_size>CS_BLOB_DATA_MAX) {
+        close(fd);
         return 0;
-    f=fopen(path,"rb");
-    if (!f) return 0;
+    }
+    f=fdopen(fd,"rb");
+    if (!f) {
+        close(fd);
+        return 0;
+    }
     data=malloc((size_t)st.st_size);
     if (!data) {
         fclose(f);
@@ -4402,7 +4471,7 @@ static int collab_samples_read_file(const char *path, uint8_t **out,
    in the cache, so nothing here downloads except a user's own shared sound
    upload. Unchanged snapshots stay quiet (sealed messages are
    rate-limited); an empty snapshot clears an older announcement. */
-static void collab_samples_publish_loaded(void) {
+static void collab_samples_publish_loaded(int queue_uploads) {
     CsManifestEntry *entries;
     CsBlobEntry *blobs;
     int n, bn=0, full=0;
@@ -4445,24 +4514,15 @@ static void collab_samples_publish_loaded(void) {
                 !cs_manifest_hash_file(path,digest,&size) ||
                 size>CS_BLOB_DATA_MAX)
                 continue;
-            at=cs_blobmap_find(collab_own_blobmap,collab_own_blobmap_n,
+            at=cs_blobmap_find(collab_uploaded_blobs,collab_uploaded_blobs_n,
                 digest);
             if (at>=0) {
                 snprintf(blob_id,sizeof(blob_id),"%s",
-                    collab_own_blobmap[at].blob);
+                    collab_uploaded_blobs[at].blob);
             } else {
-                uint8_t *data=NULL;
-                size_t len=0;
-                int up;
-                if (!collab_samples_read_file(path,&data,&len)) continue;
-                up=collab_samples_upload_blob(data,len,digest,blob_id);
-                sodium_memzero(data,len);
-                free(data);
-                if (!up) {
-                    log_console("Jam: samples: upload failed for %s:%d",
-                        name,idx);
-                    continue;
-                }
+                if (queue_uploads && !collab_samples_queue_upload(name,path,digest))
+                    full=1;
+                continue;
             }
             dot=strrchr(path,'.');
             snprintf(entries[n].name,sizeof(entries[n].name),"%s",name);
@@ -4784,23 +4844,46 @@ static size_t collab_blob_write(void *contents, size_t size,
    and the room's content subkey 3 (§11.2). The director only stores it. */
 #define COLLAB_BLOB_NONCE_BYTES 24
 #define COLLAB_BLOB_TAG_BYTES 16
-static int collab_blob_ad(const char *blob_id, uint8_t *ad, size_t cap) {
-    int n;
-    if (!blob_id || !ad || !cap) return 0;
-    n=snprintf((char *)ad,cap,"tpc-blob-v1%c%s%c%s",0,collab_roomid,0,
-        blob_id);
-    return n>0 && (size_t)n<cap?n:0;
+typedef struct {
+    CURL *curl;
+    struct curl_slist *headers;
+    uint8_t ad[128], key[32];
+    int adlen;
+} CollabBlobHttp;
+
+static void collab_blob_close(CollabBlobHttp *http) {
+    if (http->curl) curl_easy_cleanup(http->curl);
+    curl_slist_free_all(http->headers);
+    sodium_memzero(http,sizeof(*http));
 }
-int collab_samples_fetch_blob(const char *blob_id,
+
+static int collab_blob_open(CollabBlobHttp *http, const char *id) {
+    char url[1024], auth[192];
+    if (!collab_blob_http_target(id,url,sizeof(url),auth,sizeof(auth)))
+        return 0;
+    http->adlen=snprintf((char *)http->ad,sizeof(http->ad),
+        "tpc-blob-v1%c%s%c%s",0,collab_roomid,0,id);
+    http->curl=curl_easy_init();
+    http->headers=curl_slist_append(NULL,auth);
+    sodium_memzero(auth,sizeof(auth));
+    if (!http->curl || !http->headers || http->adlen<=0 ||
+        (size_t)http->adlen>=sizeof(http->ad)) {
+        collab_blob_close(http);
+        return 0;
+    }
+    memcpy(http->key,collab_sub_blob,sizeof(http->key));
+    collab_blob_curl(http->curl,url);
+    curl_easy_setopt(http->curl,CURLOPT_HTTPHEADER,http->headers);
+    return 1;
+}
+
+static int collab_blob_fetch(CollabBlobHttp *http,
     const uint8_t sha256[32], uint64_t size,
     uint8_t **data_out, size_t *len_out) {
-    char http_url[1024], auth[192];
-    uint8_t digest[32], ad[128];
+    uint8_t digest[32];
     uint8_t *plain=NULL;
     unsigned long long plainlen=0;
-    int adlen;
-    CURL *h=NULL;
-    struct curl_slist *hdrs=NULL;
+    CURL *h=http->curl;
     CollabBlobBody body={0};
     CURLcode code;
     long status=0;
@@ -4808,29 +4891,11 @@ int collab_samples_fetch_blob(const char *blob_id,
     if (len_out) *len_out=0;
     if (!sha256 || !size || size>CS_BLOB_DATA_MAX || !data_out || !len_out)
         return 0;
-    adlen=collab_blob_ad(blob_id,ad,sizeof(ad));
-    if (!adlen) return 0;
-    if (!collab_blob_http_target(blob_id,http_url,sizeof(http_url),auth,
-            sizeof(auth)))
-        return 0;
-    h=curl_easy_init();
-    if (!h) return 0;
-    hdrs=curl_slist_append(NULL,auth);
-    if (!hdrs) {
-        curl_easy_cleanup(h);
-        return 0;
-    }
-    sodium_memzero(auth,sizeof(auth));
-    collab_blob_curl(h,http_url);
-    curl_easy_setopt(h,CURLOPT_HTTPHEADER,hdrs);
     curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,collab_blob_write);
     curl_easy_setopt(h,CURLOPT_WRITEDATA,&body);
     code=curl_easy_perform(h);
     if (code==CURLE_OK)
         curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&status);
-    curl_slist_free_all(hdrs);
-    curl_easy_cleanup(h);
-    sodium_memzero(http_url,sizeof(http_url));
     if (code!=CURLE_OK || status!=200 || body.len<
             COLLAB_BLOB_NONCE_BYTES+COLLAB_BLOB_TAG_BYTES) {
         sodium_memzero(body.data,body.len);
@@ -4843,7 +4908,7 @@ int collab_samples_fetch_blob(const char *blob_id,
         plain=malloc((size_t)ctlen-COLLAB_BLOB_TAG_BYTES+1);
         if (!plain || crypto_aead_xchacha20poly1305_ietf_decrypt(plain,
                 &plainlen,NULL,body.data+COLLAB_BLOB_NONCE_BYTES,ctlen,
-                ad,(unsigned long long)adlen,body.data,collab_sub_blob)) {
+                http->ad,(unsigned long long)http->adlen,body.data,http->key)) {
             sodium_memzero(body.data,body.len);
             free(body.data);
             free(plain);
@@ -4868,47 +4933,44 @@ int collab_samples_fetch_blob(const char *blob_id,
     *len_out=(size_t)plainlen;
     return 1;
 }
-int collab_samples_upload_blob(const uint8_t *data, size_t len,
-    const uint8_t sha256[32], char out_id[CS_BLOB_ID_MAX]) {
-    char http_url[1024], auth[192], id[CS_BLOB_ID_MAX];
-    uint8_t ad[128], actual[32], raw[16], *sealed=NULL;
-    unsigned long long sealedlen=0;
-    size_t sealed_size;
-    CURL *h=NULL;
-    struct curl_slist *hdrs=NULL;
-    CURLcode code;
-    long status=0;
-    int adlen, ok=0;
-    if (!out_id) return 0;
-    out_id[0]=0;
-    if (!data || !len || len>CS_BLOB_DATA_MAX || !sha256) return 0;
-    crypto_hash_sha256(actual,data,len);
-    if (memcmp(actual,sha256,32)) return 0;
-    /* Random director-minted-style id: the director never sees the sound
-       digest, and two rooms cannot correlate uploads by id. */
+int collab_samples_fetch_blob(const char *id, const uint8_t sha256[32],
+    uint64_t size, uint8_t **data_out, size_t *len_out) {
+    CollabBlobHttp http={0};
+    if (data_out) *data_out=NULL;
+    if (len_out) *len_out=0;
+    if (!sha256 || !size || size>CS_BLOB_DATA_MAX || !data_out || !len_out ||
+        !collab_blob_open(&http,id)) return 0;
+    int ok=collab_blob_fetch(&http,sha256,size,data_out,len_out);
+    collab_blob_close(&http);
+    return ok;
+}
+
+static void collab_blob_new_id(char id[CS_BLOB_ID_MAX]) {
+    uint8_t raw[16];
     randombytes_buf(raw,sizeof(raw));
     id[0]='b';
-    sodium_bin2hex(id+1,sizeof(id)-1,raw,sizeof(raw));
-    adlen=collab_blob_ad(id,ad,sizeof(ad));
-    if (!adlen) return 0;
+    sodium_bin2hex(id+1,CS_BLOB_ID_MAX-1,raw,sizeof(raw));
+}
+
+static int collab_blob_upload(CollabBlobHttp *http, const uint8_t *data,
+    size_t len, const uint8_t sha256[32]) {
+    uint8_t actual[32], *sealed;
+    unsigned long long sealedlen=0;
+    size_t sealed_size;
+    CURL *h=http->curl;
+    CURLcode code;
+    long status=0;
+    int ok=0;
+    crypto_hash_sha256(actual,data,len);
+    if (memcmp(actual,sha256,32)) return 0;
     sealed_size=COLLAB_BLOB_NONCE_BYTES+len+COLLAB_BLOB_TAG_BYTES;
     sealed=malloc(sealed_size);
     if (!sealed) return 0;
     randombytes_buf(sealed,COLLAB_BLOB_NONCE_BYTES);
     if (crypto_aead_xchacha20poly1305_ietf_encrypt(
-            sealed+COLLAB_BLOB_NONCE_BYTES,&sealedlen,data,len,ad,
-            (unsigned long long)adlen,NULL,sealed,collab_sub_blob))
+            sealed+COLLAB_BLOB_NONCE_BYTES,&sealedlen,data,len,http->ad,
+            (unsigned long long)http->adlen,NULL,sealed,http->key))
         goto done;
-    if (!collab_blob_http_target(id,http_url,sizeof(http_url),auth,
-            sizeof(auth)))
-        goto done;
-    h=curl_easy_init();
-    if (!h) goto done;
-    hdrs=curl_slist_append(NULL,auth);
-    if (!hdrs) goto done;
-    sodium_memzero(auth,sizeof(auth));
-    collab_blob_curl(h,http_url);
-    curl_easy_setopt(h,CURLOPT_HTTPHEADER,hdrs);
     curl_easy_setopt(h,CURLOPT_CUSTOMREQUEST,"PUT");
     curl_easy_setopt(h,CURLOPT_POSTFIELDS,sealed);
     curl_easy_setopt(h,CURLOPT_POSTFIELDSIZE,(long)(COLLAB_BLOB_NONCE_BYTES+
@@ -4917,20 +4979,220 @@ int collab_samples_upload_blob(const uint8_t *data, size_t len,
     code=curl_easy_perform(h);
     if (code==CURLE_OK)
         curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&status);
-    if (code==CURLE_OK && status==200) {
-        snprintf(out_id,CS_BLOB_ID_MAX,"%s",id);
-        ok=1;
+    ok=code==CURLE_OK && status==200;
+done:
+    sodium_memzero(sealed,sealed_size);
+    free(sealed);
+    return ok;
+}
+
+int collab_samples_upload_blob(const uint8_t *data, size_t len,
+    const uint8_t sha256[32], char out_id[CS_BLOB_ID_MAX]) {
+    CollabBlobHttp http={0};
+    char id[CS_BLOB_ID_MAX];
+    if (!out_id) return 0;
+    out_id[0]=0;
+    if (!data || !len || len>CS_BLOB_DATA_MAX || !sha256) return 0;
+    collab_blob_new_id(id);
+    if (!collab_blob_open(&http,id)) return 0;
+    int ok=collab_blob_upload(&http,data,len,sha256);
+    collab_blob_close(&http);
+    if (ok) snprintf(out_id,CS_BLOB_ID_MAX,"%s",id);
+    return ok;
+}
+
+typedef enum { SAMPLE_WEB, SAMPLE_DOWNLOAD, SAMPLE_UPLOAD, SAMPLE_CATALOG } CollabSampleOp;
+typedef struct CollabSampleJob {
+    struct CollabSampleJob *next;
+    CollabSampleOp op;
+    uint32_t owner;
+    CsManifestEntry entry;
+    char source[1400];
+    char blob_id[CS_BLOB_ID_MAX];
+    CollabBlobHttp http;
+    uint8_t *data;
+    size_t len;
+    JsProgram *program;
+    char *request;
+    cJSON *calls, *catalogs;
+    int remote;
+    int ok;
+    atomic_int done, cancelled;
+} CollabSampleJob;
+
+static CollabSampleJob *collab_sample_head, *collab_sample_tail;
+static unsigned collab_sample_jobs;
+static int collab_sample_running;
+static int collab_sample_publish_dirty;
+static pthread_t collab_sample_thread;
+
+static void collab_sample_job_free(CollabSampleJob *job) {
+    if (job->data) {
+        sodium_memzero(job->data,job->len);
+        free(job->data);
+    }
+    collab_blob_close(&job->http);
+    javascript_free(job->program);
+    free(job->request);
+    cJSON_Delete(job->calls);
+    cJSON_Delete(job->catalogs);
+    free(job);
+}
+
+static void collab_samples_jobs_reset(void) {
+    CollabSampleJob *job=collab_sample_running?collab_sample_head->next:
+        collab_sample_head;
+    while (job) {
+        CollabSampleJob *next=job->next;
+        collab_sample_job_free(job);
+        job=next;
+    }
+    if (collab_sample_running) {
+        atomic_store(&collab_sample_head->cancelled,1);
+        collab_sample_head->next=NULL;
+        collab_sample_tail=collab_sample_head;
+    } else {
+        collab_sample_head=collab_sample_tail=NULL;
+    }
+    collab_sample_jobs=collab_sample_running?1:0;
+    collab_uploaded_blobs_n=0;
+    collab_sample_publish_dirty=0;
+}
+
+static void collab_samples_cancel_upload(const char *name) {
+    for (CollabSampleJob *job=collab_sample_head;job;job=job->next)
+        if (job->op==SAMPLE_UPLOAD && !strcmp(job->entry.name,name))
+            atomic_store(&job->cancelled,1);
+}
+
+static int collab_sample_queue(CollabSampleOp op, uint32_t owner,
+    const CsManifestEntry *entry, const char *source) {
+    for (CollabSampleJob *job=collab_sample_head;job;job=job->next) {
+        if (!atomic_load(&job->cancelled) && job->op==op && job->owner==owner &&
+            job->entry.idx==entry->idx && !strcmp(job->entry.name,entry->name) &&
+            !memcmp(job->entry.sha256,entry->sha256,sizeof(entry->sha256)) &&
+            (op==SAMPLE_UPLOAD || !strcmp(job->source,source))) return 1;
+    }
+    if (collab_sample_jobs>=CS_MANIFEST_MAX_ENTRIES) return 0;
+    CollabSampleJob *job=calloc(1,sizeof(*job));
+    if (!job) return 0;
+    atomic_init(&job->done,0);
+    atomic_init(&job->cancelled,0);
+    job->op=op;
+    job->owner=owner;
+    job->entry=*entry;
+    snprintf(job->source,sizeof(job->source),"%s",source);
+    if (collab_sample_tail) collab_sample_tail->next=job;
+    else collab_sample_head=job;
+    collab_sample_tail=job;
+    collab_sample_jobs++;
+    return 1;
+}
+
+static int collab_samples_queue_upload(const char *name, const char *path,
+    const uint8_t digest[32]) {
+    CsManifestEntry entry={0};
+    snprintf(entry.name,sizeof(entry.name),"%s",name);
+    memcpy(entry.sha256,digest,sizeof(entry.sha256));
+    return collab_sample_queue(SAMPLE_UPLOAD,0,&entry,path);
+}
+
+/* Catalog resolution uses the newest stage. Identical requests can finish
+   for that stage without repeating a fetch already in progress. */
+static void collab_samples_queue_catalogs(JsProgram *program, char *request) {
+    int remote=collab_remote_code();
+    CollabSampleJob *previous=NULL, *job=collab_sample_head;
+    while (job) {
+        CollabSampleJob *next=job->next;
+        if (job->op!=SAMPLE_CATALOG) {
+            previous=job;
+        } else if (request && !atomic_load(&job->cancelled) &&
+            remote==job->remote && !strcmp(request,job->request)) {
+            javascript_free(job->program);
+            job->program=program;
+            free(request);
+            return;
+        } else if (!previous && collab_sample_running) {
+            atomic_store(&job->cancelled,1);
+            previous=job;
+        } else {
+            if (previous) previous->next=next;
+            else collab_sample_head=next;
+            if (collab_sample_tail==job) collab_sample_tail=previous;
+            collab_sample_jobs--;
+            collab_sample_job_free(job);
+        }
+        job=next;
+    }
+    if (!request) return;
+    job=calloc(1,sizeof(*job));
+    if (!job) {
+        javascript_free(program);
+        free(request);
+        return;
+    }
+    atomic_init(&job->done,0);
+    atomic_init(&job->cancelled,0);
+    job->op=SAMPLE_CATALOG;
+    job->program=program;
+    job->request=request;
+    job->remote=remote;
+    if (collab_sample_running) {
+        job->next=collab_sample_head->next;
+        collab_sample_head->next=job;
+    } else {
+        job->next=collab_sample_head;
+        collab_sample_head=job;
+    }
+    if (!job->next) collab_sample_tail=job;
+    collab_sample_jobs++;
+}
+
+static int collab_sample_progress(void *opaque, curl_off_t dtotal,
+    curl_off_t dnow, curl_off_t utotal, curl_off_t unow) {
+    CollabSampleJob *job=opaque;
+    (void)dtotal; (void)dnow; (void)utotal; (void)unow;
+    return atomic_load(&job->cancelled);
+}
+
+static void *collab_sample_worker(void *arg) {
+    CollabSampleJob *job=arg;
+    uint8_t *data=NULL;
+    size_t len=0;
+    if (atomic_load(&job->cancelled)) goto done;
+    switch (job->op) {
+    case SAMPLE_CATALOG:
+        job->calls=cJSON_Parse(job->request);
+        job->catalogs=websamp_resolve_catalogs(job->calls,&job->cancelled);
+        break;
+    case SAMPLE_WEB:
+        job->ok=websamp_prefetch(job->source);
+        break;
+    case SAMPLE_DOWNLOAD:
+        job->ok=collab_blob_fetch(&job->http,job->entry.sha256,
+            job->entry.size,&job->data,&job->len);
+        break;
+    case SAMPLE_UPLOAD:
+        if (collab_samples_read_file(job->source,&data,&len)) {
+            job->ok=collab_blob_upload(&job->http,data,len,job->entry.sha256);
+            sodium_memzero(data,len);
+            free(data);
+        }
+        break;
     }
 done:
-    if (hdrs) curl_slist_free_all(hdrs);
-    if (h) curl_easy_cleanup(h);
-    sodium_memzero(auth,sizeof(auth));
-    sodium_memzero(http_url,sizeof(http_url));
-    if (sealed) {
-        sodium_memzero(sealed,sealed_size);
-        free(sealed);
+    collab_blob_close(&job->http);
+    atomic_store(&job->done,1);
+    return NULL;
+}
+
+static void collab_samples_jobs_cleanup(void) {
+    collab_samples_jobs_reset();
+    if (collab_sample_running) {
+        pthread_join(collab_sample_thread,NULL);
+        collab_sample_running=0;
+        collab_samples_jobs_reset();
     }
-    return ok;
 }
 /* Per-entry sample mismatches (§11.3, TODO M5 acceptance): helpers over
    the store declared with the other session state above. A fresh
@@ -5105,15 +5367,20 @@ void collab_samples_prefetch_stats(int *checked, int *fetched,
     if (fetched) *fetched=collab_prefetch_fetched;
     if (mismatch) *mismatch=collab_prefetch_mismatch;
 }
-/* After compiling but before staging: walk the union of remote slot
-   authors' stored file manifests and prefetch what is missing locally.
-   Present files are hash/size-checked against the manifest (divergence
-   is logged, never silent); missing URLs go through websamp_prefetch,
-   which applies the existing public-URL policy. Runs on the collab
-   poll thread, never in the audio callback. Staging proceeds regardless:
-   today's lazy-load path still covers anything not yet downloaded. */
+static int collab_sample_queue_download(uint32_t owner, const CsManifestEntry *en) {
+    char blob_id[CS_BLOB_ID_MAX];
+    if (!collab_samples_blob_for(owner,en->sha256,blob_id)) return 0;
+    if (!collab_consent_current(COLLAB_CAP_SHARED_SOUND,en->name)) {
+        collab_consent_request(COLLAB_CAP_SHARED_SOUND,en->name);
+        return 0;
+    }
+    return collab_sample_queue(SAMPLE_DOWNLOAD,owner,en,blob_id);
+}
+
+/* Check local files and queue missing media after staging the eval. */
 static void collab_samples_prefetch_hook(void) {
     int s, e;
+    uint8_t seen[COLLAB_MAX_MEMBERS]={0};
     for (s=0;s<collab_room_n;s++) {
         uint32_t owner;
         int mi, m;
@@ -5127,16 +5394,19 @@ static void collab_samples_prefetch_hook(void) {
                 mi=m;
                 break;
             }
-        if (mi<0) continue;
+        if (mi<0 || seen[mi]) continue;
+        seen[mi]=1;
         for (e=0;e<(int)collab_file_manifests[mi].n;e++) {
             const CsManifestEntry *en=&collab_file_manifests[mi].entries[e];
-            char path[512];
+            char path[1400];
             uint8_t digest[32];
             uint64_t size=0;
             collab_prefetch_checked++;
             /* A local hit is authoritative; verify it against the
                manifest, clear the missing verdict on success. */
-            if (websamp_cached_path(en->url,path,sizeof(path))) {
+            if (websamp_cached_path(en->url,path,sizeof(path)) ||
+                (!strncmp(en->url,"user://",7) &&
+                 user_sounds_slot_file(en->name,en->idx,path,sizeof(path))==1)) {
                 if (!cs_manifest_hash_file(path,digest,&size) ||
                     size!=en->size || memcmp(digest,en->sha256,32)) {
                     collab_prefetch_mismatch++;
@@ -5152,74 +5422,129 @@ static void collab_samples_prefetch_hook(void) {
                 }
                 continue;
             }
-            if (websamp_url_allowed(en->url) &&
-                websamp_prefetch(en->url) &&
-                websamp_cached_path(en->url,path,sizeof(path))) {
-                collab_prefetch_fetched++;
-                if (!cs_manifest_hash_file(path,digest,&size) ||
-                    size!=en->size || memcmp(digest,en->sha256,32)) {
-                    collab_prefetch_mismatch++;
-                    collab_samples_note_entry_mismatch(owner,en->name,
-                        en->idx);
-                    log_console("Jam: samples: mismatch %s:%d "
-                        "(downloaded file differs from manifest)",
-                        en->name,en->idx);
-                } else {
-                    collab_samples_clear_entry_mismatch(owner,en->name,
-                        en->idx);
-                    collab_samples_clear_missing(owner,en->name,en->idx);
-                }
-                continue;
-            }
-            /* Shared user sounds: the author's sealed blob map names
-               the exact bytes. Fetch by id, re-verify in the import,
-               then append the next slot. No URL or digest is logged. */
-            {
-                char blob_id[CS_BLOB_ID_MAX], ext[8];
-                const char *dot;
-                uint8_t *data=NULL;
-                size_t len=0, k;
-                int imported=0;
-                if (collab_samples_blob_for(owner,en->sha256,blob_id) &&
-                    collab_samples_fetch_blob(blob_id,en->sha256,
-                        en->size,&data,&len)) {
-                    dot=strrchr(en->url,'.');
-                    ext[0]=0;
-                    if (dot && dot[1] && strlen(dot+1)<sizeof(ext)) {
-                        for (k=1;dot[k];k++) {
-                            unsigned char c=(unsigned char)dot[k];
-                            if (!(c>='a' && c<='z') &&
-                                !(c>='A' && c<='Z') &&
-                                !(c>='0' && c<='9'))
-                                break;
-                        }
-                        if (dot[k]==0)
-                            (void)snprintf(ext,sizeof(ext),"%s",dot+1);
-                    }
-                    if (!ext[0])
-                        (void)snprintf(ext,sizeof(ext),"%s","wav");
-                    imported=user_sounds_import_bytes(en->name,en->idx,
-                        ext,data,len,en->sha256);
-                    sodium_memzero(data,len);
-                    free(data);
-                    if (imported==1) {
-                        collab_prefetch_fetched++;
-                        collab_samples_clear_missing(owner,en->name,
-                            en->idx);
-                        collab_samples_clear_entry_mismatch(owner,
-                            en->name,en->idx);
-                        log_console("Jam: samples: imported %s:%d",
-                            en->name,en->idx);
-                        continue;
-                    }
-                }
-            }
             collab_samples_note_missing(owner,en->name,en->idx);
-            log_console("Jam: samples: missing %s:%d "
-                "(still lazy-loads)",en->name,en->idx);
+            if (!(websamp_fetch_permitted(en->url) &&
+                  collab_sample_queue(SAMPLE_WEB,owner,en,en->url)) &&
+                !collab_sample_queue_download(owner,en))
+                log_console("Jam: samples: missing %s:%d (still lazy-loads)",
+                    en->name,en->idx);
         }
     }
 }
+static int collab_sample_entry_current(const CollabSampleJob *job) {
+    for (int i=0;i<COLLAB_MAX_MEMBERS;i++) {
+        if (!collab_file_manifests[i].used ||
+            collab_file_manifests[i].id!=job->owner) continue;
+        for (size_t j=0;j<collab_file_manifests[i].n;j++) {
+            const CsManifestEntry *en=&collab_file_manifests[i].entries[j];
+            if (en->idx==job->entry.idx && en->size==job->entry.size &&
+                !strcmp(en->name,job->entry.name) &&
+                !strcmp(en->url,job->entry.url) &&
+                !memcmp(en->sha256,job->entry.sha256,sizeof(en->sha256)))
+                return 1;
+        }
+    }
+    return 0;
+}
+
+static void collab_sample_complete(CollabSampleJob *job) {
+    const CsManifestEntry *en=&job->entry;
+    if (job->op==SAMPLE_CATALOG) {
+        if (job->catalogs && track_apply_sample_catalogs(job->program,
+                job->calls,job->catalogs))
+            collab_samples_publish_loaded(0);
+        return;
+    }
+    if (job->op==SAMPLE_UPLOAD) {
+        if (job->ok && collab_uploaded_blobs_n<CS_BLOB_MAX_ENTRIES) {
+            CsBlobEntry *blob=&collab_uploaded_blobs[collab_uploaded_blobs_n++];
+            memcpy(blob->sha256,en->sha256,sizeof(blob->sha256));
+            snprintf(blob->blob,sizeof(blob->blob),"%s",job->blob_id);
+            collab_sample_publish_dirty=1;
+        } else if (!job->ok) {
+            log_console("Jam: samples: shared sound upload failed");
+        }
+        return;
+    }
+    if (!collab_sample_entry_current(job)) return;
+    if (job->op==SAMPLE_WEB) {
+        char path[512];
+        uint8_t digest[32];
+        uint64_t size;
+        if (!job->ok || !websamp_cached_path(en->url,path,sizeof(path))) {
+            (void)collab_sample_queue_download(job->owner,en);
+            return;
+        }
+        collab_prefetch_fetched++;
+        if (!cs_manifest_hash_file(path,digest,&size) || size!=en->size ||
+            memcmp(digest,en->sha256,sizeof(digest))) {
+            collab_prefetch_mismatch++;
+            collab_samples_note_entry_mismatch(job->owner,en->name,en->idx);
+            log_console("Jam: samples: mismatch %s:%d (download differs from manifest)",
+                en->name,en->idx);
+            return;
+        }
+    } else {
+        const char *dot=strrchr(en->url,'.');
+        const char *ext=dot?dot+1:"wav";
+        if (strlen(ext)>6 || ext[strspn(ext,"abcdefghijklmnopqrstuvwxyz0123456789")])
+            ext="wav";
+        if (!job->ok || !collab_consent_current(COLLAB_CAP_SHARED_SOUND,en->name) ||
+            user_sounds_import_bytes(en->name,en->idx,ext,job->data,job->len,
+                en->sha256)!=1) return;
+        collab_prefetch_fetched++;
+        log_console("Jam: samples: imported %s:%d",en->name,en->idx);
+    }
+    collab_samples_clear_missing(job->owner,en->name,en->idx);
+    collab_samples_clear_entry_mismatch(job->owner,en->name,en->idx);
+}
+
+static void collab_samples_jobs_pump(void) {
+    static int cleanup_registered;
+    CollabSampleJob *job=collab_sample_head;
+    if (!job) return;
+    if (collab_sample_running) {
+        if (!atomic_load(&job->done)) return;
+        pthread_join(collab_sample_thread,NULL);
+        collab_sample_running=0;
+    } else if (!atomic_load(&job->cancelled) &&
+        (job->op==SAMPLE_CATALOG ||
+         (job->op==SAMPLE_UPLOAD?collab_sample_shared(job->entry.name):
+          collab_sample_entry_current(job)))) {
+        if (!cleanup_registered)
+            cleanup_registered=atexit(collab_samples_jobs_cleanup)==0;
+        if (job->op==SAMPLE_UPLOAD) collab_blob_new_id(job->blob_id);
+        if (job->op==SAMPLE_DOWNLOAD)
+            snprintf(job->blob_id,sizeof(job->blob_id),"%.*s",
+                (int)sizeof(job->blob_id)-1,job->source);
+        if ((job->op==SAMPLE_UPLOAD ||
+              (job->op==SAMPLE_DOWNLOAD &&
+               collab_consent_current(COLLAB_CAP_SHARED_SOUND,job->entry.name))) &&
+            collab_blob_open(&job->http,job->blob_id)) {
+            curl_easy_setopt(job->http.curl,CURLOPT_NOPROGRESS,0L);
+            curl_easy_setopt(job->http.curl,CURLOPT_XFERINFOFUNCTION,collab_sample_progress);
+            curl_easy_setopt(job->http.curl,CURLOPT_XFERINFODATA,job);
+        }
+        if (cleanup_registered &&
+            (job->op==SAMPLE_CATALOG || job->op==SAMPLE_WEB || job->http.curl) &&
+            pthread_create(&collab_sample_thread,NULL,collab_sample_worker,job)==0) {
+            collab_sample_running=1;
+            return;
+        }
+    }
+    collab_sample_head=job->next;
+    if (!collab_sample_head) collab_sample_tail=NULL;
+    collab_sample_jobs--;
+    if (!atomic_load(&job->cancelled)) collab_sample_complete(job);
+    collab_sample_job_free(job);
+    if (collab_sample_publish_dirty) {
+        for (CollabSampleJob *next=collab_sample_head;next;next=next->next)
+            if (next->op==SAMPLE_UPLOAD && !atomic_load(&next->cancelled)) return;
+        collab_sample_publish_dirty=0;
+        collab_samples_publish_loaded(0);
+    }
+}
+
 static int collab_handle_sealed_msg(const cJSON *obj) {
     const cJSON *from=cJSON_GetObjectItemCaseSensitive(obj,"from");
     const cJSON *enc=cJSON_GetObjectItemCaseSensitive(obj,"enc");
@@ -5661,6 +5986,7 @@ static int collab_install_room_key(const uint8_t key[32], uint16_t epoch) {
     if (!key) return 0;
     /* Manifests and blob ids are keyed by the room epoch: a rotation must
        re-upload opted-in user sounds under the new subkey 3. */
+    collab_samples_jobs_reset();
     free(collab_own_manifest);
     collab_own_manifest=NULL;
     collab_own_manifest_n=0;
@@ -6272,6 +6598,8 @@ int collab_poll(int timeout_ms) {
     CpMsg msg;
     int rc;
     if (!collab_transport) return -1;
+    if (atomic_exchange(&collab_samples_refresh,0)) collab_samples_prefetch_hook();
+    collab_samples_jobs_pump();
     (void)collab_local_active();
     collab_clock_pump();
     collab_awareness_pump();
@@ -7056,6 +7384,10 @@ static int collab_join_inner(const char *room_id, const uint8_t room_key[32],
         }
     }
     cJSON_Delete(joined);
+    pthread_mutex_lock(&collab_consent_mu);
+    snprintf(collab_consent_scope,sizeof(collab_consent_scope),"%s#%s",
+        collab_url,collab_roomid);
+    pthread_mutex_unlock(&collab_consent_mu);
     collab_joined_flag=1;
     atomic_fetch_add(&collab_membership_gen_ctr,1u);
     {
@@ -7302,51 +7634,46 @@ int collab_join_link(const CollabLink *link, const char *nick_override,
 }
 /* Fetch and parse GET /v1/codes/<code> from a LAN or self-hosted
    director. The response is public ciphertext plus the client's salt. */
+static int collab_http_json_timeout(const char *url, const char *post,
+    char **out, size_t *outlen, long *status_out, long timeout_s,
+    long connect_s);
+
 static int collab_code_get(const char *authority, unsigned port,
-    int plaintext, const char *code, CollabCodeBlob *blob, char *room,
+    const char *code, CollabCodeBlob *blob, char *room,
     size_t roomcap, char *err, size_t errlen) {
     char url[512];
-    CURL *h=NULL;
-    CollabBlobBody body={0};
-    CURLcode code_result;
+    char *body=NULL;
+    size_t bodylen=0;
     long status=0;
     cJSON *root=NULL;
     const cJSON *w_item, *room_item, *kdf, *alg, *salt, *mem, *ops;
     size_t outlen=0;
     int ok=0;
-    if (!authority || !port || port>65535 || !plaintext || !code || !blob ||
-        !room || !roomcap)
-        return 0;
-    if (snprintf(url,sizeof(url),"%s://%s:%u/v1/codes/%s",
-            plaintext?"http":"https",authority,port,code)>=
+    if (snprintf(url,sizeof(url),"http://%s:%u/v1/codes/%s",
+            authority,port,code)>=
             (int)sizeof(url))
         return 0;
-    h=curl_easy_init();
-    if (!h) return 0;
-    collab_blob_curl(h,url);
-    curl_easy_setopt(h,CURLOPT_WRITEFUNCTION,collab_blob_write);
-    curl_easy_setopt(h,CURLOPT_WRITEDATA,&body);
-    code_result=curl_easy_perform(h);
-    if (code_result==CURLE_OK)
-        curl_easy_getinfo(h,CURLINFO_RESPONSE_CODE,&status);
-    curl_easy_cleanup(h);
-    if (code_result!=CURLE_OK || status!=200 || !body.data || !body.len ||
-        body.len>65536)
+    if (!collab_http_json_timeout(url,NULL,&body,&bodylen,&status,5L,3L) ||
+        status!=200 || memchr(body,0,bodylen))
         goto done;
-    root=cJSON_ParseWithLength((const char *)body.data,body.len);
+    root=cJSON_ParseWithLengthOpts(body,bodylen+1,NULL,1);
     if (!root) goto done;
     w_item=cJSON_GetObjectItemCaseSensitive(root,"w");
     room_item=cJSON_GetObjectItemCaseSensitive(root,"room");
     kdf=cJSON_GetObjectItemCaseSensitive(root,"kdf");
-    if (!cJSON_IsString(w_item) || !w_item->valuestring ||
-        !cJSON_IsString(room_item) || !room_item->valuestring ||
-        !ccr_room_ok(room_item->valuestring) || !cJSON_IsObject(kdf))
+    if (!cJSON_IsString(w_item) || !w_item->valuestring || !cJSON_IsObject(kdf))
         goto done;
     if (!cp_b64_decode(w_item->valuestring,blob->w,sizeof(blob->w),
-            &outlen) || !outlen || outlen>sizeof(blob->w))
+            &outlen) || (outlen!=CL_CODE_W_V1 && outlen!=CL_CODE_W_V2))
         goto done;
     blob->wlen=outlen;
-    snprintf(room,roomcap,"%s",room_item->valuestring);
+    if (outlen==CL_CODE_W_V1) {
+        if (!cJSON_IsString(room_item) || !ccr_room_ok(room_item->valuestring))
+            goto done;
+        snprintf(room,roomcap,"%s",room_item->valuestring);
+    } else {
+        room[0]=0;
+    }
     alg=cJSON_GetObjectItemCaseSensitive(kdf,"alg");
     salt=cJSON_GetObjectItemCaseSensitive(kdf,"salt");
     mem=cJSON_GetObjectItemCaseSensitive(kdf,"memlimit");
@@ -7357,55 +7684,68 @@ static int collab_code_get(const char *authority, unsigned port,
         !cp_b64_decode(salt->valuestring,blob->salt,sizeof(blob->salt),
             &outlen) || outlen!=sizeof(blob->salt) ||
         !cJSON_IsNumber(mem) || !cJSON_IsNumber(ops) ||
-        !isfinite(mem->valuedouble) || !isfinite(ops->valuedouble))
+        !(mem->valuedouble>=16.0*1024*1024 &&
+          mem->valuedouble<=512.0*1024*1024) ||
+        !(ops->valuedouble>=1 && ops->valuedouble<=10))
         goto done;
     blob->memlimit=(uint32_t)mem->valuedouble;
     blob->ops=(unsigned)ops->valuedouble;
-    if (mem->valuedouble!=blob->memlimit ||
-        ops->valuedouble!=blob->ops ||
-        blob->memlimit<(16u*1024u*1024u) ||
-        blob->memlimit>(512u*1024u*1024u) ||
-        blob->ops<1 || blob->ops>10)
+    if (mem->valuedouble!=blob->memlimit || ops->valuedouble!=blob->ops ||
+        (blob->wlen==CL_CODE_W_V2 &&
+         (blob->memlimit!=CL_CODE_MEMLIMIT || blob->ops!=CL_CODE_OPS)))
         goto done;
     blob->argon2id=1;
     ok=1;
 done:
     cJSON_Delete(root);
-    if (body.data) {
-        sodium_memzero(body.data,body.len);
-        free(body.data);
+    if (body) {
+        sodium_memzero(body,bodylen);
+        free(body);
     }
     if (!ok && err && errlen)
         snprintf(err,errlen,"collab: join-code lookup failed");
     return ok;
 }
-int collab_join_code(const char *host, unsigned port, int plaintext,
-    const char *code, const char *passphrase, char *err, size_t errlen) {
+int collab_resolve_code(const char *host, unsigned port, int plaintext,
+    const char *code, const char *passphrase, CollabLink *link,
+    char *err, size_t errlen) {
     CollabCodeBlob blob;
-    CollabLink link;
     char authority[CL_HOST_MAX+8], room[27], canonical[CL_CODE_LEN+1];
     int ok=0;
     memset(&blob,0,sizeof(blob));
-    memset(&link,0,sizeof(link));
+    if (!link) return 0;
+    memset(link,0,sizeof(*link));
     if (!host || !port || port>65535 || !plaintext || !code || !passphrase ||
+        (strcmp(host,"localhost") && !collab_lan_host_ok(host)) ||
         !collab_url_host(host,authority,sizeof(authority)) ||
         !cl_code_normalize(code,canonical,sizeof(canonical),0)) {
         collab_fail(err,errlen,"collab: bad join-code target");
         return 0;
     }
-    if (!collab_code_get(authority,port,plaintext,canonical,&blob,room,
+    if (!collab_join_host_allowed(host)) {
+        collab_fail(err,errlen,"collab: join-code host is not allowlisted");
+        return 0;
+    }
+    if (!collab_code_get(authority,port,canonical,&blob,room,
             sizeof(room),err,errlen))
         goto done;
-    snprintf(link.host,sizeof(link.host),"%s",host);
-    link.port=port;
-    link.plaintext=plaintext;
-    snprintf(link.room,sizeof(link.room),"%s",room);
-    if (!cl_code_unwrap(&blob,canonical,passphrase,&link,err,errlen))
-        goto done;
-    ok=collab_join_link(&link,NULL,err,errlen);
+    snprintf(link->host,sizeof(link->host),"%s",host);
+    link->port=port;
+    link->plaintext=plaintext;
+    snprintf(link->room,sizeof(link->room),"%s",room);
+    ok=cl_code_unwrap(&blob,canonical,passphrase,link,err,errlen);
 done:
-    cl_link_clear(&link);
+    if (!ok) cl_link_clear(link);
     sodium_memzero(&blob,sizeof(blob));
+    return ok;
+}
+int collab_join_code(const char *host, unsigned port, int plaintext,
+    const char *code, const char *passphrase, char *err, size_t errlen) {
+    CollabLink link;
+    if (!collab_resolve_code(host,port,plaintext,code,passphrase,&link,err,errlen))
+        return 0;
+    int ok=collab_join_link(&link,NULL,err,errlen);
+    cl_link_clear(&link);
     return ok;
 }
 int collab_join_lan_lobby(const char *host, unsigned port, const char *room,
@@ -7435,7 +7775,7 @@ int collab_join_lan_lobby(const char *host, unsigned port, const char *room,
    and the last-eval compare run through the normal join path, so missed
    evals apply exactly like a late join. */
 int collab_reconnect(char *err, size_t errlen) {
-    char url[256];
+    char url[sizeof(collab_last.url)];
     char room_id[CCR_ROOM_ID_LEN+1];
     uint8_t room_key[CCR_KEY_BYTES];
     uint8_t resume[32];

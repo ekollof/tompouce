@@ -3,6 +3,7 @@
    loopback server. The test's connect shim retargets its one fake public
    address only; no external network or real internal service is contacted. */
 #include "../src/websamp.c"
+#include "track.h"
 #include <assert.h>
 #include <dlfcn.h>
 #include <poll.h>
@@ -11,6 +12,7 @@
 static unsigned server_port;
 static atomic_int stop_server,hits;
 static atomic_int policy_lookups,connection_lookups;
+static atomic_int catalog_requested,catalog_release;
 
 int getaddrinfo(const char *host,const char *service,const struct addrinfo *hints,struct addrinfo **result) {
     int (*real_getaddrinfo)(const char *,const char *,const struct addrinfo *,struct addrinfo **);
@@ -48,8 +50,21 @@ static void *serve(void *argument) {
         atomic_fetch_add(&hits,1);
         char reply[512];
         int audio=strstr(request," /proof.wav ")!=NULL;
+        int catalog=strstr(request," /held.json ")!=NULL;
+        static const char catalog_body[]=
+            "{\"slow\":\"remote.wav\",\"overlap\":\"remote.wav\"}";
+        if (catalog) {
+            atomic_store(&catalog_requested,1);
+            /* A synchronous staging regression eventually fails the test
+               instead of leaving the fixture and target blocked forever. */
+            for (int i=0;i<500 && !atomic_load(&catalog_release);i++)
+                poll(NULL,0,10);
+        }
         if (strstr(request," /redirect "))
             snprintf(reply,sizeof(reply),"HTTP/1.1 302 Found\r\nLocation: http://audit.invalid:%u/proof\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",server_port);
+        else if (catalog)
+            snprintf(reply,sizeof(reply),"HTTP/1.1 200 OK\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n%s",
+                sizeof(catalog_body)-1,catalog_body);
         else if (audio)
             snprintf(reply,sizeof(reply),"HTTP/1.1 200 OK\r\nContent-Length: 52\r\nConnection: close\r\n\r\n");
         else snprintf(reply,sizeof(reply),"HTTP/1.1 200 OK\r\nContent-Length: 21\r\nConnection: close\r\n\r\nOWNED_LOOPBACK_SECRET");
@@ -85,6 +100,70 @@ static void address_policy(void) {
         struct addrinfo ai={.ai_family=cases[i].family,.ai_addr=(struct sockaddr *)&address};
         assert(addr_is_public(&ai)==cases[i].allowed);
     }
+}
+
+typedef struct {
+    cJSON *calls, *result;
+} CatalogTest;
+
+static void *resolve_test_catalog(void *opaque) {
+    CatalogTest *test=opaque;
+    test->result=websamp_resolve_catalogs(test->calls,NULL);
+    return NULL;
+}
+
+static JsProgram *stage_catalog_test(const cJSON *calls, unsigned seq) {
+    cJSON *meta=NULL;
+    char error[256]="";
+    JsProgram *program=javascript_compile("$: note(60).s('sine')",120,
+        &meta,error,sizeof(error));
+    assert(program && meta);
+    assert(cJSON_ReplaceItemInObjectCaseSensitive(meta,"samples",cJSON_Duplicate(calls,1)));
+    javascript_retain(program);
+    assert(track_stage_program(program,meta,2.0,seq));
+    return program;
+}
+
+static void deferred_catalog(void) {
+    char json[512], url[WEB_URL], expected[WEB_URL];
+    snprintf(json,sizeof(json),"[[{\"inline\":\"http://safe.audit.invalid/i.wav\"}],"
+        "[\"http://safe.audit.invalid:%u/held.json\"],"
+        "[{\"overlap\":\"http://safe.audit.invalid/override.wav\"}],"
+        "[\"http://audit.invalid:%u/never.json\"]]",server_port,server_port);
+    CatalogTest test={.calls=cJSON_Parse(json)};
+    assert(test.calls);
+    char *request=websamp_catalog_request(test.calls);
+    assert(request && !strcmp(request,json));
+    free(request);
+    int before=atomic_load(&hits);
+    JsProgram *old=stage_catalog_test(test.calls,1);
+    assert(atomic_load(&hits)==before && !atomic_load(&catalog_requested));
+    assert(websamp_slot_count("inline")==1 && websamp_slot_count("slow")==0);
+
+    pthread_t resolver;
+    assert(!pthread_create(&resolver,NULL,resolve_test_catalog,&test));
+    for (int i=0;i<200 && !atomic_load(&catalog_requested);i++) poll(NULL,0,10);
+    assert(atomic_load(&catalog_requested) && !atomic_load(&catalog_release));
+    JsProgram *current=stage_catalog_test(test.calls,2);
+    assert(atomic_load(&hits)==before+1 && websamp_slot_count("slow")==0);
+    atomic_store(&catalog_release,1);
+    assert(!pthread_join(resolver,NULL));
+    assert(test.result && cJSON_IsNull(cJSON_GetArrayItem(test.result,3)));
+    assert(atomic_load(&hits)==before+1);
+    assert(!track_apply_sample_catalogs(old,test.calls,test.result));
+    assert(websamp_slot_count("slow")==0);
+    assert(track_apply_sample_catalogs(current,test.calls,test.result));
+    assert(websamp_slot_url("slow",0,url,sizeof(url)));
+    snprintf(expected,sizeof(expected),"http://safe.audit.invalid:%u/remote.wav",server_port);
+    assert(!strcmp(url,expected));
+    assert(websamp_slot_url("overlap",0,url,sizeof(url)) &&
+        !strcmp(url,"http://safe.audit.invalid/override.wav"));
+    track_clear_pending();
+    javascript_free(old);
+    javascript_free(current);
+    cJSON_Delete(test.calls);
+    cJSON_Delete(test.result);
+    puts("Jam stages while the catalog is held and drops stale catalog results");
 }
 
 int main(void) {
@@ -154,6 +233,7 @@ int main(void) {
         fprintf(stderr,"prefetch ok (calls %d->%d, ok %d->%d)\n",calls0,calls1,ok0,ok1);
         assert(!unlink(cached));
     }
+    deferred_catalog();
     atomic_store(&stop_server,1); assert(!pthread_join(thread,NULL)); close(listener);
     curl_global_cleanup();
     const char *directories[]={".cache/tompouce/web",".cache/tompouce",".cache",""};

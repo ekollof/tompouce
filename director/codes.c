@@ -6,6 +6,7 @@
 #include <cjson/cJSON.h>
 #include <libwebsockets.h>
 #include "client_limit.h"
+#include "collab_link.h"
 #include "collab_proto.h"
 #ifndef DIRECTOR_CODES_STANDALONE
 #include "room.h"
@@ -17,6 +18,8 @@
 #include <time.h>
 static DirectorCode codes[DIRECTOR_CODE_MAX];
 static int codes_trust_proxy=0;
+static uint8_t decoy_key[crypto_generichash_KEYBYTES];
+static int decoy_key_ready;
 static const char alphabet[]="ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 void director_codes_set_trust_proxy(int on) {
     codes_trust_proxy=on?1:0;
@@ -52,10 +55,15 @@ int director_code_add(const char *room, const char *invite_id,
         outlen!=sizeof(idraw) || !director_code_valid(code) ||
         !w || !wlen || wlen>DIRECTOR_CODE_W_MAX || !salt ||
         memlimit<(16u*1024u*1024u) || memlimit>(512u*1024u*1024u) ||
-        ops<1 || ops>10)
+        ops<1 || ops>10 ||
+        (wlen==CL_CODE_W_V2 &&
+         (memlimit!=CL_CODE_MEMLIMIT || ops!=CL_CODE_OPS)))
         return 0;
     for (i=0;i<DIRECTOR_CODE_MAX;i++)
         if (codes[i].used && !strcmp(codes[i].code,code)) {
+            if (code_live(&codes[i]) && (strcmp(codes[i].room,room) ||
+                strcmp(codes[i].invite_id,invite_id)))
+                return 0;
             slot=&codes[i];
             break;
         }
@@ -98,6 +106,8 @@ const DirectorCode *director_code_find(const char *code) {
 }
 void director_codes_reset(void) {
     memset(codes,0,sizeof(codes));
+    sodium_memzero(decoy_key,sizeof(decoy_key));
+    decoy_key_ready=0;
 }
 static int send_json(struct lws *wsi, const char *text, size_t len) {
     unsigned char buf[LWS_PRE+4096];
@@ -122,7 +132,9 @@ static int send_json(struct lws *wsi, const char *text, size_t len) {
     n=(int)(p-(buf+LWS_PRE));
     if (lws_write(wsi,buf+LWS_PRE,(size_t)n,LWS_WRITE_HTTP_HEADERS)!=n)
         return -1;
-    n=(int)lws_write(wsi,(unsigned char *)text,len,LWS_WRITE_HTTP_FINAL);
+    if (len>sizeof(buf)-LWS_PRE) return -1;
+    memcpy(buf+LWS_PRE,text,len);
+    n=lws_write(wsi,buf+LWS_PRE,len,LWS_WRITE_HTTP_FINAL);
     return n==(int)len?lws_http_transaction_completed(wsi):-1;
 }
 /* A code is live only while its invite is still usable: same room and
@@ -153,8 +165,11 @@ static int code_live(const DirectorCode *c) {
 int director_codes_http(struct lws *wsi, enum lws_callback_reasons reason,
     const char *uri) {
     static const char prefix[]="/v1/codes/";
+    const char *code;
     const DirectorCode *found;
-    DirectorCode decoy;
+    DirectorClientAddr addr;
+    uint8_t decoy[CL_CODE_W_V2+16];
+    const uint8_t *salt;
     cJSON *obj=NULL;
     char w_b64[DIRECTOR_CODE_W_MAX*2], salt_b64[32], *text=NULL;
     size_t len;
@@ -165,38 +180,38 @@ int director_codes_http(struct lws *wsi, enum lws_callback_reasons reason,
     if (reason!=LWS_CALLBACK_HTTP || !uri ||
         strncmp(uri,prefix,sizeof(prefix)-1)!=0)
         return 0;
-    if (codes_trust_proxy) {
-        DirectorClientAddr addr;
-        if (!director_client_addr_wsi(wsi,1,&addr)) return -1;
-        if (!director_quota_take(&addr,DIRECTOR_QUOTA_CODE_LOOKUP,
-                codes_now_us())) {
-            lws_return_http_status(wsi,429u,NULL);
-            return -1;
-        }
+    if (!director_client_addr_wsi(wsi,codes_trust_proxy,&addr)) return -1;
+    if (!director_quota_take(&addr,DIRECTOR_QUOTA_CODE_LOOKUP,codes_now_us())) {
+        lws_return_http_status(wsi,429u,NULL);
+        return -1;
     }
-    found=director_code_find(uri+sizeof(prefix)-1);
+    code=uri+sizeof(prefix)-1;
+    found=director_code_find(code);
     if (found && !code_live(found)) found=NULL;
     if (found) {
         blob=found->w;
         len=found->wlen;
-        memcpy(decoy.salt,found->salt,sizeof(decoy.salt));
+        salt=found->salt;
         memlimit=found->memlimit;
         ops=found->ops;
-        memcpy(decoy.room,found->room,sizeof(decoy.room));
     } else {
-        /* Decoy: same shape and length, random bytes and room. Unknown
-           codes must not be distinguishable from known ones. */
-        static const char decoy_room[]="aaaaaaaaaaaaaaaaaaaaaaaaaa";
-        len=200;
-        randombytes_buf(decoy.w,len);
-        randombytes_buf(decoy.salt,sizeof(decoy.salt));
-        memcpy(decoy.room,decoy_room,sizeof(decoy.room));
-        memlimit=128u*1024u*1024u;
-        ops=3;
-        blob=decoy.w;
+        uint8_t seed[randombytes_SEEDBYTES];
+        if (!decoy_key_ready) {
+            randombytes_buf(decoy_key,sizeof(decoy_key));
+            decoy_key_ready=1;
+        }
+        if (crypto_generichash(seed,sizeof(seed),(const uint8_t *)code,
+                strlen(code),decoy_key,sizeof(decoy_key))!=0) return -1;
+        randombytes_buf_deterministic(decoy,sizeof(decoy),seed);
+        sodium_memzero(seed,sizeof(seed));
+        len=CL_CODE_W_V2;
+        memlimit=CL_CODE_MEMLIMIT;
+        ops=CL_CODE_OPS;
+        blob=decoy;
+        salt=decoy+len;
     }
     if (cp_b64_encode(blob,len,w_b64,sizeof(w_b64))==0 ||
-        cp_b64_encode(decoy.salt,sizeof(decoy.salt),salt_b64,
+        cp_b64_encode(salt,16,salt_b64,
             sizeof(salt_b64))==0) {
         sodium_memzero(w_b64,sizeof(w_b64));
         return -1;
@@ -220,7 +235,8 @@ int director_codes_http(struct lws *wsi, enum lws_callback_reasons reason,
         cJSON_AddItemToObject(obj,"kdf",kdf);
     }
     cJSON_AddStringToObject(obj,"w",w_b64);
-    cJSON_AddStringToObject(obj,"room",decoy.room);
+    if (found && len!=CL_CODE_W_V2)
+        cJSON_AddStringToObject(obj,"room",found->room);
     text=cJSON_PrintUnformatted(obj);
     cJSON_Delete(obj);
     sodium_memzero(w_b64,sizeof(w_b64));

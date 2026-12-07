@@ -148,17 +148,15 @@ void track_activate_locked(JsProgram *program, cJSON *metadata,
 
 int track_stage_program(JsProgram *program, cJSON *metadata,
     double activate_cycle, unsigned eval_seq) {
-    char *samples;
     if (!program || !isfinite(activate_cycle)) return 0;
+    char *samples=cJSON_PrintUnformatted(cJSON_GetObjectItemCaseSensitive(metadata,"samples"));
     pthread_mutex_lock(&tracks_lock);
     if (track_count>1) {
         pthread_mutex_unlock(&tracks_lock);
+        free(samples);
         return 0;
     }
-    /* Sample arguments resolve here, off the audio callback, exactly like
-       the immediate path. The generator only swaps pointers. */
-    samples=cJSON_PrintUnformatted(cJSON_GetObjectItemCaseSensitive(metadata,"samples"));
-    websamp_load_arguments(samples);
+    websamp_stage_arguments(samples);
     free(samples);
     if (track_count==0) {
         memset(&tracks[0],0,sizeof(tracks[0]));
@@ -176,6 +174,16 @@ int track_stage_program(JsProgram *program, cJSON *metadata,
     tracks[0].pending_seq=eval_seq;
     pthread_mutex_unlock(&tracks_lock);
     return 1;
+}
+
+int track_apply_sample_catalogs(const JsProgram *program, const cJSON *calls,
+    const cJSON *catalogs) {
+    pthread_mutex_lock(&tracks_lock);
+    int current=track_count==1 && program &&
+        program==(tracks[0].pending?tracks[0].pending:tracks[0].javascript);
+    if (current) websamp_apply_catalogs(calls,catalogs);
+    pthread_mutex_unlock(&tracks_lock);
+    return current;
 }
 
 void track_clear_pending(void) {

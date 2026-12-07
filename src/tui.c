@@ -229,9 +229,17 @@ static int collab_lan_selected=-1;
 static int collab_lan_room_count=0;
 static double collab_lan_scanned_at=0.0;
 static int collab_picker_mode; /* 0 off, 1 nodes, 2 rooms */
+static int collab_picker_pending;
 static int collab_picker_sel;
 static int collab_picker_top;
 static char collab_picker_note[160];
+static pthread_t collab_code_thread;
+static atomic_int collab_code_done;
+static int collab_code_running, collab_code_cancelled;
+static unsigned collab_code_generation;
+static char collab_code_passphrase[CL_PASS_LEN+1];
+static char collab_code_error[256];
+static CollabLink collab_code_link;
 static int collab_editor_undo(void);
 static int collab_editor_redo(void);
 static void collab_editor_apply_deltas(void);
@@ -1296,6 +1304,11 @@ void tui_shutdown(void) {
     if (collab_scan_running) {
         pthread_join(collab_scan_thread,NULL);
         collab_scan_running=0;
+    }
+    if (collab_code_running) {
+        pthread_join(collab_code_thread,NULL);
+        collab_code_running=0;
+        cl_link_clear(&collab_code_link);
     }
     collab_local_shutdown();
 #endif
@@ -4590,6 +4603,7 @@ static unsigned collab_code_port;
 static char collab_code_text[CL_CODE_LEN+1];
 static int collab_code_prompt_active;
 static int collab_consent_prompt_active;
+static unsigned collab_consent_generation;
 static CollabCap collab_consent_cap;
 static char collab_consent_prompt_room[640];
 static char collab_consent_target[256];
@@ -4600,6 +4614,57 @@ static void collab_code_prompt_cancel(void) {
     sodium_memzero(collab_code_text,sizeof(collab_code_text));
     input_len=0;
     sodium_memzero(input_buf,sizeof(input_buf));
+}
+static void *collab_code_worker(void *arg) {
+    (void)arg;
+    collab_resolve_code(collab_code_host,collab_code_port,1,collab_code_text,
+        collab_code_passphrase,&collab_code_link,collab_code_error,
+        sizeof(collab_code_error));
+    sodium_memzero(collab_code_passphrase,sizeof(collab_code_passphrase));
+    sodium_memzero(collab_code_text,sizeof(collab_code_text));
+    atomic_store(&collab_code_done,1);
+    return NULL;
+}
+static void collab_code_start(void) {
+    collab_code_prompt_active=0;
+    if (!input_len || (size_t)input_len>=sizeof(collab_code_passphrase)) {
+        log_console("join-code failed: invalid passphrase length");
+        sodium_memzero(collab_code_text,sizeof(collab_code_text));
+        return;
+    }
+    memcpy(collab_code_passphrase,input_buf,(size_t)input_len+1);
+    collab_code_generation=collab_membership_gen();
+    collab_code_cancelled=0;
+    collab_code_error[0]=0;
+    atomic_store(&collab_code_done,0);
+    if (pthread_create(&collab_code_thread,NULL,collab_code_worker,NULL)!=0) {
+        sodium_memzero(collab_code_passphrase,sizeof(collab_code_passphrase));
+        sodium_memzero(collab_code_text,sizeof(collab_code_text));
+        log_console("join-code failed: could not start lookup");
+        return;
+    }
+    collab_code_running=1;
+    snprintf(status_msg,sizeof(status_msg),"Looking up join code…");
+}
+static void collab_code_finish(void) {
+    if (!collab_code_running || !atomic_load(&collab_code_done)) return;
+    if (!collab_code_cancelled && (input_mode || file_mode || search_mode ||
+        show_viz || collab_join_prompt_active || collab_consent_prompt_active ||
+        collab_invite_display[0] || collab_picker_mode)) return;
+    pthread_join(collab_code_thread,NULL);
+    collab_code_running=0;
+    if (collab_code_cancelled || collab_code_generation!=collab_membership_gen())
+        log_console("join-code lookup cancelled");
+    else if (collab_code_link.kind &&
+        collab_join_host_allowed(collab_code_link.host) &&
+        collab_join_link(&collab_code_link,NULL,collab_code_error,
+            sizeof(collab_code_error)))
+        log_console("joined via short code");
+    else
+        log_console("join-code failed: %s",collab_code_error[0]?
+            collab_code_error:"director unavailable or host no longer allowed");
+    cl_link_clear(&collab_code_link);
+    status_msg[0]=0;
 }
 static char collab_join_detail[512];
 static char *collab_shadow=NULL;
@@ -5630,6 +5695,7 @@ static CollabCap collab_cap_named(const char *name) {
     if (!strcmp(name,"midi")) return COLLAB_CAP_MIDI_OUT;
     if (!strcmp(name,"lv2")) return COLLAB_CAP_LV2;
     if (!strcmp(name,"samples")) return COLLAB_CAP_SAMPLES;
+    if (!strcmp(name,"shared-sound")) return COLLAB_CAP_SHARED_SOUND;
     if (!strcmp(name,"csound")) return COLLAB_CAP_CSOUND;
     if (!strcmp(name,"hydra")) return COLLAB_CAP_HYDRA;
     return (CollabCap)99;
@@ -5640,6 +5706,7 @@ static int collab_cap_known(CollabCap cap) {
     case COLLAB_CAP_MIDI_OUT:
     case COLLAB_CAP_LV2:
     case COLLAB_CAP_SAMPLES:
+    case COLLAB_CAP_SHARED_SOUND:
     case COLLAB_CAP_CSOUND:
     case COLLAB_CAP_HYDRA:
         return 1;
@@ -5823,6 +5890,7 @@ static int collab_scan_start(int selected, int pick) {
     if (pthread_create(&collab_scan_thread,NULL,collab_scan_worker,NULL)!=0)
         return 0;
     collab_scan_running=1;
+    collab_picker_pending=0;
     if (selected<0) {
         collab_lan_selected=-1;
         collab_lan_room_count=0;
@@ -5845,6 +5913,13 @@ static void collab_picker_close(void) {
 }
 
 static void collab_scan_finish(void) {
+    if (collab_picker_pending && !input_mode && !file_mode && !search_mode &&
+        !show_viz && !show_docs && !show_reference &&
+        !collab_join_prompt_active && !collab_consent_prompt_active &&
+        !collab_invite_display[0]) {
+        collab_picker_open(collab_picker_pending);
+        collab_picker_pending=0;
+    }
     if (!collab_scan_running || !atomic_load(&collab_scan_done)) return;
     pthread_join(collab_scan_thread,NULL);
     collab_scan_running=0;
@@ -5863,8 +5938,7 @@ static void collab_scan_finish(void) {
                 address,node->port,node->fp,
                 node->source==COLLAB_LAN_SOURCE_MDNS?"mdns":"udp");
         }
-        if (collab_scan_pick && n>0) collab_picker_open(1);
-        else collab_picker_close();
+        if (collab_scan_pick && n>0) collab_picker_pending=1;
         return;
     }
     const CollabLanNode *node=&collab_lan_nodes[idx];
@@ -5884,11 +5958,9 @@ static void collab_scan_finish(void) {
             room->public_room?room->room:"");
     }
     if (collab_scan_pick && n>0)
-        collab_picker_open(2);
+        collab_picker_pending=2;
     else if (collab_scan_pick && collab_lan_node_count>0)
-        collab_picker_open(1);
-    else
-        collab_picker_close();
+        collab_picker_pending=1;
 }
 
 static const char *collab_consent_label(CollabCap cap) {
@@ -5897,6 +5969,7 @@ static const char *collab_consent_label(CollabCap cap) {
     case COLLAB_CAP_MIDI_OUT: return "MIDI output";
     case COLLAB_CAP_LV2: return "an LV2/Carla plugin";
     case COLLAB_CAP_SAMPLES: return "sample downloads";
+    case COLLAB_CAP_SHARED_SOUND: return "shared sound import";
     case COLLAB_CAP_CSOUND: return "Csound orchestras";
     case COLLAB_CAP_HYDRA: return "remote Hydra visuals";
     }
@@ -5912,6 +5985,10 @@ static void collab_consent_detail_build(CollabCap cap, const char *target) {
         snprintf(collab_consent_detail,sizeof(collab_consent_detail),
             "Remote room code wants to run Csound orchestras. "
             "Allow for this room?");
+    else if (cap==COLLAB_CAP_SHARED_SOUND)
+        snprintf(collab_consent_detail,sizeof(collab_consent_detail),
+            "Import shared sound %s into your sound library? Allow for this room?",
+            target);
     else
         snprintf(collab_consent_detail,sizeof(collab_consent_detail),
             "Remote room code wants %s %s. Allow for this room?",
@@ -5929,9 +6006,10 @@ static void collab_consent_poll(void) {
         return;
     }
     if (collab_consent_prompt_active) {
-        if (strcmp(collab_consent_prompt_room,current)) {
+        if (collab_consent_generation!=collab_membership_gen() ||
+            strcmp(collab_consent_prompt_room,current)) {
             collab_consent_prompt_active=0;
-            collab_consent_pending_clear();
+            return;
         }
         return;
     }
@@ -5947,6 +6025,7 @@ static void collab_consent_poll(void) {
         return;
     }
     collab_consent_prompt_active=1;
+    collab_consent_generation=collab_membership_gen();
     collab_consent_cap=cap;
     snprintf(collab_consent_prompt_room,
         sizeof(collab_consent_prompt_room),"%s",room);
@@ -5966,20 +6045,22 @@ static void collab_consent_answer(int allow) {
             collab_consent_target):
         collab_deny(collab_consent_cap,collab_consent_prompt_room,
             collab_consent_target);
-    log_console("Jam: %s %s%s%s",allow?"allowed":"denied",
-        collab_consent_label(collab_consent_cap),
-        collab_consent_target[0]?" ":"",collab_consent_target);
-    if (!ok)
+    if (ok)
+        log_console("Jam: %s %s%s%s",allow?"allowed":"denied",
+            collab_consent_label(collab_consent_cap),
+            collab_consent_target[0]?" ":"",collab_consent_target);
+    else
         log_console("Jam: consent decision could not be saved");
-    if (allow && collab_consent_cap==COLLAB_CAP_HYDRA)
+    if (ok && allow && collab_consent_cap==COLLAB_CAP_HYDRA)
         log_console("Hydra will run other people's code in your browser "
             "for this room");
-    else if (allow && (collab_consent_cap==COLLAB_CAP_SAMPLES ||
+    else if (ok && allow && (collab_consent_cap==COLLAB_CAP_SAMPLES ||
             collab_consent_cap==COLLAB_CAP_CSOUND))
         log_console("Jam: re-evaluate the room to retry the denied %s",
             collab_consent_label(collab_consent_cap));
     snprintf(status_msg,sizeof(status_msg),"%s %s",
-        allow?"allowed":"denied",collab_consent_label(collab_consent_cap));
+        ok?(allow?"allowed":"denied"):"could not save decision for",
+        collab_consent_label(collab_consent_cap));
     collab_consent_prompt_active=0;
     collab_consent_pending_clear();
     collab_consent_detail[0]=0;
@@ -6325,6 +6406,7 @@ static void collab_command(char *save) {
         case COLLAB_CAP_OSC:
         case COLLAB_CAP_MIDI_OUT:
         case COLLAB_CAP_LV2:
+        case COLLAB_CAP_SHARED_SOUND:
             if (!target || strtok_r(NULL," \t",&save)) {
                 log_console("usage: /collab %s <osc|midi|lv2|samples> <target>",sub);
                 return;
@@ -6392,6 +6474,10 @@ static void collab_command(char *save) {
         char *code_arg=strtok_r(NULL," \t",&save);
         char host[CL_HOST_MAX+1], code[CL_CODE_LEN+1];
         unsigned port=80;
+        if (collab_code_running) {
+            log_console("join-code lookup already running");
+            return;
+        }
         if (!host_arg || !code_arg || strtok_r(NULL," \t",&save) ||
             !cl_parse_authority(host_arg,strlen(host_arg),host,
                 sizeof(host),80,&port)) {
@@ -7544,6 +7630,7 @@ void tui_run(void) {
 #endif
 #ifdef HAVE_COLLAB
         collab_scan_finish();
+        collab_code_finish();
         collab_editor_sync();
         collab_consent_poll();
 #endif
@@ -7638,6 +7725,23 @@ void tui_run(void) {
         if (collab_picker_mode) {
             if (ch == 2100) read_mouse();
             else collab_picker_key(ch);
+            continue;
+        }
+        if ((ch==27 || ch==3) && !input_mode && !file_mode && !search_mode &&
+            !show_viz && !show_docs && !show_reference &&
+            !collab_join_prompt_active && !collab_consent_prompt_active &&
+            !collab_invite_display[0] && (collab_picker_pending ||
+              (collab_scan_running && collab_scan_pick))) {
+            collab_scan_pick=0;
+            collab_picker_pending=0;
+            continue;
+        }
+        if ((ch==27 || ch==3) && collab_code_running && !input_mode &&
+            !file_mode && !search_mode && !show_viz && !show_docs &&
+            !show_reference && !collab_join_prompt_active &&
+            !collab_consent_prompt_active && !collab_invite_display[0]) {
+            collab_code_cancelled=1;
+            status_msg[0]=0;
             continue;
         }
 #endif
@@ -7850,18 +7954,7 @@ void tui_run(void) {
                 input_buf[input_len] = 0;
 #ifdef HAVE_COLLAB
                 if (input_mode==4 && collab_code_prompt_active) {
-                    char code_err[256]="";
-                    int joined=collab_join_code(collab_code_host,
-                        collab_code_port,1,collab_code_text,input_buf,
-                        code_err,sizeof(code_err));
-                    if (joined)
-                        log_console("joined via short code");
-                    else
-                        log_console("join-code failed: %s",
-                            code_err[0]?code_err:"no reason");
-                    collab_code_prompt_active=0;
-                    sodium_memzero(collab_code_text,
-                        sizeof(collab_code_text));
+                    collab_code_start();
                 } else
 #endif
                 if (input_len > 0) {

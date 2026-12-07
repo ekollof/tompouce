@@ -1819,7 +1819,7 @@ int main(void) {
             "%s","shared");
         entries[1].idx=0;
         (void)snprintf(entries[1].url,sizeof(entries[1].url),"%s",
-            "https://example.invalid/shared.wav");
+            "user://shared/0.wav");
         memcpy(entries[1].sha256,digest,32);
         entries[1].size=sizeof(shared);
         memset(maps,0,sizeof(maps));
@@ -1913,14 +1913,32 @@ int main(void) {
     {
         int tries, checked0, fetched0, mism0, wcalls0, wok0;
         int checked1, fetched1, mism1, wcalls1, wok1;
+        CollabCap pending_cap;
+        char scope[640], pending_scope[640], pending_target[256];
+        CHECK(collab_consent_room(scope,sizeof(scope)) &&
+            collab_allow(COLLAB_CAP_SAMPLES,scope,"example.invalid"),
+            "authorize web prefetch fixture");
         collab_samples_prefetch_stats(&checked0,&fetched0,&mism0);
         websamp_prefetch_stats(&wcalls0,&wok0);
         for (tries=0;tries<50 && collab_last_eval_seq()<eval_seq;tries++)
             CHECK(collab_poll(2000)>=0,"alice eval poll");
         CHECK(collab_last_eval_seq()==eval_seq,"alice applied");
-        /* Pre-activation hook (§11.3) ran before staging: Bob's stored
-           1-entry file manifest was checked (example.invalid misses the
-           fetch, so staging proceeds on the lazy-load path). */
+        CHECK(user_sounds_slot_count("shared")==-1,"shared sound still absent");
+        CHECK(collab_consent_pending_get(&pending_cap,pending_scope,
+            sizeof(pending_scope),pending_target,sizeof(pending_target)) &&
+            pending_cap==COLLAB_CAP_SHARED_SOUND && !strcmp(pending_scope,scope) &&
+            !strcmp(pending_target,"shared"),"shared sound asks for consent");
+        CHECK(collab_deny(COLLAB_CAP_SHARED_SOUND,scope,"shared"),"deny import");
+        collab_consent_pending_clear();
+        for (tries=0;tries<200 && user_sounds_slot_count("shared")<0;tries++) {
+            websamp_prefetch_stats(&wcalls1,&wok1);
+            if (wcalls1>wcalls0) break;
+            CHECK(collab_poll(25)>=0,"web prefetch poll");
+        }
+        CHECK(user_sounds_slot_count("shared")==-1,"denial leaves store untouched");
+        CHECK(collab_allow(COLLAB_CAP_SHARED_SOUND,scope,"shared"),"approve import");
+        for (tries=0;tries<200 && user_sounds_slot_count("shared")==-1;tries++)
+            CHECK(collab_poll(25)>=0,"shared sound poll");
         {
             collab_samples_prefetch_stats(&checked1,&fetched1,&mism1);
             websamp_prefetch_stats(&wcalls1,&wok1);
@@ -2220,7 +2238,8 @@ int main(void) {
                 const cJSON *type, *from, *enc_item;
                 uint8_t *raw=NULL, *plain=NULL;
                 size_t rawlen=0, plainlen=0, b64len;
-                cJSON *fr=raw_recv(&bob,1000);
+                CHECK(collab_poll(0)>=0,"producer sample job poll");
+                cJSON *fr=raw_recv(&bob,100);
                 if (!fr) continue;
                 type=cJSON_GetObjectItemCaseSensitive(fr,"t");
                 if (!cJSON_IsString(type) ||

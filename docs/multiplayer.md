@@ -3128,9 +3128,9 @@ WantedBy=multi-user.target
   through `LoadCredential=`.
 
 OpenBSD `rc.d` script (NEW `rc.d/tompouce_director`), same shape.
-`rc_reload=NO`: config changes and cert rotation need a restart for now
-(SIGHUP reload is a TODO; clients reconnect with backoff and resume,
-§10.4, so a restart drops no room permanently).
+`rc_reload=YES`: SIGHUP reloads the config and TLS certificate without
+dropping live connections; clients only reconnect on an actual restart
+(backoff and resume, §10.4).
 
 ```sh
 #!/bin/sh
@@ -3143,7 +3143,7 @@ daemon_flags="--listen 127.0.0.1:7420 --state-dir /var/tompouce-director --confi
 . /etc/rc.d/rc.subr
 
 rc_bg=YES
-rc_reload=NO
+rc_reload=YES
 
 rc_pre() {
         install -d -o _tompouce-director -m 0700 /var/tompouce-director
@@ -3381,10 +3381,9 @@ Notes that stay here because they constrain the deployment:
 - Direct native TLS (`--cert`/`--key`) with certificates from `lego` or
   `certbot` is the alternative where a reverse proxy is unwanted. Add
   `--client-ca` only when the deployment intentionally requires mTLS.
-  Certificate reload without dropping connections (SIGHUP or equivalent) is a
-  Phase 6 hardening item
-  (TODO); until then a restart is required for cert rotation and clients
-  reconnect with backoff and resume (§10.4).
+  SIGHUP reloads the certificate/key without dropping live connections
+  (`lws_tls_cert_updated()`); existing TLS sessions keep their old
+  certificate and new handshakes use the replacement.
 - `--trust-proxy` (loopback peers and a loopback `--listen` only) consumes
   `X-ClientIP`, then the last `X-Forwarded-For` token, and applies
   per-prefix token buckets: `/24` IPv4, `/56` IPv6. `GET /v1/pow` is

@@ -281,8 +281,11 @@ and closed while other rooms continue. `--room-creation`,
 all-or-nothing: a parse error, an unreadable/invalid token file, or
 `invite-only` without a token file is logged and rejected while the
 previous settings and token list stay active. Command-line overrides
-still win over the reloaded file. Without `--config`, `SIGHUP` is
-ignored. The OpenBSD rc.d and systemd service templates expose a reload
+still win over the reloaded file. With `--cert`/`--key`, the same SIGHUP
+reloads the server certificate and key through libwebsockets; live TLS
+connections keep their existing session and new handshakes use the
+replacement. Without `--config` but with `--cert`, only the certificate
+is reloaded; without either, SIGHUP is ignored. The OpenBSD rc.d and systemd service templates expose a reload
 action that sends `SIGHUP` (`rcctl reload tompouce_director` or
 `systemctl reload tompouce-director`); the FreeBSD/SysV templates still
 use the process directly (`kill -HUP`).
@@ -361,8 +364,9 @@ libwebsockets from a ≥ 4.5.8 release tarball into `/usr/local` (the
 above. Service supervision is the `rc.d` script specified in §18.1 of
 `multiplayer.md` (ships alongside; dedicated `_tompouce-director` user,
 state dir `/var/tompouce-director` mode 0700, `login.conf` caps instead
-of the systemd resource lines, `rc_reload=NO`). On castor everything
-goes through Salt — no hand edits on the machine.
+of the systemd resource lines, `rc_reload=YES`; SIGHUP reloads config and
+the TLS certificate). On castor everything goes through Salt — no hand
+edits on the machine.
 
 ### FreeBSD
 

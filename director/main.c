@@ -56,6 +56,21 @@ static int reload_max_queue_cli_set=0;
 static uint64_t reload_max_queue_cli=0;
 static const char *reload_tokens_cli=NULL;
 static volatile sig_atomic_t reload_requested=0;
+static void reload_tls_certs(void) {
+#if defined(LWS_WITH_TLS)
+    if (!service_context || !tls_cert_file) return;
+    /* lws updates the vhost SSL_CTX; live TLS objects keep their old
+       certificate while new handshakes use the replacement. */
+    if (lws_tls_cert_updated(service_context,tls_cert_file,tls_key_file,
+            NULL,0,NULL,0))
+        fprintf(stderr,"tompouce-director: TLS certificate reload failed; "
+            "keeping the current certificate\n");
+    else
+        fprintf(stderr,"tompouce-director: TLS certificate reloaded\n");
+#else
+    (void)tls_cert_file;
+#endif
+}
 static void reload_config(void) {
     DirectorSettings next;
     char err[256];
@@ -64,10 +79,7 @@ static void reload_config(void) {
     uint64_t max_conn;
     uint64_t max_queue;
     const char *tokens;
-    if (!reload_config_path) {
-        fprintf(stderr,"tompouce-director: SIGHUP ignored: no --config\n");
-        return;
-    }
+    if (!reload_config_path) return;
     if (!director_settings_parse(reload_config_path,&next,err,sizeof(err))) {
         fprintf(stderr,"tompouce-director: config reload rejected: %s\n",
             err[0]?err:"invalid configuration");
@@ -124,7 +136,13 @@ static void sweep_cb(lws_sorted_usec_list_t *sul) {
     }
     if (reload_requested) {
         reload_requested=0;
-        reload_config();
+        if (!reload_config_path && !tls_cert_file)
+            fprintf(stderr,"tompouce-director: SIGHUP ignored: no --config "
+                "or --cert\n");
+        else {
+            reload_tls_certs();
+            reload_config();
+        }
     }
     director_session_sweep(now,&config);
     director_store_sweep();
@@ -345,7 +363,9 @@ static void usage(const char *program) {
         "  --blob-store        enable the opt-in user-sound ciphertext\n"
         "                      store (2 MiB/file, 16 MiB/room; self-hosted\n"
         "                      only, never on the public instance)\n"
-        "  --cert PATH         TLS certificate chain (PEM); requires --key\n"
+        "  --cert PATH         TLS certificate chain (PEM); requires --key.\n"
+        "                      SIGHUP reloads the cert/key without dropping\n"
+        "                      live TLS connections\n"
         "  --key PATH          TLS private key (PEM); requires --cert\n"
         "  --client-ca PATH    require client certificates signed by this CA\n"
         "                      (optional mTLS; ordinary rooms need no client cert)\n"

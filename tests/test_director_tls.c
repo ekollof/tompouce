@@ -25,6 +25,7 @@ static pid_t test_child=-1;
 static char fixture_dir[1024]="";
 static char ca_key[1024], ca_cert[1024];
 static char server_key[1024], server_csr[1024], server_cert[1024];
+static char server2_key[1024], server2_csr[1024], server2_cert[1024];
 static char server_ext[1024];
 static char client_key[1024], client_csr[1024], client_cert[1024];
 static char client_ext[1024];
@@ -47,6 +48,7 @@ static void fixture_path(const char *name, char *out, size_t cap) {
 static void test_cleanup(void) {
     static const char *names[]={
         "ca.key","ca.pem","server.key","server.csr","server.pem",
+        "server2.key","server2.csr","server2.pem",
         "server.ext","client.key","client.csr","client.pem","client.ext",
         "rogue.key","rogue.csr","rogue.pem","rogue.ext","openssl.log",
         "admission.key","tompouce/collab.json",
@@ -109,6 +111,43 @@ static void run_openssl(char *const args[]) {
     }
     CHECK(WIFEXITED(status) && WEXITSTATUS(status)==0,"openssl command");
 }
+static void run_openssl_output(char *const args[], char *out, size_t cap) {
+    int fds[2];
+    pid_t pid;
+    size_t used=0;
+    int status=0;
+    CHECK(pipe(fds)==0,"openssl output pipe");
+    pid=fork();
+    CHECK(pid>=0,"openssl output fork");
+    if (pid==0) {
+        int nullfd;
+        close(fds[0]);
+        dup2(fds[1],STDOUT_FILENO);
+        dup2(fds[1],STDERR_FILENO);
+        if (fds[1]>STDERR_FILENO) close(fds[1]);
+        nullfd=open("/dev/null",O_RDONLY);
+        if (nullfd>=0) {
+            dup2(nullfd,STDIN_FILENO);
+            if (nullfd>STDERR_FILENO) close(nullfd);
+        }
+        execv(TOMPOUCE_OPENSSL_BIN,args);
+        _exit(127);
+    }
+    close(fds[1]);
+    while (used+1<cap) {
+        ssize_t got=read(fds[0],out+used,cap-1-used);
+        if (got<=0) break;
+        used+=(size_t)got;
+    }
+    out[used]=0;
+    close(fds[0]);
+    CHECK(waitpid(pid,&status,0)==pid,"openssl output wait");
+    if (!WIFEXITED(status) || WEXITSTATUS(status)!=0)
+        fprintf(stderr,"openssl output command failed (status %d): %s\n",
+            status,out);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status)==0,
+        "openssl output command");
+}
 static void write_ext(const char *path, int server) {
     FILE *file=fopen(path,"w");
     CHECK(file!=NULL,"open certificate extensions");
@@ -134,6 +173,14 @@ static void make_fixture(void) {
         server_csr,"-CA",ca_cert,"-CAkey",ca_key,"-set_serial","2",
         "-days","1","-sha256","-extfile",server_ext,"-out",server_cert,
         NULL};
+    char *server2_args[]={TOMPOUCE_OPENSSL_BIN,"req","-new","-newkey",
+        "rsa:2048","-nodes","-sha256","-batch","-subj",
+        "/CN=localhost-reload","-keyout",server2_key,"-out",server2_csr,
+        NULL};
+    char *server2_sign[]={TOMPOUCE_OPENSSL_BIN,"x509","-req","-in",
+        server2_csr,"-CA",ca_cert,"-CAkey",ca_key,"-set_serial","5",
+        "-days","1","-sha256","-extfile",server_ext,"-out",server2_cert,
+        NULL};
     char *client_args[]={TOMPOUCE_OPENSSL_BIN,"req","-new","-newkey",
         "rsa:2048","-nodes","-sha256","-batch","-subj",
         "/CN=Tompouce TLS test client","-keyout",client_key,"-out",
@@ -156,6 +203,9 @@ static void make_fixture(void) {
     fixture_path("server.key",server_key,sizeof(server_key));
     fixture_path("server.csr",server_csr,sizeof(server_csr));
     fixture_path("server.pem",server_cert,sizeof(server_cert));
+    fixture_path("server2.key",server2_key,sizeof(server2_key));
+    fixture_path("server2.csr",server2_csr,sizeof(server2_csr));
+    fixture_path("server2.pem",server2_cert,sizeof(server2_cert));
     fixture_path("server.ext",server_ext,sizeof(server_ext));
     fixture_path("client.key",client_key,sizeof(client_key));
     fixture_path("client.csr",client_csr,sizeof(client_csr));
@@ -172,6 +222,8 @@ static void make_fixture(void) {
     run_openssl(ca_args);
     run_openssl(server_args);
     run_openssl(server_sign);
+    run_openssl(server2_args);
+    run_openssl(server2_sign);
     run_openssl(client_args);
     run_openssl(client_sign);
     run_openssl(rogue_args);
@@ -322,6 +374,31 @@ int main(void) {
     config_url(&cfg,"localhost",port);
     CHECK(collab_connect(&cfg,err,sizeof(err)),err);
     CHECK(collab_state()==COLLAB_CONNECTED,"TLS connected");
+    /* V13: replace the certificate/key in place, reload on SIGHUP, keep
+       the live session and serve the replacement to new handshakes. */
+    CHECK(rename(server2_cert,server_cert)==0,"install reload certificate");
+    CHECK(rename(server2_key,server_key)==0,"install reload key");
+    CHECK(kill(test_child,SIGHUP)==0,"SIGHUP certificate reload");
+    {
+        char brief[8192]="";
+        char portarg[64];
+        char *args[]={TOMPOUCE_OPENSSL_BIN,"s_client","-connect",portarg,
+            "-servername","localhost","-CAfile",ca_cert,"-brief",NULL};
+        int tries;
+        snprintf(portarg,sizeof(portarg),"127.0.0.1:%d",port);
+        for (tries=0;tries<30;tries++) {
+            usleep(100000);
+            run_openssl_output(args,brief,sizeof(brief));
+            if (strstr(brief,"localhost-reload")) break;
+        }
+        CHECK(strstr(brief,"localhost-reload"),
+            "reloaded certificate served");
+        CHECK(collab_state()==COLLAB_CONNECTED,
+            "existing TLS survives certificate reload");
+        CHECK(collab_poll(500)>=0,"existing TLS polls after reload");
+        CHECK(collab_state()==COLLAB_CONNECTED,
+            "existing TLS still connected after reload");
+    }
     collab_disconnect();
 
     /* A public lobby relays unsealed records through the same admission,

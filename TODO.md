@@ -1739,10 +1739,13 @@ green, docs updated. Milestones map to brief §19 phases.
 - [x] Runtime transport limits: `max_connections` (1..4096) and
       `max_queued_bytes` (4096..64 MiB) in the config file, CLI and SIGHUP
       reload.
-- [ ] Extend director file configuration beyond the five supported keys.
-      Deployment settings such as listen address, state directory and blob
-      storage are CLI flags today. Room limits, eval timing and invite caps
-      still use protocol or server defaults.
+- [x] Configurable room limits: `max_rooms` (16..512) and
+      `room_idle_days` (1..365) in the config file, applied at startup and
+      on SIGHUP. `director_config` covers parsing/bounds and
+      `director_admin` covers the runtime cap and idle override.
+- [ ] Extend director file configuration further: listen address, state
+      directory and blob storage remain CLI flags; eval timing and invite
+      caps still use protocol or server defaults.
 - [x] Bounded director fuzz/load harness (`director_fuzz`): 64 sessions
       and 64 KiB per-connection queues under the test compile, 100k mutated
       control/binary frames by default, session/queue/RSS assertions, and

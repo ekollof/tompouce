@@ -8,6 +8,23 @@
 #include <string.h>
 #include <time.h>
 static DirectorRoom rooms[DIRECTOR_ROOMS_MAX];
+static unsigned room_max=DIRECTOR_ROOMS_MAX;
+static uint64_t room_idle_us=DIRECTOR_ROOM_IDLE_US;
+static unsigned room_used_count(void) {
+    unsigned i, n=0;
+    for (i=0;i<DIRECTOR_ROOMS_MAX;i++)
+        n+=(unsigned)(rooms[i].used?1:0);
+    return n;
+}
+void director_room_set_max_rooms(unsigned max) {
+    if (!max) max=DIRECTOR_ROOMS_MAX;
+    room_max=max>DIRECTOR_ROOMS_MAX?DIRECTOR_ROOMS_MAX:max;
+}
+unsigned director_room_max_rooms(void) { return room_max; }
+void director_room_set_idle_us(uint64_t idle_us) {
+    room_idle_us=idle_us?idle_us:DIRECTOR_ROOM_IDLE_US;
+}
+uint64_t director_room_idle_us(void) { return room_idle_us; }
 uint64_t director_now_us(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC,&now);
@@ -89,6 +106,7 @@ DirectorRoom *director_room_claim(const char *id) {
     if (!id) return NULL;
     len=strlen(id);
     if (len!=26) return NULL;
+    if (room_used_count()>=room_max) return NULL;
     for (i=0;i<DIRECTOR_ROOMS_MAX;i++)
         if (!rooms[i].used) {
             memset(&rooms[i],0,sizeof(rooms[i]));
@@ -148,7 +166,7 @@ int director_room_expired(const DirectorRoom *room, uint64_t now_us) {
     for (i=0;i<DIRECTOR_MEMBERS_MAX;i++)
         if (room->members[i].used) return 0;
     return now_us>=room->active_us &&
-        now_us-room->active_us>DIRECTOR_ROOM_IDLE_US;
+        now_us-room->active_us>room_idle_us;
 }
 /* A lobby room is due for a reset once it is memberless and has sat
    empty past the lobby idle timeout. Pure predicate for the sweep and

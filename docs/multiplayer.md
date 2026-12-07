@@ -3259,6 +3259,8 @@ room_creation = open-pow
 store_total_bytes = 0
 max_connections = 4096
 max_queued_bytes = 67108864
+max_rooms = 512
+room_idle_days = 14
 # Set an absolute path for room_creation = invite-only:
 # creation_tokens_file = /etc/tompouce/jam-tokens
 ```
@@ -3332,8 +3334,8 @@ overrides of the §18.3 self-hosted defaults above):
 | Room creation | `room_creation = open-pow` | No accounts. Cost to the creator instead of an identity. |
 | **Proof-of-work** | `GET /v1/pow` gives `{salt, bits, expires_s}`; the creator finds `nonce` with `SHA-256(salt ‖ nonce ‖ opk)` having ≥ `bits` leading zero bits. Adaptive in the current build: 16 bits idle, 18 after four successful creations in a minute, 20 after eight; the client accepts up to 20. A higher 26-bit ceiling remains a design target. | Binds the work to the owner key, so it cannot be pre-computed or reused. |
 | Rooms per source | 5 creations per day and 20 active rooms per /24 (IPv4) or /56 (IPv6) | Stops one source from filling the instance. |
-| Global cap | `max_rooms = 500`; above 90% PoW difficulty maxes out, at 100% creation returns `quota` | Fits a 1 GiB box together with the store cap below. The static rooms table holds 512 (`DIRECTOR_ROOMS_MAX`); raise it before raising this. |
-| Room lifetime | Deleted after `room_idle_days = 14` without a connection, with all invites and codes. The owner reconnecting resets the clock. | Self-cleaning, no accounts needed. |
+| Global cap | Set `max_rooms = 500` (config key, 16–512; default 512) | Fits a 1 GiB box together with the store cap below. The static rooms table holds 512 (`DIRECTOR_ROOMS_MAX`). |
+| Room lifetime | `room_idle_days = 14` (config key, 1–365; default 14) without a connection deletes the room with all invites and codes. The owner reconnecting resets the clock. | Self-cleaning, no accounts needed. |
 | Members and slots | 16 members, 16 slots (the §7.1 limits) | |
 | Store | `store_slot_bytes = 262144`, `store_room_bytes = 524288` (512 KiB) | Ciphertext is not compressible. Worst case is bounded: 500 rooms × 512 KiB = 256 MiB. Tune after Phase 6 measurements. |
 | Store total | `store_total_bytes = 268435456` (256 MiB; enabled with `--config`/`--store-total-bytes`, enforced across all room files; a save that would exceed it fails and leaves the previous file) | The global backstop so many small rooms cannot add up past the box. The default is `0` (disabled) for compatibility; set 256 MiB on the public instance. The static room table remains the other bound. |

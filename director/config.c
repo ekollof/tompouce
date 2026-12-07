@@ -17,6 +17,8 @@ void director_settings_default(DirectorSettings *settings) {
     settings->store_total_bytes=0;
     settings->max_connections=DIRECTOR_SESSIONS_MAX;
     settings->max_queued_bytes=DIRECTOR_SESSION_TX_MAX;
+    settings->max_rooms=DIRECTOR_ROOMS_MAX;
+    settings->room_idle_days=14;
     settings->creation_tokens_file[0]=0;
 }
 int director_room_creation_parse(const char *value, int *out) {
@@ -73,6 +75,7 @@ int director_settings_parse(const char *path, DirectorSettings *settings,
     size_t got=0, length;
     unsigned lineno=0;
     int seen_room=0, seen_store=0, seen_tokens=0, seen_conn=0, seen_queue=0;
+    int seen_max_rooms=0, seen_idle=0;
     int ok=0;
     if (err && errlen>0) err[0]=0;
     if (!path || !*path || !settings)
@@ -190,6 +193,32 @@ int director_settings_parse(const char *path, DirectorSettings *settings,
                     settings->max_queued_bytes>DIRECTOR_SESSION_TX_MAX) {
                     config_error(err,errlen,path,lineno,
                         "max_queued_bytes must be 4096..67108864");
+                    goto done;
+                }
+            } else if (!strcmp(key,"max_rooms")) {
+                if (seen_max_rooms++) {
+                    config_error(err,errlen,path,lineno,
+                        "duplicate max_rooms");
+                    goto done;
+                }
+                if (!parse_u64(value,&settings->max_rooms) ||
+                    settings->max_rooms<DIRECTOR_LOBBIES_MAX+8 ||
+                    settings->max_rooms>DIRECTOR_ROOMS_MAX) {
+                    config_error(err,errlen,path,lineno,
+                        "max_rooms must be 16..512");
+                    goto done;
+                }
+            } else if (!strcmp(key,"room_idle_days")) {
+                if (seen_idle++) {
+                    config_error(err,errlen,path,lineno,
+                        "duplicate room_idle_days");
+                    goto done;
+                }
+                if (!parse_u64(value,&settings->room_idle_days) ||
+                    settings->room_idle_days<1 ||
+                    settings->room_idle_days>365) {
+                    config_error(err,errlen,path,lineno,
+                        "room_idle_days must be 1..365");
                     goto done;
                 }
             } else if (!strcmp(key,"creation_tokens_file")) {

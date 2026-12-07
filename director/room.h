@@ -240,6 +240,10 @@ typedef struct {
 uint64_t director_now_us(void);
 /* Find a room by id (validated 26-char name) or an empty slot. */
 DirectorRoom *director_room_find(const char *id);
+void director_room_set_max_rooms(unsigned max);
+unsigned director_room_max_rooms(void);
+void director_room_set_idle_us(uint64_t idle_us);
+uint64_t director_room_idle_us(void);
 DirectorRoom *director_room_claim(const char *id);
 /* Table access for resume scans and sweeps. */
 DirectorRoom *director_room_at(unsigned index);

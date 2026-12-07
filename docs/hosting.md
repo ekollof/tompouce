@@ -253,12 +253,15 @@ room_creation = open-pow
 store_total_bytes = 0
 max_connections = 4096
 max_queued_bytes = 67108864
+max_rooms = 512
+room_idle_days = 14
 # Set an absolute path for room_creation = invite-only:
 # creation_tokens_file = /etc/tompouce/jam-tokens
 ```
 
 `store_total_bytes = 0` disables the global store cap. `max_connections`
-accepts 1–4096 and `max_queued_bytes` accepts 4096 bytes–64 MiB.
+accepts 1–4096, `max_queued_bytes` accepts 4096 bytes–64 MiB, `max_rooms`
+accepts 16–512 and `room_idle_days` accepts 1–365.
 `room_creation = closed` refuses both `/v1/pow` and `/v1/rooms`.
 `room_creation = invite-only` still issues PoW challenges, but
 `POST /v1/rooms` additionally requires a `token` field matching one line
@@ -285,8 +288,8 @@ and closed while other rooms continue. `--room-creation`,
 `--creation-tokens-file` provide one-run overrides.
 
 `SIGHUP` re-reads the `--config` file and applies `room_creation`,
-`store_total_bytes`, `max_connections`, `max_queued_bytes` and a rotated
-`creation_tokens_file`. Reloads are
+`store_total_bytes`, `max_connections`, `max_queued_bytes`, `max_rooms`,
+`room_idle_days` and a rotated `creation_tokens_file`. Reloads are
 all-or-nothing: a parse error, an unreadable/invalid token file, or
 `invite-only` without a token file is logged and rejected while the
 previous settings and token list stay active. Command-line overrides

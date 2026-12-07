@@ -720,6 +720,32 @@ static void check_path_refusal(void) {
     assert(!director_admin_open(longpath));
     printf("admin path       ok\n");
 }
+static void check_room_limits(void) {
+    static const char R1[]="dddddddddddddddddddddddddd";
+    static const char R2[]="eeeeeeeeeeeeeeeeeeeeeeeeee";
+    static const char R3[]="ffffffffffffffffffffffffff";
+    DirectorRoom *room;
+    director_room_set_max_rooms(2);
+    assert(director_room_claim(R1));
+    assert(director_room_claim(R2));
+    assert(!director_room_claim(R3));
+    director_room_destroy(director_room_find(R1));
+    director_room_destroy(director_room_find(R2));
+    assert(director_room_claim(R3));
+    director_room_destroy(director_room_find(R3));
+    director_room_set_max_rooms(DIRECTOR_ROOMS_MAX);
+    assert(director_room_max_rooms()==DIRECTOR_ROOMS_MAX);
+
+    director_room_set_idle_us(86400ULL*1000000ULL);
+    room=director_room_create(R1,NULL,1000);
+    assert(room);
+    assert(!director_room_expired(room,1000+86400ULL*1000000ULL));
+    assert(director_room_expired(room,1000+86400ULL*1000000ULL+1));
+    director_room_destroy(room);
+    director_room_set_idle_us(DIRECTOR_ROOM_IDLE_US);
+    assert(director_room_idle_us()==DIRECTOR_ROOM_IDLE_US);
+    printf("room limits      ok\n");
+}
 int main(void) {
     /* Role labels shared with member_joined/member list output. */
     {
@@ -733,6 +759,7 @@ int main(void) {
         m.is_listener=0;
         assert(!strcmp(director_member_role_name(&m),"owner"));
     }
+    check_room_limits();
     check_census_empty();
     check_census_lobby();
     check_protocol();

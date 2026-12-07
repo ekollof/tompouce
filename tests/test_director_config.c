@@ -33,14 +33,33 @@ int main(void) {
         " # comment\nroom_creation = closed\n"
         "store_total_bytes = 1048576\n"
         "max_connections = 32\n"
-        "max_queued_bytes = 131072\n");
+        "max_queued_bytes = 131072\n"
+        "max_rooms = 64\n"
+        "room_idle_days = 30\n");
     assert(director_settings_parse(path,&settings,err,sizeof(err)));
     assert(settings.room_creation==DIRECTOR_ROOM_CREATION_CLOSED);
     assert(settings.store_total_bytes==1048576);
     assert(settings.max_connections==32);
     assert(settings.max_queued_bytes==131072);
+    assert(settings.max_rooms==64);
+    assert(settings.room_idle_days==30);
     assert(!strcmp(director_room_creation_name(settings.room_creation),
         "closed"));
+    assert(unlink(path)==0);
+
+    write_config(path,
+        "max_rooms = 16\nroom_idle_days = 1\n"
+        "max_rooms = 16\n");
+    /* Duplicate key stays rejected even at the lower bound. */
+    assert(!director_settings_parse(path,&settings,err,sizeof(err)));
+    assert(unlink(path)==0);
+    write_config(path,"max_rooms = 16\nroom_idle_days = 1\n");
+    assert(director_settings_parse(path,&settings,err,sizeof(err)));
+    assert(settings.max_rooms==16 && settings.room_idle_days==1);
+    assert(unlink(path)==0);
+    write_config(path,"max_rooms = 512\nroom_idle_days = 365\n");
+    assert(director_settings_parse(path,&settings,err,sizeof(err)));
+    assert(settings.max_rooms==512 && settings.room_idle_days==365);
     assert(unlink(path)==0);
 
     write_config(path,"room_creation=open-pow\nstore_total_bytes=0\n");
@@ -66,6 +85,8 @@ int main(void) {
     assert(settings.store_total_bytes==0);
     assert(settings.max_connections==DIRECTOR_SESSIONS_MAX);
     assert(settings.max_queued_bytes==DIRECTOR_SESSION_TX_MAX);
+    assert(settings.max_rooms==DIRECTOR_ROOMS_MAX);
+    assert(settings.room_idle_days==14);
     assert(settings.creation_tokens_file[0]==0);
     assert(unlink(path)==0);
 
@@ -85,8 +106,17 @@ int main(void) {
     expect_bad("max_connections = nope\n");
     expect_bad("max_queued_bytes = 4095\n");
     expect_bad("max_queued_bytes = 67108865\n");
+    expect_bad("max_rooms = 15\n");
+    expect_bad("max_rooms = 513\n");
+    expect_bad("max_rooms = nope\n");
+    expect_bad("max_rooms = -1\n");
+    expect_bad("room_idle_days = 0\n");
+    expect_bad("room_idle_days = 366\n");
+    expect_bad("room_idle_days = nope\n");
     expect_bad("max_connections = 8\nmax_connections = 9\n");
     expect_bad("max_queued_bytes = 65536\nmax_queued_bytes = 131072\n");
+    expect_bad("max_rooms = 32\nmax_rooms = 33\n");
+    expect_bad("room_idle_days = 7\nroom_idle_days = 8\n");
     expect_bad("room_creation\n");
     expect_bad("room_creation = closed\nroom_creation\n");
 

@@ -110,12 +110,17 @@ static void reload_config(void) {
     director_web_api_set_room_creation(mode);
     director_store_set_total_limit(limit);
     director_session_set_limits((unsigned)max_conn,(size_t)max_queue);
+    director_room_set_max_rooms((unsigned)next.max_rooms);
+    director_room_set_idle_us(next.room_idle_days*86400ULL*1000000ULL);
     fprintf(stderr,"tompouce-director: config reloaded "
         "room_creation=%s store_total_bytes=%llu tokens=%u "
-        "max_connections=%llu max_queued_bytes=%llu\n",
+        "max_connections=%llu max_queued_bytes=%llu "
+        "max_rooms=%llu room_idle_days=%llu\n",
         director_room_creation_name(mode),(unsigned long long)limit,
         director_creation_tokens_remaining(),(unsigned long long)max_conn,
-        (unsigned long long)max_queue);
+        (unsigned long long)max_queue,
+        (unsigned long long)director_room_max_rooms(),
+        (unsigned long long)(director_room_idle_us()/86400000000ULL));
 }
 /* Periodic housekeeping (section 18.5 sweeps, hello timeouts, scheduled
    tempo activation, state-dir flush). Runs on the event-loop thread via
@@ -345,6 +350,8 @@ static void usage(const char *program) {
         "                      store_total_bytes=BYTES,\n"
         "                      max_connections=1..4096,\n"
         "                      max_queued_bytes=4096..67108864,\n"
+        "                      max_rooms=16..512,\n"
+        "                      room_idle_days=1..365,\n"
         "                      creation_tokens_file=PATH\n"
         "                      SIGHUP re-reads it; an invalid reload is\n"
         "                      rejected and the current settings stay\n"
@@ -582,6 +589,8 @@ int main(int argc, char **argv) {
     store_total_bytes=settings.store_total_bytes;
     max_connections=settings.max_connections;
     max_queued_bytes=settings.max_queued_bytes;
+    director_room_set_max_rooms((unsigned)settings.max_rooms);
+    director_room_set_idle_us(settings.room_idle_days*86400ULL*1000000ULL);
     if (settings.creation_tokens_file[0])
         creation_tokens_file=settings.creation_tokens_file;
     for (i=1;i<argc;i++) {

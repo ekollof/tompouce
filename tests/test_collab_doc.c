@@ -213,6 +213,30 @@ static void test_c_api(void) {
     text=cd_text(10,err,sizeof(err));
     assert(text && !strcmp(text,"aXb!"));
     free(text);
+    /* A supplementary character starts in the last byte of a vector.
+       Snap the edit inside it and count the continuation into the tail. */
+    assert(cd_slot_create(14,err,sizeof(err)));
+    assert(cd_slot_create(15,err,sizeof(err)));
+    assert(cd_apply_local(14,0,0,"012345678901234567890123456789a"
+        "\360\237\230\200" "tail",&update,&update_len,err,sizeof(err)));
+    assert(cd_apply_remote(15,update,update_len,NULL,err,sizeof(err)));
+    free(update);
+    assert(cd_apply_local(14,33,36,"X",&update,&update_len,err,sizeof(err)));
+    assert(cd_apply_remote(15,update,update_len,&deltas,err,sizeof(err)));
+    assert(deltas && !strcmp(deltas,
+        "[{\"retain\":31},{\"delete\":5},{\"insert\":\"X\"}]"));
+    free(deltas);
+    deltas=NULL;
+    free(update);
+    update=NULL;
+    text=cd_text(14,err,sizeof(err));
+    assert(text && !strcmp(text,"012345678901234567890123456789aXail"));
+    free(text);
+    text=cd_text(15,err,sizeof(err));
+    assert(text && !strcmp(text,"012345678901234567890123456789aXail"));
+    free(text);
+    assert(cd_slot_drop(14));
+    assert(cd_slot_drop(15));
     /* kind=4 path: diff of 5 against 6's vector heals a lagging slot. */
     assert(cd_apply_local(5,0,0,">> ",NULL,NULL,err,sizeof(err)));
     assert(cd_state_vector(6,&sv,&sv_len,err,sizeof(err)));

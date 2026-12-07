@@ -6,6 +6,9 @@
 #include <quickjs.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 /* Jam Mode shared-document host (docs/multiplayer.md §9, §18).
    Dedicated long-lived QuickJS realm for js/dist/collab.js (embedded
    above): one Y.Doc per slot id. Public entry points set a wall-clock
@@ -70,6 +73,19 @@ static int cd_require_open(char *err, size_t errlen) {
 /* ---- UTF-8 <-> UTF-16 bookkeeping (§9.4, §9.5) ----
    JS counts UTF-16 units; malformed bytes count as one unit each (never
    split, never overrun). */
+static size_t cd_ascii_prefix(const char *s, size_t nbytes) {
+    size_t i=0;
+#if defined(__SSE2__)
+    while (nbytes-i>=16) {
+        __m128i block=_mm_loadu_si128((const __m128i_u *)(s+i));
+        unsigned high=(unsigned)_mm_movemask_epi8(block);
+        if (high) return i+(size_t)__builtin_ctz(high);
+        i+=16;
+    }
+#endif
+    while (i<nbytes && (unsigned char)s[i]<0x80) i++;
+    return i;
+}
 static size_t cd_utf8_units(const char *s, size_t nbytes) {
     size_t i=0, units=0;
     while (i<nbytes) {
@@ -77,7 +93,10 @@ static size_t cd_utf8_units(const char *s, size_t nbytes) {
         size_t need=1;
         int units_here=1;
         if (c<0x80) {
-            need=1;
+            size_t ascii=cd_ascii_prefix(s+i,nbytes-i);
+            i+=ascii;
+            units+=ascii;
+            continue;
         } else if ((c&0xe0)==0xc0) {
             need=2;
         } else if ((c&0xf0)==0xe0) {
@@ -114,7 +133,11 @@ static size_t cd_unit_to_byte(const char *s, size_t nbytes, size_t unit) {
         size_t need=1;
         int units_here=1;
         if (c<0x80) {
-            need=1;
+            size_t limit=nbytes-i<unit-u?nbytes-i:unit-u;
+            size_t ascii=cd_ascii_prefix(s+i,limit);
+            i+=ascii;
+            u+=ascii;
+            continue;
         } else if ((c&0xe0)==0xc0) {
             need=2;
         } else if ((c&0xf0)==0xe0) {
@@ -447,8 +470,7 @@ int cd_apply_local(int slot, size_t a_byte, size_t b_byte,
     char *err, size_t errlen) {
     JSValue args[4],result;
     JSContext *ctx=cd_context;
-    char *current=NULL;
-    size_t current_len=0, a_unit, b_unit;
+    size_t a_unit, b_unit;
     int failed=0;
     if (update_out) *update_out=NULL;
     if (update_len_out) *update_len_out=0;
@@ -474,24 +496,15 @@ int cd_apply_local(int slot, size_t a_byte, size_t b_byte,
             cd_fail(err,errlen,"collab doc: oom");
             return 0;
         }
-        current_len=strlen(text_str);
-        current=malloc(current_len+1);
-        if (!current) {
-            JS_FreeCString(ctx,text_str);
-            JS_FreeValue(ctx,text_result);
-            cd_fail(err,errlen,"collab doc: oom");
-            return 0;
-        }
-        memcpy(current,text_str,current_len+1);
+        size_t current_len=strlen(text_str);
+        a_byte=cd_snap_boundary(text_str,current_len,a_byte);
+        b_byte=cd_snap_boundary(text_str,current_len,b_byte);
+        if (b_byte<a_byte) b_byte=a_byte;
+        a_unit=cd_utf8_units(text_str,a_byte);
+        b_unit=a_unit+cd_utf8_units(text_str+a_byte,b_byte-a_byte);
         JS_FreeCString(ctx,text_str);
         JS_FreeValue(ctx,text_result);
     }
-    a_byte=cd_snap_boundary(current,current_len,a_byte);
-    b_byte=cd_snap_boundary(current,current_len,b_byte);
-    if (b_byte<a_byte) b_byte=a_byte;
-    a_unit=cd_utf8_units(current,a_byte);
-    b_unit=cd_utf8_units(current,b_byte);
-    free(current);
     args[0]=JS_NewInt32(ctx,slot);
     args[1]=JS_NewInt32(ctx,(int32_t)a_unit);
     args[2]=JS_NewInt32(ctx,(int32_t)b_unit);
@@ -624,7 +637,7 @@ int cd_apply_remote(int slot, const uint8_t *update, size_t len,
         if (!entry) goto fail;
         if (cJSON_IsNumber(retain) && retain->valuedouble>=0) {
             size_t units=(size_t)retain->valuedouble;
-            size_t start=cd_unit_to_byte(pre_text,pre_len,unit_pos);
+            size_t start=byte_pos;
             size_t end=cd_unit_to_byte(pre_text,pre_len,unit_pos+units);
             unit_pos+=units;
             byte_pos=end;
@@ -639,7 +652,7 @@ int cd_apply_remote(int slot, const uint8_t *update, size_t len,
             }
         } else if (cJSON_IsNumber(erase) && erase->valuedouble>=0) {
             size_t units=(size_t)erase->valuedouble;
-            size_t start=cd_unit_to_byte(pre_text,pre_len,unit_pos);
+            size_t start=byte_pos;
             size_t end=cd_unit_to_byte(pre_text,pre_len,unit_pos+units);
             unit_pos+=units;
             byte_pos=end;
@@ -651,7 +664,6 @@ int cd_apply_remote(int slot, const uint8_t *update, size_t len,
             cJSON_Delete(entry);
             goto fail;
         }
-        (void)byte_pos;
         cJSON_AddItemToArray(walk,entry);
         }
     }
@@ -1225,7 +1237,7 @@ int cd_flok_apply_local(const char *session, const char *doc_id,
     b_byte=cd_snap_boundary(current,current_len,b_byte);
     if (b_byte<a_byte) b_byte=a_byte;
     a_unit=cd_utf8_units(current,a_byte);
-    b_unit=cd_utf8_units(current,b_byte);
+    b_unit=a_unit+cd_utf8_units(current+a_byte,b_byte-a_byte);
     free(current);
     cd_active_slot=-1;
     cd_deadline=now_seconds()+cd_budget;

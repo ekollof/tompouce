@@ -1824,8 +1824,10 @@ green, docs updated. Milestones map to brief §19 phases.
 
 ### Cross-cutting (ongoing)
 
-- [ ] Docs stay in sync with behavior: brief first, then `docs/`, wiki (mirror
-      rule in `AGENTS.md`), GitHub Pages (`site/`), `README.md`.
+- [x] Docs synced for the shipped Jam mode: the design brief, `docs/collab.md`,
+      README, GitHub Pages (`site/`), the Bakery guides and the wiki now
+      describe the implemented flow, current commands and verification.
+      Wiki mirror pushed (`29d8dda`); Pages deployment succeeded.
 - [x] Bakery ops go through Salt only (no hand edits on castor): relayd
       `/about /j /o /v1` + WebSocket routing is Salt-applied and live-checked;
       URL/path log redaction and response headers (`Permissions-Policy`,

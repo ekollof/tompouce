@@ -1755,12 +1755,10 @@ int main(void) {
             cJSON_AddStringToObject(auth,"proof",proof_b64);
             send_json(gus.handle,auth);
         }
-        msg=expect_type(gus.handle,"auth_ok");
-        cJSON_Delete(msg);
-        join=cJSON_CreateObject();
-        cJSON_AddStringToObject(join,"t","join");
-        cJSON_AddStringToObject(join,"room",TEST_ROOM);
-        send_json(gus.handle,join);
+        /* Locked rooms reject a non-owner at admission, before an invite
+           or resume token can be mutated (§7, private-room hardening).
+           Gus proves the admission key but is turned away until Alice
+           unlocks; the same challenge then authenticates normally. */
         expect_error(gus.handle,"locked");
         {
             cJSON *unlock=cJSON_CreateObject();
@@ -1772,6 +1770,15 @@ int main(void) {
             msg=expect_type(bob.handle,"room_updated");
             cJSON_Delete(msg);
         }
+        auth=cJSON_CreateObject();
+        cJSON_AddStringToObject(auth,"t","auth");
+        cJSON_AddStringToObject(auth,"room",TEST_ROOM);
+        cJSON_AddStringToObject(auth,"pk",pk_b64);
+        cJSON_AddStringToObject(auth,"sig",sig_b64);
+        cJSON_AddStringToObject(auth,"proof",proof_b64);
+        send_json(gus.handle,auth);
+        msg=expect_type(gus.handle,"auth_ok");
+        cJSON_Delete(msg);
         join=cJSON_CreateObject();
         cJSON_AddStringToObject(join,"t","join");
         cJSON_AddStringToObject(join,"room",TEST_ROOM);

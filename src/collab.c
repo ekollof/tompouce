@@ -6662,7 +6662,10 @@ uint32_t collab_self_id(void) {
     return collab_self_member;
 }
 int collab_member_count(void) {
-    return collab_nmembers;
+    int i, n=0;
+    for (i=0;i<collab_nmembers;i++)
+        if (!collab_members[i].left) n++;
+    return n;
 }
 int collab_member_present(uint32_t id) {
     int at=collab_member_find(id);
@@ -9300,7 +9303,8 @@ uint16_t collab_key_epoch(void) {
 int collab_member_ids(uint32_t *out, int cap) {
     int i, n=0;
     if (!out || cap<=0) return 0;
-    for (i=0;i<collab_nmembers && n<cap;i++) out[n++]=collab_members[i].id;
+    for (i=0;i<collab_nmembers && n<cap;i++)
+        if (!collab_members[i].left) out[n++]=collab_members[i].id;
     return n;
 }
 int collab_room_slots(int *out, int cap) {

@@ -183,6 +183,12 @@ if(WITH_COLLAB)
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 120
         ENVIRONMENT "TOMPOUCE_TEST_BINARY=$<TARGET_FILE:tompouce>"
         RUN_SERIAL TRUE)
+    add_test(NAME jam_session_tui COMMAND "${Python3_EXECUTABLE}"
+        tests/test_jam_session_tui.py)
+    set_tests_properties(jam_session_tui PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 180
+        ENVIRONMENT "TOMPOUCE_TEST_BINARY=$<TARGET_FILE:tompouce>"
+        RUN_SERIAL TRUE)
     add_test(NAME scan_picker_tui COMMAND "${Python3_EXECUTABLE}"
         tests/test_scan_picker_tui.py)
     set_tests_properties(scan_picker_tui PROPERTIES

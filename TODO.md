@@ -1194,7 +1194,7 @@ green, docs updated. Milestones map to brief §19 phases.
       the clean tree too (indirect-only, no direct leaks, none from the new
       code) — pre-existing, not from this milestone.
 
-### M2 — Live shared eval (doing)
+### M2 — Live shared eval (done)
 
 - [x] E2E crypto (`src/collab_crypto.c`): master seed (`identity.key`,
       0600), per-room member keys, admission key + bootstrap proof, auth
@@ -1464,6 +1464,13 @@ green, docs updated. Milestones map to brief §19 phases.
       `author`; lobbies use plaintext records by design. Covered by crypto codec
       round-trip/rejection cases, the scheduler cycle-boundary regression,
       and a live director flow with both slider directions.
+- [x] Two-PTY Jam session coverage: `tests/test_jam_session_tui.py` starts a
+      managed local director, joins a second TUI with a short code, runs shared
+      evals both ways, verifies per-slot typing sync in the real editor, a
+      tempo change, `/collab reconnect` and `/collab leave`. The leave step
+      caught that `collab_member_ids()`/`collab_member_count()` still counted
+      members flagged `left`, so the F7 roster kept showing departed members;
+      both accessors now skip them.
 - [x] Acceptance: brief §19 Phase 2 list (listener cannot write, ghost member
       detected, single-use invites, kick → rekey, 10-minute fuzz clean).
 

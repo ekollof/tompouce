@@ -1000,7 +1000,7 @@ when the room is E2E.
 | `member_kick` / `member_ban` | `member`, `kcert` (owner-signed kick certificate, §14.6), `reason?` | Owner only. A ban is keyed by `pk` and optionally by IP prefix. Always followed by `rekey`. |
 | `rekey` | `epoch`, `entries:[{member, sealed}]`, `osig` | Owner only. One sealed copy of `K_epoch` per remaining member (§14.6). |
 | `rekey_ack` | `epoch` | A member confirms it holds the new key. |
-| `room_update` | `locked?`, `quantum?`, `max_members?`, `solos_off?` | Owner only. `solos_off` makes every client ignore solo flags (§12.6). `locked` blocks all joins except the owner's. |
+| `room_update` | `locked?`, `quantum?`, `max_members?`, `solos_off?` | Owner only. `solos_off` makes every client ignore solo flags (§12.6). `locked` blocks all joins except the owner's; a non-owner is refused at `auth`, before an invite or resume token is consumed. |
 | `room_delete` | — | Owner only. Wipes the store, invites and codes. |
 | `sealed_msg` | `enc`, `to?` (member id) | Ephemeral relay of chat, manifests and similar sealed records. Not stored. Late joiners get manifests because members re-announce on `member_joined`. |
 | `resync_req` | `slot` | A joined reader requests recovery for a quarantined slot (§15). The director asks another writer for a full snapshot and permits one request per slot every 5 s. |

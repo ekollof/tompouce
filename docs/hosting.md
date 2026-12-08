@@ -395,6 +395,19 @@ of the systemd resource lines, `rc_reload=YES`; SIGHUP reloads config and
 the TLS certificate). On castor everything goes through Salt — no hand
 edits on the machine.
 
+On OpenBSD the director locks `unveil(2)` and applies `pledge(2)` before
+loading persisted rooms or serving requests. The configured state directory
+is writable, and the admin socket can be removed at shutdown. The config
+file, creation-token file, and TLS cert/key are available read-only for
+reload. Startup-only files such as the admission key and the client CA
+are loaded before sandboxing.
+
+To switch to `invite-only` by SIGHUP, declare `creation_tokens_file` at
+startup even if room creation initially uses another mode. Restart to
+change its path. To rotate reloadable files, replace the files at the
+same paths. Changing a symlink to point at a new target or recreating a
+directory in those paths requires a restart.
+
 ### FreeBSD
 
 ```

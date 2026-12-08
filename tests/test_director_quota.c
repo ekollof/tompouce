@@ -464,10 +464,10 @@ static pid_t start_director_config_flags(const char *binary, int port,
             }
         }
         if (trust_proxy)
-            execl(binary,binary,"--listen",addr,"--no-admin-socket",
+            execl(binary,binary,"--listen",addr,"--no-admin-socket","--no-syslog",
                 "--trust-proxy","--config",config_path,(char *)NULL);
         else
-            execl(binary,binary,"--listen",addr,"--no-admin-socket",
+            execl(binary,binary,"--listen",addr,"--no-admin-socket","--no-syslog",
                 "--config",config_path,(char *)NULL);
         _exit(127);
     }
@@ -569,8 +569,15 @@ static void check_reload_live(void) {
     close(config_fd);
     close(token_fd);
     close(log_fd);
+#if defined(__OpenBSD__)
+    snprintf(config,sizeof(config),
+        "room_creation = closed\nstore_total_bytes = 0\n"
+        "creation_tokens_file = %s\n",token_path);
+    rewrite_text(config_path,config);
+#else
     rewrite_text(config_path,
         "room_creation = closed\nstore_total_bytes = 0\n");
+#endif
     port=free_port(17974);
     assert(port>0);
     pid=start_director_config_flags(binary,port,config_path,log_path,1);
@@ -607,9 +614,42 @@ static void check_reload_live(void) {
     assert(create_room(port,"203.0.117.7",token_a,out,sizeof(out),&status));
     assert(status==403 && strstr(out,"invite_required"));
 
+#if defined(__OpenBSD__)
+    {
+        char other_path[]="/tmp/tompouce-reload-other-XXXXXX";
+        char denied[256];
+        int fd=mkstemp(other_path);
+        assert(fd>=0);
+        close(fd);
+        rewrite_text(other_path,token_d);
+        snprintf(config,sizeof(config),
+            "room_creation = invite-only\ncreation_tokens_file = %s\n",
+            other_path);
+        rewrite_text(config_path,config);
+        kill(pid,SIGHUP);
+        wait_text_occurrences(log_path,
+            "changing creation_tokens_file requires a restart",1,5000);
+        /* Keep the configured name but point it at an unlisted file.
+           The process must retain its old tokens after the denied open. */
+        assert(unlink(token_path)==0);
+        assert(symlink(other_path,token_path)==0);
+        snprintf(config,sizeof(config),
+            "room_creation = invite-only\ncreation_tokens_file = %s\n",
+            token_path);
+        rewrite_text(config_path,config);
+        kill(pid,SIGHUP);
+        snprintf(denied,sizeof(denied),"config reload rejected: %s: %s",
+            token_path,strerror(ENOENT));
+        wait_text_occurrences(log_path,denied,1,5000);
+        assert(create_room(port,"203.0.123.7",token_d,out,sizeof(out),&status));
+        assert(status==403 && strstr(out,"invite_required"));
+        assert(unlink(token_path)==0);
+        assert(unlink(other_path)==0);
+    }
+#endif
     rewrite_text(config_path,"unknown_key = 1\n");
     kill(pid,SIGHUP);
-    wait_text_occurrences(log_path,"config reload rejected",1,5000);
+    wait_text_occurrences(log_path,"unknown key",1,5000);
     assert(create_room(port,"203.0.118.7",token_b,out,sizeof(out),&status));
     assert(status==200 && strstr(out,"room"));
 
@@ -649,7 +689,8 @@ static void check_reload_live(void) {
     assert(status==403 && strstr(out,"closed"));
 
     kill(pid,SIGTERM);
-    assert(waitpid(pid,NULL,0)==pid);
+    assert(waitpid(pid,&status,0)==pid);
+    assert(WIFEXITED(status) && WEXITSTATUS(status)==0);
     assert(unlink(config_path)==0);
     assert(unlink(token_path)==0);
     assert(unlink(log_path)==0);
@@ -668,7 +709,7 @@ static pid_t start_director_config_override(const char *binary, int port,
             dup2(fd,STDERR_FILENO);
             if (fd!=STDERR_FILENO) close(fd);
         }
-        execl(binary,binary,"--listen",addr,"--no-admin-socket",
+        execl(binary,binary,"--listen",addr,"--no-admin-socket","--no-syslog",
             "--trust-proxy","--config",config_path,
             "--room-creation","open-pow",
             "--store-total-bytes","777",

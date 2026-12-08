@@ -685,7 +685,9 @@ static void check_live(void) {
     assert(http_get(port,"/debug/rooms",out,sizeof(out),&status));
     assert(status==404 && !strstr(out,"\"rooms\":["));
     kill(pid,SIGTERM);
-    assert(waitpid(pid,NULL,0)==pid);
+    assert(waitpid(pid,&status,0)==pid);
+    assert(WIFEXITED(status) && WEXITSTATUS(status)==0);
+    assert(lstat(sockpath,&st)==-1 && errno==ENOENT);
     printf("admin live       ok\n");
 }
 static void check_path_refusal(void) {

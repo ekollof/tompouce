@@ -55,6 +55,44 @@ static uint64_t reload_max_conn_cli=0;
 static int reload_max_queue_cli_set=0;
 static uint64_t reload_max_queue_cli=0;
 static const char *reload_tokens_cli=NULL;
+#if defined(__OpenBSD__)
+static const char *sandbox_tokens_path=NULL;
+
+static int director_sandbox(const char *state_dir, const char *admin_path,
+    const char *tokens_path) {
+    const struct { const char *path, *permissions; } paths[]={
+        {admin_path,"rc"}, /* stat and unlink on shutdown */
+        {state_dir,"rwc"},
+        {reload_config_path,"r"},
+        {tokens_path,"r"},
+        {tls_cert_file,"r"},
+        {tls_key_file,"r"},
+        /* libwebsockets calls getprotobyname() on accepted connections. */
+        {"/etc/protocols","r"}
+    };
+    char promises[64];
+    for (size_t i=0;i<sizeof(paths)/sizeof(paths[0]);i++) {
+        if (paths[i].path && unveil(paths[i].path,paths[i].permissions)==-1) {
+            fprintf(stderr,"tompouce-director: unveil %s: %s\n",
+                paths[i].path,strerror(errno));
+            return 0;
+        }
+    }
+    if (unveil(NULL,NULL)==-1) {
+        perror("tompouce-director: lock unveil");
+        return 0;
+    }
+    snprintf(promises,sizeof(promises),"stdio inet rpath%s%s%s",
+        admin_path?" unix":"",state_dir || admin_path?" cpath":"",
+        state_dir?" wpath fattr":"");
+    if (pledge(promises,NULL)==-1) {
+        perror("tompouce-director: pledge");
+        return 0;
+    }
+    sandbox_tokens_path=tokens_path;
+    return 1;
+}
+#endif
 static volatile sig_atomic_t reload_requested=0;
 static void reload_tls_certs(void) {
 #if defined(LWS_WITH_TLS)
@@ -95,6 +133,13 @@ static void reload_config(void) {
     tokens=reload_tokens_cli;
     if (!tokens && next.creation_tokens_file[0])
         tokens=next.creation_tokens_file;
+#if defined(__OpenBSD__)
+    if (tokens && (!sandbox_tokens_path || strcmp(tokens,sandbox_tokens_path))) {
+        fprintf(stderr,"tompouce-director: config reload rejected: "
+            "changing creation_tokens_file requires a restart on OpenBSD\n");
+        return;
+    }
+#endif
     if (mode==DIRECTOR_ROOM_CREATION_INVITE) {
         if (!tokens) {
             fprintf(stderr,"tompouce-director: config reload rejected: "
@@ -941,6 +986,15 @@ int main(int argc, char **argv) {
         lan_watch(context,COLLAB_LAN_SOURCE_MDNS);
         lan_watch(context,COLLAB_LAN_SOURCE_UDP);
     }
+#if defined(__OpenBSD__)
+    if (!director_sandbox(state_dir_arg,admin_path,
+            reload_config_path?creation_tokens_file:NULL)) {
+        director_admin_close();
+        director_lan_stop();
+        lws_context_destroy(context);
+        return 1;
+    }
+#endif
     director_store_load_all();
     director_lobbies_reconcile(director_now_us());
     service_context=context;
